@@ -864,5 +864,709 @@ class YouTubeOnlineUiIntegrationTests(unittest.TestCase):
                     self.assertEqual(len(yt._ai_cues), 1)
 
 
+class TestYouTubeBugfixBatch10(unittest.TestCase):
+    """Regression suite covering all 10 field-reported BoTube v6.1.0 fixes & weak-PC optimizations."""
+
+    def test_wheel_guard_blocks_accidental_changes_and_forwards_scroll(self):
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QApplication, QComboBox, QDoubleSpinBox, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget
+        from ui.wheel_guard import install_wheel_guard
+
+        app = QApplication.instance() or QApplication([])
+        scroll = QScrollArea()
+        scroll.resize(360, 180)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        combo = QComboBox()
+        combo.addItems(["A", "B", "C"])
+        combo.setCurrentIndex(1)
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setValue(50)
+        spin = QSpinBox()
+        spin.setRange(0, 100)
+        spin.setValue(50)
+        dspin = QDoubleSpinBox()
+        dspin.setRange(-12.0, 12.0)
+        dspin.setValue(2.0)
+        spacer = QWidget()
+        spacer.setMinimumHeight(420)
+        for w in (combo, slider, spin, dspin, spacer):
+            lay.addWidget(w)
+        scroll.setWidget(body)
+        install_wheel_guard(scroll)
+        scroll.show()
+        app.processEvents()
+
+        def _send_wheel(target):
+            ev = QWheelEvent(
+                QPointF(10, 10),
+                QPointF(10, 10),
+                QPoint(0, 0),
+                QPoint(0, -120),
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            QApplication.sendEvent(target, ev)
+            return ev
+
+        from PySide6.QtCore import QPoint
+        scroll.verticalScrollBar().setValue(0)
+        for ctrl in (combo, slider, spin, dspin):
+            _send_wheel(ctrl)
+        self.assertEqual(combo.currentIndex(), 1)
+        self.assertEqual(slider.value(), 50)
+        self.assertEqual(spin.value(), 50)
+        self.assertAlmostEqual(dspin.value(), 2.0, places=2)
+        self.assertGreater(scroll.verticalScrollBar().value(), 0)
+        scroll.close()
+        scroll.deleteLater()
+
+    def test_direct_passthrough_audio_skips_hifi_and_supports_dash_1080p(self):
+        from PySide6.QtWidgets import QApplication
+        from core.youtube_online_player import OnlineVideoSurface, YouTubeOnlinePlaybackController
+
+        _app = QApplication.instance() or QApplication([])
+        surface = OnlineVideoSurface()
+        ctrl = YouTubeOnlinePlaybackController(surface)
+        fake_hifi = MagicMock()
+        fake_hifi.position_ms.return_value = 0
+        fake_hifi.is_buffering.return_value = False
+        fake_hifi.has_reached_eof.return_value = False
+        fake_hifi.consume_stream_error.return_value = ""
+        ctrl._hifi_engine = fake_hifi
+
+        stream = ResolvedStream(
+            video_id="dQw4w9WgXcQ",
+            title="Lite Test",
+            duration_sec=200.0,
+            audio_url="https://example.invalid/audio.opus",
+            audio_codec="opus",
+            audio_sr=48000,
+            audio_abr=128.0,
+            video_streams={
+                "1080p": {"url": "https://example.invalid/v1080.mp4", "height": 1080},
+                "720p": {"url": "https://example.invalid/v720.mp4", "height": 720},
+            },
+            progressive_url="https://example.invalid/prog720.mp4",
+        )
+
+        statuses: list[str] = []
+        ctrl.audio_status_changed.connect(statuses.append)
+
+        # Enable Direct Audio (Weak-PC bypass app filter)
+        ctrl.set_audio_passthrough(True)
+        self.assertTrue(ctrl.audio_passthrough)
+
+        # 1. 720p -> single muxed progressive player, ZERO Hi-Fi engine calls, ZERO dual audio player
+        ctrl.load_and_play(stream, audio_only=False, quality="720p")
+        self.assertFalse(ctrl._using_hifi)
+        self.assertFalse(ctrl._using_direct_dual)
+        fake_hifi.start_or_reconfigure.assert_not_called()
+        self.assertTrue(any("Direct" in s and "Lite" in s for s in statuses))
+
+        # 2. 1080p DASH -> native dual Qt audio + video, ZERO Hi-Fi/FFmpeg calls
+        statuses.clear()
+        ctrl.set_quality("1080p")
+        self.assertFalse(ctrl._using_hifi)
+        self.assertTrue(ctrl._using_direct_dual)
+        self.assertIsNotNone(ctrl._qt_direct_audio_player)
+        fake_hifi.start_or_reconfigure.assert_not_called()
+        self.assertTrue(any("Direct Audio" in s and "1080p" in s for s in statuses))
+
+        # 3. Signal-path info reports Direct Native Lite cleanly
+        info = ctrl.live_signal_path_info()
+        self.assertIn("Direct", info["output"])
+
+        # 4. Audio-only Direct -> single player, drops dual player cleanly
+        ctrl.set_audio_only(True)
+        self.assertFalse(ctrl._using_hifi)
+        self.assertFalse(ctrl._using_direct_dual)
+        fake_hifi.start_or_reconfigure.assert_not_called()
+
+        ctrl.shutdown()
+        surface.deleteLater()
+
+    def test_ai_ipc_compaction_worker_factory_and_memory_trim(self):
+        from types import SimpleNamespace
+        from core.youtube_online_client import (
+            _compact_ai_segments_for_ipc,
+            create_youtube_ai_worker,
+            trim_process_memory,
+        )
+
+        # Compact segments contain only pure Python primitives (no Subtitle/numpy objects leaking to main process)
+        fake_obj = SimpleNamespace(start=1.25, end=3.5, orig="Hello", en="Hello", vi="Xin chào", phonetic="")
+        compacted = _compact_ai_segments_for_ipc([fake_obj, {"start": 4.0, "end": 6.0, "text": "World"}])
+        self.assertEqual(len(compacted), 2)
+        self.assertEqual(compacted[0]["orig"], "Hello")
+        self.assertEqual(compacted[0]["vi"], "Xin chào")
+        self.assertIs(type(compacted[0]["start"]), float)
+        self.assertEqual(compacted[1]["orig"], "World")
+
+        # Both skip_translate=False and skip_translate=True return isolated reap-safe workers
+        w_full = create_youtube_ai_worker("yt_test1", "in.opus", "out", skip_translate=False)
+        w_only = create_youtube_ai_worker("yt_test2", "in.opus", "out", skip_translate=True)
+        self.assertFalse(w_full.skip_translate)
+        self.assertTrue(w_only.skip_translate)
+        self.assertTrue(hasattr(w_full, "_cleanup_process"))
+        self.assertTrue(hasattr(w_only, "_cleanup_process"))
+
+        # trim_process_memory is safe on Windows
+        trim_process_memory()
+
+    def test_smtc_media_keys_zero_vol_persistence_stage_sizing_and_settings_sync(self):
+        import weakref
+        from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QLabel
+
+        with tempfile.TemporaryDirectory(prefix="botube-yt-batch10-") as yt_store_td, \
+             patch("core.youtube_online_client.storage_dir", return_value=Path(yt_store_td)), \
+             patch("ui.main_window.storage_dir", return_value=Path(yt_store_td)), \
+             isolated_window() as (window, tmp):
+            yt = window.youtube_online_page
+            yt.profile.set_pref("volume", 0.0)
+            yt.profile.set_pref("muted", True)
+            yt.profile.set_pref("speed", 1.5)
+            yt.profile.set_pref("cinema_mode", True)
+
+            # 1. Exact 0% volume must NOT reset to 70% on reload!
+            self.assertEqual(yt._saved_volume_pref(), 0.0)
+            yt._sync_pref_controls()
+            self.assertEqual(yt.vol_slider.value(), 0)
+            self.assertAlmostEqual(float(yt.combo_speed.currentData()), 1.5, places=2)
+            self.assertTrue(yt._cinema_mode)
+
+            # Reset cinema mode to standard for stage check
+            yt._toggle_cinema_mode(False)
+            self.assertFalse(yt.profile.get_pref("cinema_mode", True))
+
+            # 2. Debounced volume write flushes immediately on _flush_volume_pref()
+            yt.vol_slider.setValue(35)
+            yt._flush_volume_pref()
+            reloaded = YouTubeOnlineProfileStore(yt.profile.path)
+            self.assertAlmostEqual(float(reloaded.get_pref("volume", -1)), 0.35, places=2)
+
+            # 3. Settings Studio -> YouTube Direct Audio 2-way sync
+            studio = getattr(window.audio_effects, "settings_studio", None)
+            self.assertIsNotNone(studio)
+            idx_dir = studio.yt_audio_mode_combo.findData("direct")
+            self.assertGreaterEqual(idx_dir, 0)
+            studio.yt_audio_mode_combo.setCurrentIndex(idx_dir)
+            self.assertTrue(yt.get_audio_passthrough())
+            self.assertTrue(yt.player.audio_passthrough)
+            self.assertEqual(yt._lbl_hifi_pill.text(), "LITE")
+            yt.set_audio_passthrough(False)
+            self.assertEqual(studio.yt_audio_mode_combo.currentData(), "hifi")
+            self.assertEqual(yt._lbl_hifi_pill.text(), "HI-FI")
+
+            # 4. Windows SMTC & Bluetooth/Headset media keys on YouTube (even when paused / in Pill / other tab!)
+            mock_mgr = MagicMock()
+            mock_mgr.enabled = True
+            window.media_manager = mock_mgr
+            item1 = OnlineVideoItem(video_id="dQw4w9WgXcQ", title="Never Gonna Give You Up", channel_name="Rick Astley")
+            item2 = OnlineVideoItem(video_id="jNQXAC9IVRw", title="Me at the zoo", channel_name="jawed")
+            yt._current_item = item1
+            yt._queue = [item1, item2]
+            yt._queue_index = 0
+            yt.player._stream = ResolvedStream(video_id="dQw4w9WgXcQ", title="Never Gonna Give You Up")
+
+            # Emit playing state -> SMTC updates metadata + Playing status + sets owner to "youtube"
+            yt._on_player_state_changed(True)
+            mock_mgr.update_meta.assert_called_with("Never Gonna Give You Up", "Rick Astley")
+            mock_mgr.set_status.assert_called_with(True)
+            self.assertEqual(window._last_media_owner, "youtube")
+
+            # Pause YouTube AND switch away to Settings tab -> Bluetooth Play must STILL resume YouTube!
+            yt.player._is_playing = False
+            yt.player._is_paused = True
+            yt._on_player_state_changed(False)
+            window.content_stack.setCurrentIndex(4)  # Settings tab
+            self.assertTrue(window._is_youtube_online_controlling_media())
+
+            with patch.object(yt.player, "play") as mock_play, patch.object(yt, "play_next") as mock_next:
+                window._hardware_play()
+                mock_play.assert_called_once()
+                window._hw_last_skip_mono = 0.0
+                window._hardware_next()
+                mock_next.assert_called_once()
+
+            # 5. MainWindow geometry persistence round-trip inside sandboxed storage
+            window.resize(1340, 820)
+            window._save_window_state()
+            self.assertTrue(window._window_state_file().is_file())
+            window.resize(1000, 680)
+            window._restore_saved_window_state()
+            self.assertGreaterEqual(window.width(), 1200)
+            self.assertGreaterEqual(window.height(), 750)
+
+            # 6. Fixed generous 16:9 stage frame sizing (standard & cinema)
+            window.resize(1600, 960)
+            yt._show_view(yt.VIEW_WATCH, record_nav=False)
+            yt._sync_stage_frame_geometry()
+            std_h = yt.stage_frame.height()
+            self.assertGreaterEqual(std_h, 460)
+            yt._toggle_cinema_mode(True)
+            cin_h = yt.stage_frame.height()
+            self.assertGreaterEqual(cin_h, 540)
+            self.assertGreaterEqual(cin_h, std_h)
+
+            # 7. Incremental home-grid batching renders every card without dropping items
+            batch_items = [
+                OnlineVideoItem(video_id=f"vid{i:08d}", title=f"Track {i}", channel_name="Channel")
+                for i in range(18)
+            ]
+            yt._show_view(yt.VIEW_HOME, record_nav=False)
+            yt._populate_home_grid(batch_items)
+            for _ in range(10):
+                pump(40)
+                if not yt._grid_pending_items:
+                    break
+            self.assertEqual(yt.home_grid.count(), 18)
+
+            # 8. Off-thread QImage thumbnail decoder produces rounded QPixmap and respects trim_memory
+            img = QImage(480, 270, QImage.Format.Format_ARGB32)
+            img.fill(QColor("#38BDF8"))
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            img.save(buf, "PNG")
+            buf.close()
+            lbl = QLabel()
+            from ui.pages.youtube_online_page import _ThumbDecodeRunnable
+            yt._thumbs._decoding_targets["https://example.invalid/t.png"] = [(weakref.ref(lbl), QSize(160, 90), 8, None)]
+            task = _ThumbDecodeRunnable(
+                yt._thumbs._gen,
+                "https://example.invalid/t.png",
+                bytes(ba),
+                {(160, 90, 8)},
+                yt._thumbs.MAX_DECODE_WIDTH,
+                yt._thumbs._decode_signals,
+            )
+            task.run()
+            pump(40)
+            self.assertFalse(lbl.pixmap().isNull())
+            self.assertEqual(lbl.pixmap().width(), 160)
+            self.assertEqual(lbl.pixmap().height(), 90)
+            self.assertLessEqual(yt._thumbs.MAX_CACHE, 80)
+            lbl.deleteLater()
+
+    def test_ui_craft_and_ultra_lite_old_pc_mode(self):
+        """Verify UI craft bugfixes + 1-click Ultra-Lite Old-PC Mode sync, RAM/CPU caps, and offline isolation."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtWidgets import QSizePolicy
+        from ui.pages.youtube_online_page import _CleanCheckBox, _CleanComboBox
+
+        with tempfile.TemporaryDirectory(prefix="botube-yt-lite-") as yt_store_td, \
+             patch("core.youtube_online_client.storage_dir", return_value=Path(yt_store_td)), \
+             patch("ui.main_window.storage_dir", return_value=Path(yt_store_td)), \
+             isolated_window() as (window, _root):
+            yt = window.youtube_online_page
+            studio = getattr(window.audio_effects, "settings_studio", None)
+            self.assertIsNotNone(studio)
+
+            # 1. UI Craft structural fixes (no box-in-box, clean combos, default 1080p HD, download pill)
+            self.assertIsInstance(yt.combo_sub_mode, _CleanComboBox)
+            self.assertIsInstance(yt.combo_quality, _CleanComboBox)
+            self.assertIsInstance(yt.combo_speed, _CleanComboBox)
+            self.assertEqual(yt.combo_quality.currentData(), "1080p")
+            self.assertEqual(yt.watch_right_panel.objectName(), "ytRightRail")
+            self.assertEqual(yt.btn_dl_video.objectName(), "ytDownloadPill")
+            self.assertEqual(yt.btn_ultra_lite.objectName(), "ytLiteToggle")
+
+            # 2. Account Dialog collapsible Cookie Guide + clean checkboxes + Ultra-Lite checkbox
+            dlg = _YouTubeAccountDialog(yt.profile, client=yt.client, parent=yt)
+            self.addCleanup(dlg.deleteLater)
+            self.assertIsInstance(dlg.combo_browser, _CleanComboBox)
+            self.assertIsInstance(dlg.chk_ultra_lite, _CleanCheckBox)
+            self.assertIsInstance(dlg.chk_audio_passthrough, _CleanCheckBox)
+            self.assertTrue(dlg.lbl_g_body.isHidden())
+            dlg.btn_toggle_guide.click()
+            self.assertFalse(dlg.lbl_g_body.isHidden())
+            dlg.btn_toggle_guide.click()
+            self.assertTrue(dlg.lbl_g_body.isHidden())
+            dlg.setParent(None)
+            dlg.deleteLater()
+            pump(15)
+
+            # 3. 1-Click Ultra-Lite Mode ON from Settings Studio -> syncs to YouTube Top Bar, Player, Thumbs, Slider, Stage!
+            offline_enabled_before = bool(window.audio_effects.profile.enabled)
+            self.assertFalse(yt.get_ultra_lite_mode())
+            studio.chk_yt_ultra_lite.setChecked(True)
+            pump(30)
+            self.assertTrue(yt.get_ultra_lite_mode())
+            self.assertTrue(yt.btn_ultra_lite.isChecked())
+            self.assertTrue(yt.player.ultra_lite_mode)
+            self.assertTrue(yt.player.effective_direct_audio)
+            self.assertEqual(yt.player._clock_timer.interval(), 220)
+            self.assertEqual(yt._thumbs.MAX_DECODE_WIDTH, 224)
+            self.assertEqual(yt._thumbs.MAX_CACHE, 24)
+            self.assertEqual(yt._thumbs.MAX_RENDERED, 28)
+            self.assertTrue(yt.seek_slider._ultra_lite)
+            self.assertTrue(yt.audio_stage._ultra_lite)
+            self.assertEqual(yt._lbl_hifi_pill.text(), "ULTRA")
+            self.assertIn("ULTRA-LITE", yt.audio_stage.lbl_audio_subpill.text())
+            # Offline audio profile stays 100% untouched!
+            self.assertEqual(bool(window.audio_effects.profile.enabled), offline_enabled_before)
+
+            # 4. Ultra-Lite caps Home Grid to 20 items, skips auto-comments & background next pre-resolve, prefers progressive <=720p!
+            many_items = [
+                OnlineVideoItem(video_id=f"lite{i:07d}", title=f"Lite Video {i}", channel_name="Ch")
+                for i in range(32)
+            ]
+            yt._show_view(yt.VIEW_HOME, record_nav=False)
+            yt._populate_home_grid(many_items)
+            self.assertEqual(len(yt._grid_items), 20)
+
+            sample_stream = ResolvedStream(
+                video_id="dQw4w9WgXcQ",
+                title="Smooth Test",
+                audio_url="https://cdn/audio.opus",
+                progressive_url="https://cdn/720_prog.mp4",
+                video_streams={
+                    "1080p": {"url": "https://cdn/1080_dash.mp4", "progressive": False, "vcodec": "av01"},
+                    "720p": {"url": "https://cdn/720_prog.mp4", "progressive": True, "vcodec": "avc1"},
+                },
+                duration_sec=180.0,
+            )
+            with patch.object(yt.player._qt_player, "setSource") as mock_src, \
+                 patch.object(yt.player._qt_player, "play"), \
+                 patch.object(yt.player, "_ensure_direct_audio_player") as mock_dual_audio:
+                yt.player.load_and_play(sample_stream, audio_only=False, quality="1080p")
+                self.assertTrue(mock_src.called)
+                self.assertIn("720_prog.mp4", mock_src.call_args[0][0].toString())
+                # Single-stream progressive in Ultra-Lite -> NEVER launches 2nd audio player or FFmpeg!
+                mock_dual_audio.assert_not_called()
+                self.assertFalse(yt.player._using_hifi)
+
+            yt._current_item = OnlineVideoItem(video_id="dQw4w9WgXcQ", title="Smooth Test", channel_name="Ch")
+            with patch.object(yt, "_load_comments_async") as mock_cmts, \
+                 patch.object(yt, "_maybe_preresolve_next") as mock_pre:
+                yt._on_watch_info_ready(
+                    OnlineWatchInfo(video_id="dQw4w9WgXcQ", title="Smooth Test", comment_token="tok123")
+                )
+                mock_cmts.assert_not_called()
+                yt._maybe_preresolve_next()
+                mock_pre.assert_called_once()  # patched wrapper called directly; real method early-returns
+
+            # Verify real _maybe_preresolve_next does NOT spawn worker in Ultra-Lite
+            with patch.object(yt, "_run_async") as mock_async:
+                yt._queue = [yt._current_item, OnlineVideoItem(video_id="jNQXAC9IVRw", title="Next")]
+                yt._queue_index = 0
+                yt._maybe_preresolve_next()
+                mock_async.assert_not_called()
+
+            # 5. Toggle OFF from YouTube Top Bar -> syncs back to Settings Studio & restores normal flagship caps!
+            yt.btn_ultra_lite.setChecked(False)
+            pump(30)
+            self.assertFalse(yt.get_ultra_lite_mode())
+            self.assertFalse(studio.chk_yt_ultra_lite.isChecked())
+            self.assertFalse(yt.player.ultra_lite_mode)
+            self.assertEqual(yt.player._clock_timer.interval(), 80)
+            self.assertEqual(yt._thumbs.MAX_DECODE_WIDTH, 440)
+            self.assertEqual(yt._thumbs.MAX_CACHE, 76)
+            self.assertFalse(yt.seek_slider._ultra_lite)
+            self.assertFalse(yt.stage_spinner._ultra_lite)
+            self.assertFalse(yt.audio_stage._ultra_lite)
+            self.assertEqual(yt._lbl_hifi_pill.text(), "HI-FI")
+
+            # Verify centered YouTube-style circular spinner activates on buffering and stops cleanly
+            yt._show_view(yt.VIEW_WATCH, record_nav=False)
+            yt._on_buffering_changed(True)
+            self.assertTrue(yt._stage_loading_active)
+            yt._on_buffering_changed(False)
+            self.assertFalse(yt._stage_loading_active)
+            self.assertFalse(yt.stage_spinner._timer.isActive())
+
+            # 5b. Seek NEVER deadlocks/pauses QMediaPlayer, and Fullscreen keeps compact 84px control bar!
+            yt.player._stream = sample_stream
+            yt.player._using_hifi = True
+            yt.player._is_playing = True
+            yt.player._is_paused = False
+            yt.player._audio_only = False
+            with patch.object(yt.player._qt_player, "source", return_value=QUrl("https://cdn/1080_dash.mp4")), \
+                 patch.object(yt.player._qt_player, "setPosition") as mock_setpos, \
+                 patch.object(yt.player._qt_player, "pause") as mock_pause, \
+                 patch.object(yt.player._qt_player, "play") as mock_play, \
+                 patch.object(yt.player, "_reconfigure_hifi_only"):
+                yt.player.seek(45000)
+                mock_setpos.assert_called_with(45000)
+                mock_pause.assert_not_called()
+                mock_play.assert_called()
+            yt.player._is_playing = False
+            yt.player._using_hifi = False
+
+            with patch.object(window, "showFullScreen"), patch.object(window, "showNormal"):
+                yt._toggle_fullscreen_stage()
+                pump(30)
+                self.assertEqual(yt.ctrl_box.height(), 84)
+                self.assertEqual(yt.stage_frame.sizePolicy().verticalPolicy(), QSizePolicy.Policy.Expanding)
+                yt.exit_fullscreen_stage()
+                pump(30)
+                self.assertEqual(yt.ctrl_box.height(), 84)
+
+            # 5c. DPAPI Vault write-back saves rotated cookies & account snapshots pre-hydrate in 0ms!
+            raw_ck1 = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tTOK_OLD\n"
+            raw_ck2 = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tTOK_ROTATED\n"
+            src_ck = Path(yt_store_td) / "init_cookies.txt"
+            src_ck.write_text(raw_ck1, encoding="utf-8")
+            ok_imp, _ = import_cookies_into_vault(src_ck, wipe_source=True)
+            self.assertTrue(ok_imp)
+            with yt.client._ephemeral_cookie_args("", COOKIE_VAULT_SENTINEL) as ck_args:
+                self.assertEqual(len(ck_args), 2)
+                Path(ck_args[1]).write_text(raw_ck2, encoding="utf-8")
+            self.assertIn(b"TOK_ROTATED", read_cookie_vault_bytes())
+
+            yt.profile.save_account_snapshot("liked", [OnlineVideoItem(video_id="dQw4w9WgXcQ", title="Persisted Like")])
+            reloaded_prof = YouTubeOnlineProfileStore(yt.profile.path)
+            snap = reloaded_prof.get_account_snapshot("liked")
+            self.assertEqual(len(snap), 1)
+            self.assertEqual(snap[0].title, "Persisted Like")
+
+            # 6. 100% VI/EN i18n check in English mode (zero leftover Vietnamese across YouTube, Dialog & Settings!)
+            set_language("en", persist=False)
+            pump(40)
+            self.assertEqual(_collect_leftover_vietnamese(yt), [])
+            dlg_en = _YouTubeAccountDialog(yt.profile, client=yt.client, parent=yt)
+            self.addCleanup(dlg_en.deleteLater)
+            self.assertEqual(_collect_leftover_vietnamese(dlg_en), [])
+            self.assertEqual(_collect_leftover_vietnamese(studio.page), [])
+            set_language("vi", persist=False)
+            pump(20)
+
+    def test_fast_seek_m4a_selection_spinner_advance_and_sub_label_polish(self):
+        """Verify fast M4A sidx selection, Qt6 BufferingMedia immunity, clean unpause, and compact Auto CC labels."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtMultimedia import QMediaPlayer
+        from PySide6.QtWidgets import QApplication
+        from core.youtube_online_client import YouTubeOnlineClient
+        from core.youtube_online_player import (
+            OnlineAudioStreamEngine,
+            OnlineVideoSurface,
+            YouTubeOnlinePlaybackController,
+        )
+
+        # 1. _build_resolved_stream picks highest-bitrate M4A in audio_m4a_url while keeping Opus in audio_url,
+        #    and normalizes verbose Vietnamese/English auto-generated subtitle labels cleanly!
+        fake_info = {
+            "title": "Long Anime Episode",
+            "duration": 1440.0,
+            "formats": [
+                {"url": "https://cdn/audio_139.m4a", "ext": "m4a", "protocol": "https", "acodec": "mp4a.40.5", "vcodec": "none", "abr": 48.0, "asr": 22050},
+                {"url": "https://cdn/audio_140.m4a", "ext": "m4a", "protocol": "https", "acodec": "mp4a.40.2", "vcodec": "none", "abr": 128.0, "asr": 44100},
+                {"url": "https://cdn/audio_251.webm", "ext": "webm", "protocol": "https", "acodec": "opus", "vcodec": "none", "abr": 140.0, "asr": 48000},
+                {"url": "https://cdn/v720.mp4", "ext": "mp4", "protocol": "https", "acodec": "none", "vcodec": "avc1.4D401F", "width": 1280, "height": 720, "fps": 24},
+            ],
+            "automatic_captions": {
+                "ja": [{"ext": "json3", "url": "https://cdn/ja.json3", "name": "Tiếng Nhật (được tạo tự động)"}],
+                "en": [{"ext": "json3", "url": "https://cdn/en.json3", "name": "English (auto-generated)"}],
+            },
+        }
+        stream_long = YouTubeOnlineClient._build_resolved_stream("PK5k0R53BO0", fake_info)
+        self.assertEqual(stream_long.audio_url, "https://cdn/audio_251.webm")
+        self.assertEqual(stream_long.audio_m4a_url, "https://cdn/audio_140.m4a")
+        sub_labels = {t.lang_code: t.label for t in stream_long.subtitles}
+        self.assertEqual(sub_labels.get("ja"), "Tiếng Nhật (Auto)")
+        self.assertEqual(sub_labels.get("en"), "English (Auto)")
+
+        # 2. Hi-Fi keeps Opus 48kHz for music (<=8 min) & Audio-Only, switches to fast-seek M4A for long videos (>8 min)
+        _app = QApplication.instance() or QApplication([])
+        surf = OnlineVideoSurface()
+        ctrl = YouTubeOnlinePlaybackController(surf)
+        stream_music = ResolvedStream(
+            video_id="dQw4w9WgXcQ",
+            title="Short Song",
+            duration_sec=213.0,
+            audio_url="https://cdn/music_251.webm",
+            audio_m4a_url="https://cdn/music_140.m4a",
+            audio_codec="opus",
+            audio_sr=48000,
+            audio_abr=130.0,
+            video_streams={"1080p": {"url": "https://cdn/v1080.mp4", "height": 1080}},
+        )
+        ctrl._audio_only = False
+        self.assertEqual(ctrl._pick_hifi_audio_source(stream_music)[0], "https://cdn/music_251.webm")
+        self.assertEqual(ctrl._pick_hifi_audio_source(stream_long)[0], "https://cdn/audio_140.m4a")
+        ctrl._audio_only = True
+        self.assertEqual(ctrl._pick_hifi_audio_source(stream_long)[0], "https://cdn/audio_251.webm")
+        ctrl._audio_only = False
+
+        # 3. Direct Dual mode selects audio_m4a_url over WebM Opus & immune to Qt6 BufferingMedia stuck spinner!
+        ctrl.set_audio_passthrough(True)
+        buf_events: list[bool] = []
+        ctrl.buffering_changed.connect(buf_events.append)
+        da_pl, _da_out = ctrl._ensure_direct_audio_player()
+        with patch.object(da_pl, "setSource") as mock_da_src, \
+             patch.object(da_pl, "play"), \
+             patch.object(ctrl._qt_player, "setSource"), \
+             patch.object(ctrl._qt_player, "play"):
+            ctrl.load_and_play(stream_long, audio_only=False, quality="720p")
+            self.assertTrue(ctrl._using_direct_dual)
+            self.assertEqual(mock_da_src.call_args[0][0].toString(), "https://cdn/audio_140.m4a")
+        self.assertTrue(ctrl._last_buffering)
+
+        # Simulate Qt 6.10 reporting BufferingMedia continuously while frames genuinely advance!
+        with patch.object(da_pl, "playbackState", return_value=QMediaPlayer.PlaybackState.PlayingState), \
+             patch.object(da_pl, "mediaStatus", return_value=QMediaPlayer.MediaStatus.BufferingMedia), \
+             patch.object(da_pl, "position", return_value=420), \
+             patch.object(ctrl._qt_player, "source", return_value=QUrl("https://cdn/v720.mp4")), \
+             patch.object(ctrl._qt_player, "playbackState", return_value=QMediaPlayer.PlaybackState.PlayingState), \
+             patch.object(ctrl._qt_player, "mediaStatus", return_value=QMediaPlayer.MediaStatus.BufferingMedia), \
+             patch.object(ctrl._qt_player, "position", return_value=410):
+            ctrl._on_clock_tick()
+            self.assertFalse(ctrl._last_buffering)
+            # Even if Qt fires mediaStatusChanged(BufferingMedia), spinner MUST stay OFF!
+            ctrl._on_qt_media_status(QMediaPlayer.MediaStatus.BufferingMedia)
+            self.assertFalse(ctrl._last_buffering)
+
+        # 4. Direct Dual pause -> resume does NOT redundantly re-seek or flash buffering spinner!
+        buf_events.clear()
+        with patch.object(da_pl, "playbackState", return_value=QMediaPlayer.PlaybackState.PlayingState), \
+             patch.object(da_pl, "position", return_value=420), \
+             patch.object(da_pl, "pause"), \
+             patch.object(ctrl._qt_player, "pause"):
+            ctrl.pause()
+        with patch.object(da_pl, "source", return_value=QUrl("https://cdn/audio_140.m4a")), \
+             patch.object(da_pl, "position", return_value=420), \
+             patch.object(da_pl, "setPosition") as mock_da_seek, \
+             patch.object(da_pl, "play"), \
+             patch.object(ctrl._qt_player, "source", return_value=QUrl("https://cdn/v720.mp4")), \
+             patch.object(ctrl._qt_player, "position", return_value=410), \
+             patch.object(ctrl._qt_player, "setPosition") as mock_v_seek, \
+             patch.object(ctrl._qt_player, "play"):
+            ctrl.play()
+            mock_da_seek.assert_not_called()
+            mock_v_seek.assert_not_called()
+            self.assertFalse(ctrl._last_buffering)
+
+        # 5. OnlineAudioStreamEngine._spawn_ffmpeg omits `-avioflags direct` (keeps FFmpeg buffered HTTPS fast-seek!)
+        eng = OnlineAudioStreamEngine()
+        with patch("core.youtube_online_player.find_tool", return_value="ffmpeg.exe"), \
+             patch("subprocess.Popen") as mock_popen:
+            eng._spawn_ffmpeg("https://cdn/audio_140.m4a", 400000, 0, "anull", out_sr=48000)
+            cmd = mock_popen.call_args[0][0]
+            self.assertNotIn("-avioflags", cmd)
+            self.assertIn("-ss", cmd)
+            self.assertIn("400.000", cmd)
+
+        ctrl.shutdown()
+        surf.deleteLater()
+
+    def test_non_destructive_cookie_vault_merge_sapisidhash_and_auto_watcher(self):
+        """Verify DPAPI vault never loses SAPISID on partial rotation, SAPISIDHASH direct sync works, and Downloads watcher auto-imports."""
+        import requests as _requests
+        from core.youtube_online_client import (
+            COOKIE_VAULT_SENTINEL,
+            YouTubeOnlineClient,
+            build_sapisidhash_header,
+            cookie_vault_path,
+            import_cookies_into_vault,
+            merge_rotated_cookie_bytes,
+            read_cookie_vault_bytes,
+            validate_netscape_cookie_text,
+        )
+
+        # 1. LOGIN_INFO alone without SAPISID/SID must NOT pass as authenticated
+        login_only = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tLOGIN_INFO\tSOME_INFO\n"
+        ok_fmt, _m, has_auth = validate_netscape_cookie_text(login_only)
+        self.assertTrue(ok_fmt)
+        self.assertFalse(has_auth)
+
+        with tempfile.TemporaryDirectory(prefix="botube-ck-merge-") as td:
+            vp = Path(td) / "youtube-cookies.vault"
+            src = Path(td) / "init_cookies.txt"
+            src.write_text(
+                "# Netscape HTTP Cookie File\n"
+                ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tSAPI_ORIG_123\n"
+                "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-1PSID\tPSID_ORIG_456\n"
+                "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-1PSIDTS\tTS_OLD_001\n",
+                encoding="utf-8",
+            )
+            ok_imp, _ = import_cookies_into_vault(src, wipe_source=True, vault_path=vp)
+            self.assertTrue(ok_imp)
+
+            # 2. Non-destructive merge updates __Secure-1PSIDTS while REFUSING to delete SAPISID!
+            partial_rot = (
+                "# Netscape HTTP Cookie File\n"
+                ".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tdeleted\n"
+                "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-1PSIDTS\tTS_ROTATED_999\n"
+            ).encode("utf-8")
+            self.assertTrue(merge_rotated_cookie_bytes(partial_rot, vault_path=vp))
+            merged_txt = read_cookie_vault_bytes(vp).decode("utf-8")
+            self.assertIn("SAPI_ORIG_123", merged_txt)
+            self.assertIn("PSID_ORIG_456", merged_txt)
+            self.assertIn("TS_ROTATED_999", merged_txt)
+            self.assertNotIn("TS_OLD_001", merged_txt)
+
+            # 3. Direct SAPISIDHASH authenticated InnerTube /browse returns Liked Videos in 1 HTTP call & rotates Set-Cookie!
+            hdr = build_sapisidhash_header({"SAPISID": "SAPI_ORIG_123"}, now_ts=1700000000)
+            self.assertIn("SAPISIDHASH 1700000000_", hdr)
+            self.assertIn("SAPISID1PHASH 1700000000_", hdr)
+
+            fake_resp = MagicMock()
+            fake_resp.status_code = 200
+            jar = _requests.cookies.RequestsCookieJar()
+            jar.set("__Secure-1PSIDTS", "TS_FROM_INNERTUBE_777", domain=".youtube.com", path="/")
+            fake_resp.cookies = jar
+            fake_resp.json.return_value = {
+                "header": {"playlistHeaderRenderer": {"title": {"simpleText": "Video đã thích"}}},
+                "contents": {
+                    "playlistVideoRenderer": {
+                        "videoId": "dQw4w9WgXcQ",
+                        "title": {"runs": [{"text": "Direct SAPISIDHASH Song"}]},
+                        "shortBylineText": {"runs": [{"text": "Rick Astley"}]},
+                        "lengthText": {"simpleText": "3:33"},
+                    }
+                },
+            }
+            client = YouTubeOnlineClient()
+            with patch("core.youtube_online_client.cookie_vault_path", return_value=vp), \
+                 patch("requests.post", return_value=fake_resp):
+                title, items = client.fetch_playlist(":ytfav", cookies_file=COOKIE_VAULT_SENTINEL)
+                self.assertEqual(title, "Video đã thích")
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0].title, "Direct SAPISIDHASH Song")
+            self.assertIn(b"TS_FROM_INNERTUBE_777", read_cookie_vault_bytes(vp))
+
+            # Logged-out guest response (`logged_out=1`) is cleanly rejected so fallback triggers!
+            fake_guest = MagicMock()
+            fake_guest.status_code = 200
+            fake_guest.cookies = _requests.cookies.RequestsCookieJar()
+            fake_guest.json.return_value = {
+                "responseContext": {"serviceTrackingParams": [{"params": [{"key": "logged_out", "value": "1"}]}]},
+                "contents": {},
+            }
+            with patch("core.youtube_online_client.cookie_vault_path", return_value=vp), \
+                 patch("requests.post", return_value=fake_guest):
+                self.assertIsNone(client._fetch_personal_via_sapisidhash(":ytfav", cookies_file=COOKIE_VAULT_SENTINEL))
+
+            # 4. Zero-click Downloads watcher in _YouTubeAccountDialog auto-imports & shreds fresh cookies.txt!
+            from PySide6.QtWidgets import QApplication
+            _app = QApplication.instance() or QApplication([])
+            prof = YouTubeOnlineProfileStore(Path(td) / "profile.json")
+            dl_dir = Path(td) / "Downloads"
+            dl_dir.mkdir()
+            with patch("core.youtube_online_client.cookie_vault_path", return_value=vp):
+                dlg = _YouTubeAccountDialog(prof, client=client)
+                dlg._start_downloads_cookie_watcher()
+                fresh_ck = dl_dir / "www.youtube.com_cookies.txt"
+                fresh_ck.write_text(
+                    "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tWATCHER_SAPI_888\n",
+                    encoding="utf-8",
+                )
+                with patch.object(dlg, "_on_verify_connection") as mock_ver:
+                    self.assertTrue(dlg._poll_downloads_for_fresh_cookie(dl_dir))
+                    mock_ver.assert_called_once()
+                self.assertFalse(fresh_ck.exists())
+                self.assertFalse(dlg._dl_watch_timer.isActive())
+                self.assertIn(b"WATCHER_SAPI_888", read_cookie_vault_bytes(vp))
+                dlg.close()
+                dlg.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()

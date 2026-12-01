@@ -1,7 +1,7 @@
 'use strict';
 
 const REPO_API = 'https://api.github.com/repos/Diablo-Loc/App-AI-media-player/releases/latest';
-const DEFAULT_VERSION = '6.1.0';
+const DEFAULT_VERSION = '6.1.1';
 
 const I18N = {
   vi: {
@@ -12,7 +12,7 @@ const I18N = {
     nav_whats_new: 'Điểm mới 6.1',
     nav_install: 'Cài đặt',
     nav_download: 'Tải Windows',
-    hero_badge: 'Phiên bản 6.1.0 · Dành cho Windows 10/11 64-bit',
+    hero_badge: 'Phiên bản 6.1.1 · Dành cho Windows 10/11 64-bit',
     hero_title: 'Trình phát Media AI, Phòng thu Hi-Fi 64-bit & YouTube Online',
     hero_lead:
       'Hội tụ thư viện Offline chuẩn Bit-Pure WASAPI Exclusive và không gian YouTube Online 4K Hi-Fi tách biệt hoàn toàn — kèm Két Cookie mã hóa Windows DPAPI, phụ đề AI Whisper song ngữ, Karaoke từng chữ và xuất video tăng tốc GPU NVIDIA NVENC.',
@@ -143,7 +143,7 @@ const I18N = {
     nav_whats_new: "What's New 6.1",
     nav_install: 'Install',
     nav_download: 'Download Windows',
-    hero_badge: 'Release 6.1.0 · Built for Windows 10/11 64-bit',
+    hero_badge: 'Release 6.1.1 · Built for Windows 10/11 64-bit',
     hero_title: 'AI Media Player, 64-bit Hi-Fi Audio Studio & YouTube Online',
     hero_lead:
       'Unites a Bit-Pure WASAPI Exclusive offline library with a fully isolated 4K YouTube Online Hi-Fi Studio — backed by a Windows DPAPI Encrypted Cookie Vault, Whisper bilingual AI subtitles, word-level Karaoke, and NVIDIA NVENC video export.',

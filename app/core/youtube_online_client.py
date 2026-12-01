@@ -341,6 +341,7 @@ class ResolvedStream:
     duration_sec: float = 0.0
     thumbnail_url: str = ""
     audio_url: str = ""
+    audio_m4a_url: str = ""
     audio_codec: str = ""
     audio_abr: float = 0.0
     audio_sr: int = 48000
@@ -868,9 +869,30 @@ def _parse_channel_renderer(node: dict[str, Any]) -> OnlineVideoItem | None:
     )
 
 
+def _parse_playlist_renderer(node: dict[str, Any]) -> OnlineVideoItem | None:
+    pid = str(node.get("playlistId") or "").strip()
+    title = _extract_text(node.get("title")).strip()
+    if not pid or not title:
+        return None
+    thumb = _best_thumb_url(node.get("thumbnails") or node.get("thumbnail"))
+    ch_name = _extract_text(node.get("shortBylineText") or node.get("longBylineText")).strip() or "Playlist"
+    count_txt = _extract_text(node.get("videoCountText") or node.get("videoCountShortText")).strip()
+    return OnlineVideoItem(
+        video_id="",
+        title=title,
+        channel_name=ch_name,
+        thumbnail_url=thumb,
+        views_text=count_txt,
+        playlist_id=pid,
+        item_type="playlist",
+    )
+
+
 def _extract_items_from_payload(payload: dict[str, Any], *, limit: int = 36, include_playlists: bool = True, include_channels: bool = True) -> list[OnlineVideoItem]:
     nodes: list[tuple[str, dict[str, Any]]] = []
     keys = {"videoRenderer", "compactVideoRenderer", "gridVideoRenderer", "playlistVideoRenderer", "lockupViewModel"}
+    if include_playlists:
+        keys.update({"playlistRenderer", "gridPlaylistRenderer"})
     if include_channels:
         keys.add("channelRenderer")
     _walk_nodes(payload, keys, nodes, limit=limit * 2)
@@ -880,6 +902,8 @@ def _extract_items_from_payload(payload: dict[str, Any], *, limit: int = 36, inc
         item: OnlineVideoItem | None = None
         if kind == "lockupViewModel":
             item = _parse_lockup_view_model(node)
+        elif kind in ("playlistRenderer", "gridPlaylistRenderer"):
+            item = _parse_playlist_renderer(node)
         elif kind == "channelRenderer":
             item = _parse_channel_renderer(node)
         else:
@@ -909,16 +933,19 @@ _COOKIE_VAULT_MAGIC_DPAPI = b"BTCV1\x00"
 _COOKIE_VAULT_MAGIC_PORTABLE = b"BTCV0\x00"
 _COOKIE_VAULT_ENTROPY = b"BoTube.YouTubeCookieVault.v1"
 _COOKIE_MAX_BYTES = 4 * 1024 * 1024  # 4 MB safety cap
-_YT_AUTH_COOKIE_NAMES = frozenset({
+_YT_CORE_AUTH_COOKIES = frozenset({
+    "SAPISID",
+    "__Secure-3PAPISID",
+    "__Secure-1PAPISID",
     "SID",
+    "__Secure-1PSID",
+    "__Secure-3PSID",
+})
+_YT_AUTH_COOKIE_NAMES = frozenset({
+    *_YT_CORE_AUTH_COOKIES,
     "HSID",
     "SSID",
     "APISID",
-    "SAPISID",
-    "__Secure-1PSID",
-    "__Secure-3PSID",
-    "__Secure-1PAPISID",
-    "__Secure-3PAPISID",
     "LOGIN_INFO",
 })
 
@@ -983,12 +1010,13 @@ def validate_netscape_cookie_text(text: str) -> tuple[bool, str, bool]:
             continue
         domain = parts[0].strip().lower()
         name = parts[5].strip()
+        val = parts[6].strip()
         if not domain or not name:
             continue
         total_rows += 1
         if domain.endswith("youtube.com") or domain.endswith("google.com") or domain.endswith("youtu.be"):
             yt_rows += 1
-            if name in _YT_AUTH_COOKIE_NAMES:
+            if name in _YT_CORE_AUTH_COOKIES and val and val.lower() not in ("deleted", "expired"):
                 has_auth = True
     if total_rows == 0:
         return (
@@ -1223,6 +1251,245 @@ def import_cookies_into_vault(
     )
 
 
+_VAULT_WRITE_LOCK = threading.Lock()
+
+
+def update_cookie_vault_bytes(
+    raw_bytes: bytes,
+    *,
+    vault_path: Path | str | None = None,
+    require_auth: bool = True,
+) -> bool:
+    """Atomically re-encrypt rotated Netscape cookies back into BoTube's Windows DPAPI vault."""
+    if not raw_bytes or len(raw_bytes) > _COOKIE_MAX_BYTES:
+        return False
+    text = raw_bytes.decode("utf-8", errors="replace")
+    ok_fmt, _msg, has_auth = validate_netscape_cookie_text(text)
+    if not ok_fmt or (require_auth and not has_auth):
+        return False
+    vp = Path(vault_path) if vault_path is not None else cookie_vault_path()
+    with _VAULT_WRITE_LOCK:
+        try:
+            encrypted = _dpapi_protect(raw_bytes)
+            vp.parent.mkdir(parents=True, exist_ok=True)
+            tmp = vp.with_suffix(".vault.tmp")
+            tmp.write_bytes(encrypted)
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, vp)
+            return True
+        except Exception as err:
+            logger.debug("Cookie vault write-back skipped: %s", err)
+            return False
+
+
+def _parse_netscape_rows(text: str) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for raw_line in (text or "").lstrip("\ufeff").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        http_only = False
+        if line.startswith("#HttpOnly_"):
+            http_only = True
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) < 7:
+            continue
+        rows.append({
+            "http_only": "1" if http_only else "",
+            "domain": parts[0].strip(),
+            "subdomains": parts[1].strip() or "TRUE",
+            "path": parts[2].strip() or "/",
+            "secure": parts[3].strip() or "TRUE",
+            "expires": parts[4].strip() or "0",
+            "name": parts[5].strip(),
+            "value": parts[6].strip(),
+        })
+    return rows
+
+
+def _format_netscape_rows(rows: list[dict[str, str]]) -> bytes:
+    lines = ["# Netscape HTTP Cookie File"]
+    for r in rows:
+        prefix = "#HttpOnly_" if r.get("http_only") else ""
+        lines.append(
+            f"{prefix}{r['domain']}\t{r['subdomains']}\t{r['path']}\t{r['secure']}\t{r['expires']}\t{r['name']}\t{r['value']}"
+        )
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def merge_rotated_cookie_bytes(
+    updated_bytes: bytes,
+    *,
+    vault_path: Path | str | None = None,
+) -> bool:
+    """Non-destructively merge rotated YouTube cookies (e.g. __Secure-1PSIDTS) into DPAPI vault without ever dropping core auth tokens."""
+    if not updated_bytes or len(updated_bytes) > _COOKIE_MAX_BYTES:
+        return False
+    up_rows = _parse_netscape_rows(updated_bytes.decode("utf-8", errors="replace"))
+    if not up_rows:
+        return False
+    vp = Path(vault_path) if vault_path is not None else cookie_vault_path()
+    with _VAULT_WRITE_LOCK:
+        try:
+            if not has_cookie_vault(vp):
+                return False
+            cur_raw = read_cookie_vault_bytes(vp)
+            cur_rows = _parse_netscape_rows(cur_raw.decode("utf-8", errors="replace"))
+            by_key: dict[tuple[str, str, str], int] = {
+                (r["domain"].lower(), r["path"], r["name"]): idx for idx, r in enumerate(cur_rows)
+            }
+            changed = False
+            for ur in up_rows:
+                name = ur["name"]
+                val = ur["value"]
+                if not name or not ur["domain"]:
+                    continue
+                # Never overwrite valid auth/session tokens with empty/deleted values from failed requests!
+                if not val or val.lower() in ("deleted", "expired"):
+                    continue
+                k = (ur["domain"].lower(), ur["path"], name)
+                if k in by_key:
+                    existing = cur_rows[by_key[k]]
+                    if existing["value"] != val or existing["expires"] != ur["expires"]:
+                        existing["value"] = val
+                        if ur["expires"] and ur["expires"] != "0":
+                            existing["expires"] = ur["expires"]
+                        if ur["http_only"]:
+                            existing["http_only"] = "1"
+                        changed = True
+                else:
+                    dom_l = ur["domain"].lower()
+                    if dom_l.endswith(("youtube.com", "google.com", "youtu.be")):
+                        by_key[k] = len(cur_rows)
+                        cur_rows.append(dict(ur))
+                        changed = True
+            if not changed:
+                return False
+            merged_bytes = _format_netscape_rows(cur_rows)
+            ok_fmt, _msg, has_auth = validate_netscape_cookie_text(merged_bytes.decode("utf-8", errors="replace"))
+            if not ok_fmt or not has_auth:
+                return False
+            encrypted = _dpapi_protect(merged_bytes)
+            vp.parent.mkdir(parents=True, exist_ok=True)
+            tmp = vp.with_suffix(".vault.tmp")
+            tmp.write_bytes(encrypted)
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, vp)
+            return True
+        except Exception as err:
+            logger.debug("Cookie vault merge skipped: %s", err)
+            return False
+
+
+def build_sapisidhash_header(
+    cookies_map: dict[str, str],
+    *,
+    origin: str = "https://www.youtube.com",
+    now_ts: int | None = None,
+) -> str:
+    """Compute YouTube Web 1st-party SAPISIDHASH Authorization header from cookie jar."""
+    import hashlib
+
+    sapi = (
+        cookies_map.get("SAPISID")
+        or cookies_map.get("__Secure-3PAPISID")
+        or cookies_map.get("__Secure-1PAPISID")
+        or ""
+    ).strip()
+    if not sapi:
+        return ""
+    ts = int(now_ts if now_ts is not None else time.time())
+    tokens: list[str] = []
+    for scheme, val in (
+        ("SAPISIDHASH", sapi),
+        ("SAPISID1PHASH", (cookies_map.get("__Secure-1PAPISID") or sapi).strip()),
+        ("SAPISID3PHASH", (cookies_map.get("__Secure-3PAPISID") or sapi).strip()),
+    ):
+        if val:
+            digest = hashlib.sha1(f"{ts} {val} {origin}".encode("utf-8")).hexdigest()
+            tokens.append(f"{scheme} {ts}_{digest}")
+    return " ".join(tokens)
+
+
+def find_latest_downloads_cookie_file(downloads_dir: Path | str | None = None) -> Path | None:
+    """Locate the newest valid YouTube Netscape cookies.txt exported to the user's Downloads folder."""
+    dl_dir = Path(downloads_dir) if downloads_dir is not None else (Path.home() / "Downloads")
+    if not dl_dir.is_dir():
+        return None
+    now = time.time()
+    cands: list[tuple[float, Path]] = []
+    try:
+        for entry in dl_dir.iterdir():
+            if not entry.is_file() or entry.suffix.lower() != ".txt":
+                continue
+            name_low = entry.name.lower()
+            if "cookie" not in name_low and "youtube" not in name_low:
+                continue
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            if st.st_size <= 0 or st.st_size > _COOKIE_MAX_BYTES:
+                continue
+            if (now - st.st_mtime) > (14 * 86400):
+                continue
+            cands.append((st.st_mtime, entry))
+    except OSError:
+        return None
+    cands.sort(key=lambda pair: pair[0], reverse=True)
+    for _mtime, path in cands[:8]:
+        try:
+            txt = path.read_bytes().decode("utf-8", errors="replace")
+            ok_fmt, _msg, _auth = validate_netscape_cookie_text(txt)
+            if ok_fmt:
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def launch_youtube_incognito_signin() -> tuple[bool, str]:
+    """Open user's real Chrome/Edge/Brave in an Incognito/InPrivate YouTube sign-in window for 6-12 month sessions."""
+    url = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F"
+    if os.name == "nt":
+        prog = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+        prog86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        browsers = [
+            ("Google Chrome", [
+                Path(prog) / "Google" / "Chrome" / "Application" / "chrome.exe",
+                Path(prog86) / "Google" / "Chrome" / "Application" / "chrome.exe",
+                Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            ], "--incognito"),
+            ("Microsoft Edge", [
+                Path(prog86) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+                Path(prog) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            ], "--inprivate"),
+            ("Brave", [
+                Path(prog) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+                Path(local_app) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+            ], "--incognito"),
+        ]
+        for label, paths, flag in browsers:
+            for exe in paths:
+                if exe.is_file():
+                    try:
+                        subprocess.Popen([str(exe), flag, url], close_fds=True)
+                        return (True, label)
+                    except OSError:
+                        continue
+    return (False, "")
+
+
 def delete_cookie_vault(vault_path: Path | str | None = None) -> bool:
     """Securely zero-overwrite and delete BoTube's encrypted cookie vault."""
     vp = Path(vault_path) if vault_path is not None else cookie_vault_path()
@@ -1281,6 +1548,7 @@ class YouTubeOnlineProfileStore:
             "playlists": [],
             "watch_history": [],
             "search_history": [],
+            "account_snapshots": {},
             "preferences": dict(self.DEFAULT_PREFS),
         }
 
@@ -1294,6 +1562,8 @@ class YouTubeOnlineProfileStore:
                         for k in ("subscriptions", "liked_videos", "watch_later", "playlists", "watch_history", "search_history"):
                             if isinstance(raw.get(k), list):
                                 state[k] = raw[k]
+                        if isinstance(raw.get("account_snapshots"), dict):
+                            state["account_snapshots"] = raw["account_snapshots"]
                         if isinstance(raw.get("preferences"), dict):
                             merged = dict(self.DEFAULT_PREFS)
                             merged.update(raw["preferences"])
@@ -1543,6 +1813,38 @@ class YouTubeOnlineProfileStore:
         with self._lock:
             return list(self._data["search_history"])
 
+    # --- Persistent Account Sync Snapshots (Instant 0ms Startup Recall) ---
+    def get_account_snapshot(self, section: str) -> list[OnlineVideoItem]:
+        sec = str(section or "").strip().lower()
+        if not sec:
+            return []
+        with self._lock:
+            snaps = self._data.get("account_snapshots")
+            if not isinstance(snaps, dict):
+                return []
+            raw_list = snaps.get(sec)
+            if not isinstance(raw_list, list):
+                return []
+            return [OnlineVideoItem.from_dict(d) for d in raw_list if isinstance(d, dict)]
+
+    def save_account_snapshot(self, section: str, items: list[OnlineVideoItem]) -> None:
+        sec = str(section or "").strip().lower()
+        if not sec:
+            return
+        with self._lock:
+            snaps = self._data.setdefault("account_snapshots", {})
+            if not isinstance(snaps, dict):
+                snaps = {}
+                self._data["account_snapshots"] = snaps
+            snaps[sec] = [it.to_dict() for it in (items or [])[:100]]
+            self.save()
+
+    def clear_account_snapshots(self) -> None:
+        with self._lock:
+            if self._data.get("account_snapshots"):
+                self._data["account_snapshots"] = {}
+                self.save()
+
 
 def is_bo_ai_subtitle_available(profile: YouTubeOnlineProfileStore | None = None) -> tuple[bool, str]:
     """Return (available, reason_key) for Whisper AI subtitle generation on YouTube Online.
@@ -1604,7 +1906,7 @@ class YouTubeOnlineClient:
                     import requests
                     from requests.adapters import HTTPAdapter
                     sess = requests.Session()
-                    adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+                    adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
                     sess.mount("https://", adapter)
                     sess.mount("http://", adapter)
                     sess.headers.update({
@@ -1620,6 +1922,21 @@ class YouTubeOnlineClient:
         with self._cache_lock:
             for k in [k for k in self._feed_cache if k.startswith("home:")]:
                 self._feed_cache.pop(k, None)
+
+    def trim_caches(self, *, keep_feeds: int = 8, keep_streams: int = 6) -> None:
+        """Evict older in-RAM feed/stream cache entries to keep footprint tiny on low-RAM PCs."""
+        with self._cache_lock:
+            if len(self._feed_cache) > keep_feeds:
+                oldest = sorted(self._feed_cache.items(), key=lambda kv: kv[1][0])[: max(0, len(self._feed_cache) - keep_feeds)]
+                for k, _ in oldest:
+                    self._feed_cache.pop(k, None)
+            if len(self._stream_cache) > keep_streams:
+                oldest_s = sorted(
+                    self._stream_cache.items(),
+                    key=lambda kv: float(getattr(kv[1], "resolved_at_mono", 0.0)),
+                )[: max(0, len(self._stream_cache) - keep_streams)]
+                for k, _ in oldest_s:
+                    self._stream_cache.pop(k, None)
 
     def close(self) -> None:
         with self._session_lock:
@@ -1676,8 +1993,8 @@ class YouTubeOnlineClient:
 
     def _cache_set(self, key: str, val: Any) -> None:
         with self._cache_lock:
-            if len(self._feed_cache) > 64:
-                oldest = sorted(self._feed_cache.items(), key=lambda kv: kv[1][0])[:16]
+            if len(self._feed_cache) >= 16:
+                oldest = sorted(self._feed_cache.items(), key=lambda kv: kv[1][0])[:6]
                 for k, _ in oldest:
                     self._feed_cache.pop(k, None)
             self._feed_cache[key] = (time.monotonic(), val)
@@ -2083,7 +2400,7 @@ class YouTubeOnlineClient:
         cookies_browser: str = "",
         cookies_file: str = "",
     ) -> Iterator[list[str]]:
-        """Yield yt-dlp cookie CLI args; decrypts DPAPI vault to a short-lived temp file shredded on exit."""
+        """Yield yt-dlp cookie CLI args; auto-persists yt-dlp's rotated cookies back into DPAPI vault before shredding."""
         c_file = str(cookies_file or "").strip()
         if c_file == COOKIE_VAULT_SENTINEL:
             if not has_cookie_vault():
@@ -2098,9 +2415,147 @@ class YouTubeOnlineClient:
                     os.close(fd)
                 yield ["--cookies", tmp_path]
             finally:
+                # Non-destructively merge refreshed/rotated YouTube session cookies (e.g. __Secure-1PSIDTS) into DPAPI vault!
+                try:
+                    updated = Path(tmp_path).read_bytes()
+                    if updated and updated != raw and has_cookie_vault():
+                        merge_rotated_cookie_bytes(updated)
+                except OSError:
+                    pass
                 secure_wipe_file(tmp_path)
             return
         yield self._cookie_args(cookies_browser, cookies_file)
+
+    @staticmethod
+    def _load_youtube_cookie_map(cookies_file: str) -> dict[str, str]:
+        c_file = str(cookies_file or "").strip()
+        raw_text = ""
+        try:
+            if c_file == COOKIE_VAULT_SENTINEL and has_cookie_vault():
+                raw_text = read_cookie_vault_bytes().decode("utf-8", errors="replace")
+            elif c_file and c_file != COOKIE_VAULT_SENTINEL and Path(c_file).is_file():
+                raw_text = Path(c_file).read_bytes().decode("utf-8", errors="replace")
+        except Exception:
+            return {}
+        if not raw_text:
+            return {}
+        now_ts = int(time.time())
+        out: dict[str, str] = {}
+        for r in _parse_netscape_rows(raw_text):
+            dom = r["domain"].lower()
+            if not dom.endswith("youtube.com"):
+                continue
+            exp_s = r["expires"]
+            if exp_s and exp_s.isdigit() and int(exp_s) > 0 and int(exp_s) < (now_ts - 60):
+                continue
+            if r["name"] and r["value"]:
+                out[r["name"]] = r["value"]
+        return out
+
+    def _fetch_personal_via_sapisidhash(
+        self,
+        raw_target: str,
+        *,
+        cookies_file: str,
+        lang: str = "vi",
+        max_items: int = 150,
+    ) -> tuple[str, list[OnlineVideoItem]] | None:
+        """Fast (~0.25s) zero-subprocess authenticated InnerTube /browse with automatic Set-Cookie rotation!"""
+        ck_map = self._load_youtube_cookie_map(cookies_file)
+        auth_hdr = build_sapisidhash_header(ck_map)
+        if not auth_hdr:
+            return None
+
+        t_low = raw_target.strip().lower()
+        if t_low == ":ytrecommended":
+            browse_ids = ["FEwhat_to_watch"]
+            default_title = "Recommended"
+            inc_pl = False
+        elif t_low == ":ytfav":
+            browse_ids = ["FEliked_videos", "VLLL"]
+            default_title = "Liked videos"
+            inc_pl = False
+        elif t_low == ":ytwatchlater":
+            browse_ids = ["VLWL"]
+            default_title = "Watch later"
+            inc_pl = False
+        elif "/feed/playlists" in t_low:
+            browse_ids = ["FEplaylist_aggregation", "FElibrary"]
+            default_title = "Playlists"
+            inc_pl = True
+        else:
+            return None
+
+        import requests as _requests
+
+        cookie_header = "; ".join(f"{k}={v}" for k, v in ck_map.items())
+        req_headers = {
+            "User-Agent": _USER_AGENT,
+            "Origin": "https://www.youtube.com",
+            "Referer": "https://www.youtube.com/",
+            "X-Origin": "https://www.youtube.com",
+            "X-Goog-AuthUser": "0",
+            "Authorization": auth_hdr,
+            "Cookie": cookie_header,
+            "Accept-Language": "en-US,en;q=0.9" if str(lang).lower().startswith("en") else "vi-VN,vi;q=0.9,en-US;q=0.8",
+        }
+
+        for bid in browse_ids:
+            try:
+                self._pace()
+                resp = _requests.post(
+                    f"{_INNERTUBE_BASE}/browse?prettyPrint=false",
+                    headers=req_headers,
+                    json={**self._context(lang), "browseId": bid},
+                    timeout=9.0,
+                )
+                # Persist any rotated Set-Cookie (e.g. __Secure-1PSIDTS / SIDCC) right back into DPAPI Vault!
+                if resp.cookies and str(cookies_file).strip() == COOKIE_VAULT_SENTINEL:
+                    rot_lines = ["# Netscape HTTP Cookie File"]
+                    for ck in resp.cookies:
+                        if ck.name and ck.value:
+                            dom = ck.domain or ".youtube.com"
+                            sub = "TRUE" if dom.startswith(".") else "FALSE"
+                            sec = "TRUE" if ck.secure else "FALSE"
+                            exp = str(int(ck.expires)) if getattr(ck, "expires", None) else "0"
+                            rot_lines.append(f"#HttpOnly_{dom}\t{sub}\t{ck.path or '/'}\t{sec}\t{exp}\t{ck.name}\t{ck.value}")
+                    if len(rot_lines) > 1:
+                        merge_rotated_cookie_bytes(("\n".join(rot_lines) + "\n").encode("utf-8"))
+
+                if resp.status_code != 200:
+                    continue
+                data = resp.json()
+                if not isinstance(data, dict):
+                    continue
+                # Verify response is genuinely logged in (reject logged_out=1 guest fallback!)
+                logged_out = False
+                for stp in (data.get("responseContext") or {}).get("serviceTrackingParams") or []:
+                    for prm in (stp.get("params") if isinstance(stp, dict) else None) or []:
+                        if isinstance(prm, dict) and prm.get("key") == "logged_out" and str(prm.get("value")) == "1":
+                            logged_out = True
+                            break
+                if logged_out:
+                    return None
+
+                items = _extract_items_from_payload(
+                    data,
+                    limit=max(1, int(max_items)),
+                    include_playlists=inc_pl,
+                    include_channels=False,
+                )
+                if inc_pl:
+                    items = [it for it in items if it.item_type == "playlist" and it.playlist_id]
+                if items:
+                    hdr = (
+                        (data.get("header") or {}).get("playlistHeaderRenderer")
+                        or (data.get("metadata") or {}).get("playlistMetadataRenderer")
+                        or {}
+                    )
+                    title = _extract_text(hdr.get("title")) or str(hdr.get("title") or "").strip() or default_title
+                    return (title, items)
+            except Exception as err:
+                logger.debug("Direct SAPISIDHASH browse (%s) fallback: %s", bid, err)
+        return None
 
     def _fetch_playlist_via_innertube(
         self,
@@ -2185,6 +2640,16 @@ class YouTubeOnlineClient:
             if it_items:
                 return it_title, it_items
 
+        # Fast-path (~0.25s, zero subprocess!): authenticated personal feeds via SAPISIDHASH when Cookie Vault / file is active!
+        if is_personal and str(cookies_file or "").strip():
+            sapi_res = self._fetch_personal_via_sapisidhash(
+                raw,
+                cookies_file=cookies_file,
+                max_items=max_items,
+            )
+            if sapi_res is not None:
+                return sapi_res
+
         if raw.startswith(("http://", "https://", ":")):
             target = raw
         else:
@@ -2236,6 +2701,13 @@ class YouTubeOnlineClient:
 
         with self._ephemeral_cookie_args(cookies_browser, cookies_file) as cookie_args:
             rc, stdout, stderr = _run_ytdlp_pl(cookie_args)
+            # If Cookie Vault / file expired (401) AND user also configured a browser (e.g. Firefox), fallback automatically!
+            if (rc != 0 or not stdout.strip()) and str(cookies_file or "").strip():
+                alt_br = normalize_cookies_browser(cookies_browser)
+                if alt_br:
+                    rc_b, out_b, err_b = _run_ytdlp_pl(["--cookies-from-browser", alt_br])
+                    if rc_b == 0 and out_b.strip():
+                        rc, stdout, stderr = rc_b, out_b, err_b
             # If a public playlist failed solely because saved Chrome/Edge cookies were locked or expired (401), retry anonymously!
             if (rc != 0 or not stdout.strip()) and cookie_args and not is_personal:
                 rc2, stdout2, stderr2 = _run_ytdlp_pl([])
@@ -2591,8 +3063,8 @@ class YouTubeOnlineClient:
                 if resolved2.audio_url or resolved2.progressive_url:
                     resolved = resolved2
         with self._cache_lock:
-            if len(self._stream_cache) > 40:
-                oldest = sorted(self._stream_cache.items(), key=lambda kv: kv[1].resolved_at_mono)[:10]
+            if len(self._stream_cache) >= 12:
+                oldest = sorted(self._stream_cache.items(), key=lambda kv: kv[1].resolved_at_mono)[:4]
                 for k, _ in oldest:
                     self._stream_cache.pop(k, None)
             self._stream_cache[vid] = resolved
@@ -2635,6 +3107,21 @@ class YouTubeOnlineClient:
         best_audio = max(audio_only, key=_audio_rank) if audio_only else (
             max(progressive, key=lambda f: float(f.get("abr") or f.get("tbr") or 0.0)) if progressive else None
         )
+
+        # Pick highest-bitrate HTTPS M4A/AAC audio (MP4 sidx fast-seek in ~0.25s for native Qt Direct playback!)
+        m4a_cands = [
+            f for f in audio_only
+            if str(f.get("protocol") or "").lower() in ("https", "http")
+            and (
+                str(f.get("ext") or "").lower() in ("m4a", "mp4")
+                or "mp4a" in str(f.get("acodec") or "").lower()
+                or "aac" in str(f.get("acodec") or "").lower()
+            )
+        ]
+        best_m4a = max(
+            m4a_cands,
+            key=lambda f: (float(f.get("abr") or f.get("tbr") or 0.0), int(f.get("asr") or 0)),
+        ) if m4a_cands else None
 
         # Best progressive fallback (e.g. 720p/360p MP4 with muxed audio)
         best_prog = None
@@ -2737,7 +3224,8 @@ class YouTubeOnlineClient:
                         break
                 if chosen:
                     name = str(chosen.get("name") or lang_code).strip()
-                    if is_auto and "auto" not in name.lower() and "tự động" not in name.lower():
+                    name = re.sub(r"\s*\((?:được tạo tự động|auto-generated)\)", " (Auto)", name, flags=re.IGNORECASE)
+                    if is_auto and "(auto)" not in name.lower() and "auto" not in name.lower():
                         name = f"{name} (Auto)"
                     sub_tracks.append(OnlineSubtitleTrack(
                         lang_code=str(lang_code),
@@ -2763,6 +3251,7 @@ class YouTubeOnlineClient:
             duration_sec=float(info.get("duration") or 0.0),
             thumbnail_url=str(info.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
             audio_url=str((best_audio or {}).get("url") or (best_prog or {}).get("url") or info.get("url") or ""),
+            audio_m4a_url=str((best_m4a or {}).get("url") or ""),
             audio_codec=str((best_audio or {}).get("acodec") or ""),
             audio_abr=float((best_audio or {}).get("abr") or (best_audio or {}).get("tbr") or 0.0),
             audio_sr=int((best_audio or {}).get("asr") or 48000),
@@ -2922,8 +3411,105 @@ class YouTubeOnlineClient:
 
 
 # =====================================================================
-# ISOLATED YOUTUBE AI WORKER (SUPPORTS WHISPER-ONLY / NO-TRANSLATE MODE)
+# MEMORY TRIM & ISOLATED YOUTUBE AI WORKER (ZERO-LEAK SUBPROCESS REAP)
 # =====================================================================
+
+def trim_process_memory() -> None:
+    """Release Python cyclic garbage and ask Windows to reclaim idle working-set pages."""
+    import gc as _gc
+    try:
+        _gc.collect()
+        _gc.collect()
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes as _ct
+            k32 = _ct.windll.kernel32
+            k32.GetCurrentProcess.restype = _ct.c_void_p
+            handle = k32.GetCurrentProcess()
+            k32.SetProcessWorkingSetSize.argtypes = [_ct.c_void_p, _ct.c_size_t, _ct.c_size_t]
+            k32.SetProcessWorkingSetSize.restype = _ct.c_bool
+            k32.SetProcessWorkingSetSize(handle, _ct.c_size_t(-1), _ct.c_size_t(-1))
+        except Exception:
+            pass
+        try:
+            import ctypes as _ct
+            k32 = _ct.windll.kernel32
+            k32.GetCurrentProcess.restype = _ct.c_void_p
+            handle = k32.GetCurrentProcess()
+            psapi = _ct.windll.psapi
+            psapi.EmptyWorkingSet.argtypes = [_ct.c_void_p]
+            psapi.EmptyWorkingSet.restype = _ct.c_bool
+            psapi.EmptyWorkingSet(handle)
+        except Exception:
+            pass
+
+
+def _kill_process_tree(pid: int | None) -> None:
+    """Force-reap an AI child process and all its grandchildren (FFmpeg / worker pools) on Windows."""
+    if not pid:
+        return
+    try:
+        import psutil as _psutil
+        parent = _psutil.Process(int(pid))
+        children = parent.children(recursive=True)
+        for ch in children:
+            try:
+                ch.terminate()
+            except Exception:
+                pass
+        try:
+            parent.terminate()
+        except Exception:
+            pass
+        gone, alive = _psutil.wait_procs(children + [parent], timeout=1.2)
+        for p in alive:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        if alive:
+            _psutil.wait_procs(alive, timeout=0.8)
+    except Exception:
+        pass
+
+
+def _compact_ai_segments_for_ipc(raw_segments: Any) -> list[dict[str, Any]]:
+    """Convert pipeline Subtitle/dict segments to pure Python primitives inside child before IPC."""
+    compact: list[dict[str, Any]] = []
+    for seg in (raw_segments or ()):
+        if isinstance(seg, dict):
+            start_v = seg.get("start", 0)
+            end_v = seg.get("end", 0)
+            orig = str(seg.get("orig") or seg.get("text") or "").strip()
+            en = str(seg.get("en") or "").strip()
+            vi = str(seg.get("vi") or "").strip()
+            phon = str(seg.get("phonetic") or "").strip()
+        else:
+            start_v = getattr(seg, "start", 0)
+            end_v = getattr(seg, "end", 0)
+            orig = str(getattr(seg, "orig", "") or getattr(seg, "text", "") or "").strip()
+            en = str(getattr(seg, "en", "") or "").strip()
+            vi = str(getattr(seg, "vi", "") or "").strip()
+            phon = str(getattr(seg, "phonetic", "") or "").strip()
+        try:
+            s_num = float(start_v)
+            e_num = float(end_v)
+        except (TypeError, ValueError):
+            continue
+        if not (orig or en or vi):
+            continue
+        compact.append({
+            "start": s_num,
+            "end": e_num,
+            "orig": orig,
+            "en": en,
+            "vi": vi,
+            "phonetic": phon,
+        })
+    return compact
+
 
 def _yt_ai_process_wrapper(
     input_path: str,
@@ -2933,9 +3519,11 @@ def _yt_ai_process_wrapper(
     cancel_event=None,
     skip_translate: bool = False,
 ) -> None:
-    """Child process running BoTube's AI pipeline for YouTube (optionally skipping AI translation)."""
+    """Child process running BoTube's AI pipeline for YouTube and exiting immediately to release 100% RAM/VRAM."""
+    import gc as _gc
     import traceback as _tb
 
+    exit_code = 0
     try:
         os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
         os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -2943,7 +3531,7 @@ def _yt_ai_process_wrapper(
         os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
         def proxy_progress_cb(percent, message):
-            queue.put(("progress", percent, message))
+            queue.put(("progress", int(percent or 0), str(message or "")))
 
         def proxy_cancel_cb():
             return bool(cancel_event is not None and cancel_event.is_set())
@@ -2965,21 +3553,36 @@ def _yt_ai_process_wrapper(
             cancel_cb=proxy_cancel_cb,
             device_policy="auto",
         )
-        queue.put(("finished", result))
+        compact_segs = _compact_ai_segments_for_ipc(result.get("segments", []) if isinstance(result, dict) else [])
+        del result
+        _gc.collect()
+        queue.put(("finished", {"media_id": str(media_id), "segments": compact_segs}))
         try:
             queue.close()
             queue.join_thread()
         except Exception:
             time.sleep(0.15)
     except Exception:
+        exit_code = 1
         if cancel_event is not None and cancel_event.is_set():
-            return
-        queue.put(("failed", _tb.format_exc()))
+            exit_code = 0
+        else:
+            try:
+                queue.put(("failed", _tb.format_exc()))
+                queue.close()
+                queue.join_thread()
+            except Exception:
+                pass
+    finally:
+        # Flush IPC & immediately terminate child OS process so PyTorch/CTranslate2/NLLB 1+ GB RAM returns to Windows!
         try:
-            queue.close()
-            queue.join_thread()
+            if sys.stdout is not None:
+                sys.stdout.flush()
+            if sys.stderr is not None:
+                sys.stderr.flush()
         except Exception:
             pass
+        os._exit(exit_code)
 
 
 def create_youtube_ai_worker(
@@ -2990,25 +3593,23 @@ def create_youtube_ai_worker(
     skip_translate: bool = False,
     parent=None,
 ):
-    """Create BoTube AIWorker (full translate) or isolated Whisper-only worker (skip_translate=True)."""
-    if not skip_translate:
-        from worker import AIWorker
-        return AIWorker(media_id=media_id, input_path=input_path, output_dir=output_dir, parent=parent)
-
+    """Create isolated YouTube AI worker (full or Whisper-only) with airtight subprocess reaping & RAM release."""
     import multiprocessing
+    import queue as _queue_mod
     from PySide6.QtCore import QThread, Signal
 
-    class _YouTubeWhisperOnlyWorker(QThread):
+    class _YouTubeIsolatedAIWorker(QThread):
         started = Signal(str)
         progress = Signal(int, str)
         data_ready = Signal(str, list)
         failed = Signal(str, str)
 
-        def __init__(self, mid: str, in_p: str, out_d: str, p=None):
+        def __init__(self, mid: str, in_p: str, out_d: str, skip_tr: bool, p=None):
             super().__init__(p)
             self.media_id = mid
             self.input_path = in_p
             self.output_dir = out_d
+            self.skip_translate = bool(skip_tr)
             self._cancelled = False
             self._process = None
             self._queue = None
@@ -3017,7 +3618,7 @@ def create_youtube_ai_worker(
         def run(self):
             self.started.emit(self.media_id)
             ctx = multiprocessing.get_context("spawn")
-            q = multiprocessing.Queue()
+            q = ctx.Queue()
             self._queue = q
             ev = ctx.Event() if hasattr(ctx, "Event") else None
             self._cancel_event = ev
@@ -3029,38 +3630,100 @@ def create_youtube_ai_worker(
                     "media_id": self.media_id,
                     "queue": q,
                     "cancel_event": ev,
-                    "skip_translate": True,
+                    "skip_translate": self.skip_translate,
                 },
             )
             self._process.start()
-            while not self.isInterruptionRequested():
-                if self._cancelled:
-                    break
-                if not self._process.is_alive() and q.empty():
-                    self.failed.emit(self.media_id, "AI Process stopped unexpectedly.")
-                    break
-                try:
-                    msg = q.get(timeout=0.1)
-                    if msg[0] == "progress":
-                        self.progress.emit(msg[1], msg[2])
-                    elif msg[0] == "finished":
-                        res = msg[1]
-                        self.data_ready.emit(self.media_id, res.get("segments", []) if res else [])
+            try:
+                while not self.isInterruptionRequested():
+                    if self._cancelled:
                         break
-                    elif msg[0] == "failed":
-                        self.failed.emit(self.media_id, msg[1])
+                    if not self._process.is_alive() and q.empty():
+                        self.failed.emit(self.media_id, "AI Process stopped unexpectedly.")
                         break
-                except Exception:
-                    pass
+                    try:
+                        msg = q.get(timeout=0.1)
+                        if not isinstance(msg, tuple) or not msg:
+                            continue
+                        mtype = msg[0]
+                        if mtype == "progress":
+                            self.progress.emit(int(msg[1]), str(msg[2]))
+                        elif mtype == "finished":
+                            res = msg[1]
+                            segs = res.get("segments", []) if isinstance(res, dict) else []
+                            self.data_ready.emit(self.media_id, segs)
+                            break
+                        elif mtype == "failed":
+                            self.failed.emit(self.media_id, str(msg[1]))
+                            break
+                    except _queue_mod.Empty:
+                        continue
+                    except Exception:
+                        if self._cancelled or not self._process.is_alive():
+                            break
+            finally:
+                self._cleanup_process()
+
+        def _cleanup_process(self) -> None:
+            proc = self._process
+            q = self._queue
+            ev = self._cancel_event
+            pid = getattr(proc, "pid", None) if proc is not None else None
             try:
                 if ev is not None and self._cancelled:
-                    ev.set()
-                if self._process is not None and self._process.is_alive():
-                    self._process.join(timeout=1.0)
-                    if self._process.is_alive():
-                        self._process.terminate()
-            except Exception:
-                pass
+                    try:
+                        ev.set()
+                    except Exception:
+                        pass
+                if proc is not None:
+                    if getattr(proc, "is_alive", lambda: False)():
+                        try:
+                            proc.join(timeout=1.5)
+                        except Exception:
+                            pass
+                    if getattr(proc, "is_alive", lambda: False)():
+                        _kill_process_tree(pid)
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                        try:
+                            proc.join(timeout=1.5)
+                        except Exception:
+                            pass
+                    if getattr(proc, "is_alive", lambda: False)():
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.join(timeout=1.0)
+                        except Exception:
+                            pass
+                    try:
+                        proc.close()
+                    except Exception:
+                        pass
+            finally:
+                if q is not None:
+                    try:
+                        while True:
+                            q.get_nowait()
+                    except Exception:
+                        pass
+                    try:
+                        q.close()
+                    except Exception:
+                        pass
+                    try:
+                        q.cancel_join_thread()
+                    except Exception:
+                        pass
+                self._process = None
+                self._queue = None
+                self._cancel_event = None
+                self._cancelled = False
+                trim_process_memory()
 
         def cancel(self):
             self._cancelled = True
@@ -3074,6 +3737,10 @@ def create_youtube_ai_worker(
             if self.isRunning():
                 self.cancel()
                 self.requestInterruption()
-                self.wait(1500)
+                if not self.wait(3500):
+                    proc = self._process
+                    if proc is not None:
+                        _kill_process_tree(getattr(proc, "pid", None))
+                    self.wait(1500)
 
-    return _YouTubeWhisperOnlyWorker(media_id, input_path, output_dir, parent)
+    return _YouTubeIsolatedAIWorker(media_id, input_path, output_dir, skip_translate, parent)

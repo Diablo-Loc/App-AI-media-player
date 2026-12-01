@@ -154,6 +154,8 @@ class DownloadStudioView(QObject):
         )
         menu.ensurePolished()
         menu.adjustSize()
+        from ui.wheel_guard import install_wheel_guard
+        install_wheel_guard(menu)
 
     def retranslate_ui(self, lang: str | None = None) -> None:
         target = get_language() if lang is None else normalize_language(lang)

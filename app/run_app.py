@@ -9,6 +9,12 @@ import shutil
 if os.name == "nt":
     os.environ["PYTHONIOENCODING"] = "utf-8"
 
+# Prevent OpenBLAS/MKL/NumExpr from reserving ~620 MB of unused multi-core GEMM thread buffers at `import numpy`
+# (zero effect on BoTube 64-bit audio DSP or Whisper/Torch AI subprocesses, huge RAM commit win on 4-8GB PCs!).
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

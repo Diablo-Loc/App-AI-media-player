@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/Diablo-Loc/App-AI-media-player/releases/latest"><img src="https://img.shields.io/github/v/release/Diablo-Loc/App-AI-media-player?style=flat-square&color=1F6FEB&label=Latest%20Release" alt="Latest Release"/></a>
-  <img src="https://img.shields.io/badge/Version-6.1.0-2EA043?style=flat-square" alt="Version 6.1.0"/>
+  <img src="https://img.shields.io/badge/Version-6.1.1-2EA043?style=flat-square" alt="Version 6.1.1"/>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Platform Windows"/>
   <img src="https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt6-41CD52?style=flat-square&logo=qt&logoColor=white" alt="PySide6 / Qt6"/>
   <img src="https://img.shields.io/badge/Audio-64--bit%20Float%20WASAPI-77E0BE?style=flat-square" alt="64-bit Float WASAPI"/>
@@ -64,8 +64,8 @@
 
 | Pillar | What's New & Standout Capabilities |
 | --- | --- |
-| **YouTube Online Hi-Fi Studio *(New in 6.1)*** | Stream YouTube up to 4K/2K/1080p on GPU paired with **64-bit Float WASAPI Exclusive audio**, **Audio-Only Hi-Fi mode**, **~0.14s instant stream resolution**, edge-to-edge video fullscreen, **Dynamic Island Pill**, **always-on-top PiP Mini-Player**, Radio Mix, and live **Audio Lab** benchmarking directly on YouTube streams. |
-| **Windows DPAPI Encrypted Cookie Vault *(New in 6.1)*** | Import `cookies.txt` once — BoTube encrypts it with **Windows DPAPI** bound to your Windows user account (`storage/youtube-cookies.vault`), **securely zero-overwrites and deletes the original Downloads file**, reloads automatically across reboots, and auto-syncs **Home, Playlists, Liked Videos, Watch Later & Subscriptions**. |
+| **YouTube Online Hi-Fi Studio *(New in 6.1)*** | Stream YouTube up to 4K/2K/1080p on GPU paired with **64-bit Float WASAPI Exclusive audio**, **< 0.9s fast seeking** via M4A `sidx` indexing, **1-click ⚡ Ultra-Lite Mode** for older/low-end PCs (~30 MB RAM), **Audio-Only Hi-Fi mode**, SMTC/Bluetooth media keys, **Dynamic Island Pill**, **PiP Mini-Player**, Radio Mix, and live **Audio Lab**. |
+| **Windows DPAPI Encrypted Cookie Vault *(New in 6.1)*** | Import `cookies.txt` once (with 1-click Incognito launcher & 0-click Downloads auto-detect) — encrypted with **Windows DPAPI** (`storage/youtube-cookies.vault`), **securely zero-overwrites the original file**, and syncs **Home, Playlists, Liked Videos, Watch Later & Subscriptions** in **~0.25s via `SAPISIDHASH`** with automatic token rotation. |
 | **In-Tab BoTube AI Subtitles on YouTube *(New in 6.1)*** | Automatically downloads lightweight temp audio to run Whisper + bilingual translation, **caches cues on disk (< 2 ms reload)**, and deletes temp audio immediately. Supports 3 modes (`Off / YouTube CC / ✨ BoTube AI`), optional Whisper-only (skip translation), and full BoTube Subtitle Studio styling. |
 | **3 Flexible Workspace Modes *(New in 6.1)*** | Choose **Both (Offline + Online)**, **BoTube Offline Only**, or **YouTube Online Only** in Settings — automatically hides unrelated tabs while preserving 100% of your local library and settings. |
 | **64-bit Float Hi-Fi Audio & Resilient WASAPI** | 64-bit Float DSP pipeline, **EBU R128 (−14 LUFS)** loudness normalization with 0 dBTP true-peak protection, **10-Band & Parametric EQ** (Squiglink/AutoEQ), **WASAPI Exclusive** USB DAC output, **4-tier mid-playback WASAPI auto-recovery (≤ 0.5s)** preventing silent drops or crashes on Bluetooth/DAC resets, plus **Audio Lab A/B**. |
@@ -160,7 +160,7 @@ Requires `PyInstaller` (`pip install -r requirements-build.txt`) and **Inno Setu
 .\packaging\build_release_installer.ps1 -BuildPortable
 ```
 
-- Automatically reads the single-source version from `app/version.py` (`6.1.0`), invokes `build_app.py` without overwriting previous `dist/` outputs, compiles `packaging/BoTube_Setup.iss`, and writes `Installer\BoTube_Setup.exe` alongside `Installer\BoTube_Setup.exe.sha256`.
+- Automatically reads the single-source version from `app/version.py` (`6.1.1`), invokes `build_app.py` without overwriting previous `dist/` outputs, compiles `packaging/BoTube_Setup.iss`, and writes `Installer\BoTube_Setup.exe` alongside `Installer\BoTube_Setup.exe.sha256`.
 - For a dry-run source & tooling check without compiling: `.\venv\Scripts\python.exe build_app.py --dry-run`.
 
 ### 3. User Data Layout

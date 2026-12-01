@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -12,6 +14,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -79,6 +83,10 @@ _AUDIO_PRESET_ITEMS = (
     ('bypass', 'Tắt (Bypass)', 'Bypass (Raw)'),
     ('custom', 'Tùy chỉnh', 'Custom'),
 )
+_YT_AUDIO_MODE_ITEMS = (
+    ('hifi', 'Hi-Fi 64-bit BoTube (EQ / WASAPI)', 'BoTube 64-bit Hi-Fi (EQ / WASAPI)'),
+    ('direct', 'Truyền thẳng · Nhẹ máy (Không bộ lọc)', 'Direct Passthrough · Lite (Bypass Filter)'),
+)
 
 _STUDIO_STYLE = FORM_STYLE + '''
     QWidget#settingsPageHost { background: #0D1118; font-family: 'Segoe UI'; }
@@ -119,7 +127,43 @@ _STUDIO_STYLE = FORM_STYLE + '''
     QScrollBar::handle:vertical { background: #263447; border-radius: 4px; min-height: 28px; }
     QScrollBar::handle:vertical:hover { background: #364A64; }
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+    QCheckBox#studioLiteCheck { color: #EDF3FA; font-size: 12.5px; font-weight: 600; spacing: 10px;
+        background: #151C26; border: 1px solid #273445; border-radius: 8px; padding: 6px 12px; }
+    QCheckBox#studioLiteCheck:hover { border-color: #3E526A; background: #1A2330; }
+    QCheckBox#studioLiteCheck:checked { background: #142B24; border-color: #2E6454; color: #93F2D3; }
+    QCheckBox#studioLiteCheck::indicator { width: 17px; height: 17px; border-radius: 5px;
+        border: 1.5px solid #445870; background: #0E141D; }
+    QCheckBox#studioLiteCheck::indicator:hover { border-color: #77E0BE; }
+    QCheckBox#studioLiteCheck::indicator:checked { background: #77E0BE; border: 1.5px solid #77E0BE; }
 '''
+
+
+class _StudioCheckBox(QCheckBox):
+    """Dark-theme QCheckBox with crisp antialiased vector checkmark inside checked indicator."""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        r = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
+        if not r.isValid() or r.width() < 8:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor('#0A0B0E'), 2.1)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        cx, cy = float(r.x()), float(r.y())
+        rw, rh = float(r.width()), float(r.height())
+        path = QPainterPath()
+        path.moveTo(cx + rw * 0.24, cy + rh * 0.52)
+        path.lineTo(cx + rw * 0.44, cy + rh * 0.72)
+        path.lineTo(cx + rw * 0.78, cy + rh * 0.30)
+        p.drawPath(path)
+        p.end()
 
 
 class SettingsStudioView(QObject):
@@ -143,6 +187,9 @@ class SettingsStudioView(QObject):
         set_language(initial_lang, persist=False)
         self._build_ui()
         self._wire_proxy_sync()
+        from ui.wheel_guard import install_wheel_guard
+        install_wheel_guard(self.page)
+        install_wheel_guard(self.scroll_host)
         self.page.installEventFilter(self)
         self.scroll.viewport().installEventFilter(self)
         install_app_language_manager(controller.window, settings=self.page.settings)
@@ -594,6 +641,7 @@ class SettingsStudioView(QObject):
         self.volume_slider.setRange(0, 100)
         self.volume_slider.setValue(int(round(self.controller.volume() * 100)))
         self.volume_slider.valueChanged.connect(self._on_volume_slider_changed)
+        self.volume_slider.sliderReleased.connect(self._flush_volume_settings)
         vh.addWidget(self.volume_slider, stretch=1)
         self._volume_spin_slot = vh
 
@@ -650,6 +698,38 @@ class SettingsStudioView(QObject):
             'Fine-tune 64-bit Parametric / 10-Band EQ or open the spectrum & live A/B audition lab.',
             tools_ctrl,
         )
+
+        # Row 5: Dedicated YouTube Direct Audio (Bypass App Filter / Lite mode for weak PCs)
+        self.yt_audio_mode_combo = self._make_proxy_combo(_YT_AUDIO_MODE_ITEMS)
+        self.yt_audio_mode_combo.currentIndexChanged.connect(self._on_yt_audio_mode_changed)
+        self._add_card_row(
+            lay,
+            'Âm thanh YouTube (Tối ưu máy yếu)',
+            'YouTube Audio Pipeline (Weak-PC Mode)',
+            'Truyền thẳng âm thanh YouTube không qua bộ lọc DSP/FFmpeg 64-bit để giảm tối đa CPU & RAM trên máy yếu.',
+            'Route YouTube audio directly without 64-bit DSP/FFmpeg filters to minimize CPU & RAM usage on low-end PCs.',
+            self.yt_audio_mode_combo,
+        )
+        self._sync_yt_audio_mode()
+
+        # Row 6: Single 1-Click Master Ultra-Lite Preset for Older / Low-End PCs (YouTube Online only!)
+        self.chk_yt_ultra_lite = _StudioCheckBox(
+            tr_pair('Bật Chế độ Siêu nhẹ (1 tích)', 'Enable Ultra-Lite Mode (1-Click)')
+        )
+        self.chk_yt_ultra_lite.setObjectName('studioLiteCheck')
+        self.chk_yt_ultra_lite.setFixedWidth(340)
+        self.chk_yt_ultra_lite.setFixedHeight(36)
+        self.chk_yt_ultra_lite.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_yt_ultra_lite.toggled.connect(self._on_yt_ultra_lite_toggled)
+        self._add_card_row(
+            lay,
+            'Chế độ Siêu nhẹ (Máy yếu / Đời cũ)',
+            'Ultra-Lite Mode (Older / Low-End PCs)',
+            'Chỉ 1 tích cho YouTube: bỏ DSP, ưu tiên H.264 720p đơn luồng, tắt hiệu ứng động và giảm tối đa RAM & CPU (không ảnh hưởng BoTube Offline).',
+            'One-click preset for YouTube: bypasses DSP, prefers single-stream H.264 ≤720p, disables animations, and minimizes RAM & CPU (BoTube Offline untouched).',
+            self.chk_yt_ultra_lite,
+        )
+        self._sync_yt_ultra_lite()
 
         self.cards_layout.addWidget(self.audio_card)
 
@@ -1050,6 +1130,7 @@ class SettingsStudioView(QObject):
         self._auto_save_ai_settings()
 
     def _show_save_pill(self, vi_msg: str, en_msg: str) -> None:
+        self._save_pill_pair = (vi_msg, en_msg)
         self.lbl_save_status.setText(tr_pair(vi_msg, en_msg))
         self.lbl_save_status.show()
         self._save_pill_timer.start()
@@ -1195,6 +1276,72 @@ class SettingsStudioView(QObject):
         if idx >= 0:
             panel.preset_combo.setCurrentIndex(idx)
 
+    def _flush_volume_settings(self):
+        win = getattr(self.controller, 'window', None)
+        vs = getattr(win, '_volume_settings', None)
+        if vs is not None and hasattr(vs, 'flush'):
+            vs.flush()
+
+    def _sync_yt_audio_mode(self):
+        if not hasattr(self, 'yt_audio_mode_combo'):
+            return
+        win = getattr(self.controller, 'window', None)
+        yt = getattr(win, 'youtube_online_page', None)
+        passthrough = False
+        if yt is not None and hasattr(yt, 'get_audio_passthrough'):
+            try:
+                passthrough = bool(yt.get_audio_passthrough())
+            except Exception:
+                passthrough = False
+        target_key = 'direct' if passthrough else 'hifi'
+        self.yt_audio_mode_combo.blockSignals(True)
+        try:
+            idx = self.yt_audio_mode_combo.findData(target_key)
+            if idx >= 0:
+                self.yt_audio_mode_combo.setCurrentIndex(idx)
+        finally:
+            self.yt_audio_mode_combo.blockSignals(False)
+
+    def _on_yt_audio_mode_changed(self, *_):
+        mode = str(self.yt_audio_mode_combo.currentData() or 'hifi').strip().lower()
+        passthrough = (mode == 'direct')
+        win = getattr(self.controller, 'window', None)
+        yt = getattr(win, 'youtube_online_page', None)
+        if yt is not None and hasattr(yt, 'set_audio_passthrough'):
+            yt.set_audio_passthrough(passthrough)
+        self._show_save_pill(
+            '✓ YouTube: Truyền thẳng (Nhẹ máy)' if passthrough else '✓ YouTube: Hi-Fi 64-bit BoTube',
+            '✓ YouTube: Direct Audio (Lite)' if passthrough else '✓ YouTube: BoTube 64-bit Hi-Fi',
+        )
+
+    def _sync_yt_ultra_lite(self):
+        if not hasattr(self, 'chk_yt_ultra_lite'):
+            return
+        win = getattr(self.controller, 'window', None)
+        yt = getattr(win, 'youtube_online_page', None)
+        lite = False
+        if yt is not None and hasattr(yt, 'get_ultra_lite_mode'):
+            try:
+                lite = bool(yt.get_ultra_lite_mode())
+            except Exception:
+                lite = False
+        self.chk_yt_ultra_lite.blockSignals(True)
+        try:
+            self.chk_yt_ultra_lite.setChecked(lite)
+        finally:
+            self.chk_yt_ultra_lite.blockSignals(False)
+
+    def _on_yt_ultra_lite_toggled(self, checked: bool) -> None:
+        flag = bool(checked)
+        win = getattr(self.controller, 'window', None)
+        yt = getattr(win, 'youtube_online_page', None)
+        if yt is not None and hasattr(yt, 'set_ultra_lite_mode'):
+            yt.set_ultra_lite_mode(flag)
+        self._show_save_pill(
+            '✓ Đã bật Chế độ Siêu nhẹ cho máy yếu' if flag else '✓ Đã tắt Chế độ Siêu nhẹ YouTube',
+            '✓ Ultra-Lite Mode enabled (Low-End PC)' if flag else '✓ YouTube Ultra-Lite Mode disabled',
+        )
+
     def _on_device_changed(self, *_):
         dev = str(self.device_combo.currentData() or '')
         self.controller.set_output_device(dev)
@@ -1216,6 +1363,12 @@ class SettingsStudioView(QObject):
             lbl.setText(en_t if is_en else vi_t)
 
         self._retranslate_proxy_combo(self.preset_combo, _AUDIO_PRESET_ITEMS, target)
+        if hasattr(self, 'yt_audio_mode_combo'):
+            self._retranslate_proxy_combo(self.yt_audio_mode_combo, _YT_AUDIO_MODE_ITEMS, target)
+        if hasattr(self, 'chk_yt_ultra_lite'):
+            self.chk_yt_ultra_lite.setText(
+                'Enable Ultra-Lite Mode (1-Click)' if is_en else 'Bật Chế độ Siêu nhẹ (1 tích)'
+            )
         self._retranslate_proxy_combo(self.content_mode_combo, _CONTENT_MODE_ITEMS, target)
         self._retranslate_proxy_combo(self.fast_lyrics_combo, _FAST_LYRICS_ITEMS, target)
         self._retranslate_proxy_combo(self.compute_device_combo, _COMPUTE_DEVICE_ITEMS, target)
@@ -1235,6 +1388,9 @@ class SettingsStudioView(QObject):
         if hasattr(self, 'lbl_update_status') and self.lbl_update_status.isVisible():
             vi_m, en_m = getattr(self, '_update_status_pair', ('', ''))
             self.lbl_update_status.setText(en_m if is_en else vi_m)
+        if hasattr(self, 'lbl_save_status') and hasattr(self, '_save_pill_pair'):
+            vi_s, en_s = self._save_pill_pair
+            self.lbl_save_status.setText(en_s if is_en else vi_s)
 
         self.page.btn_reset.setText('Reset Defaults' if is_en else 'Đặt lại mặc định')
         self.page.btn_save.setText('Save Settings' if is_en else 'Lưu cài đặt')
@@ -1326,6 +1482,8 @@ class SettingsStudioView(QObject):
         spin = getattr(self.page, 'volume_percent', None)
         if spin is not None and self.volume_slider.value() != spin.value():
             self._on_volume_spin_changed(spin.value())
+        self._sync_yt_audio_mode()
+        self._sync_yt_ultra_lite()
         translate_widget_tree(self.page.combo_model, get_language())
         if getattr(self, '_volume_hint_label', None) is not None:
             translate_widget_tree(self._volume_hint_label, get_language())

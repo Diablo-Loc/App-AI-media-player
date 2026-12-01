@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/Diablo-Loc/App-AI-media-player/releases/latest"><img src="https://img.shields.io/github/v/release/Diablo-Loc/App-AI-media-player?style=flat-square&color=1F6FEB&label=Latest%20Release" alt="Latest Release"/></a>
-  <img src="https://img.shields.io/badge/Version-6.1.0-2EA043?style=flat-square" alt="Version 6.1.0"/>
+  <img src="https://img.shields.io/badge/Version-6.1.1-2EA043?style=flat-square" alt="Version 6.1.1"/>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Platform Windows"/>
   <img src="https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt6-41CD52?style=flat-square&logo=qt&logoColor=white" alt="PySide6 / Qt6"/>
   <img src="https://img.shields.io/badge/Audio-64--bit%20Float%20WASAPI-77E0BE?style=flat-square" alt="64-bit Float WASAPI"/>
@@ -64,8 +64,8 @@
 
 | Hạng mục | Nâng cấp nổi bật trên BoTube 6.1 |
 | --- | --- |
-| **YouTube Online Hi-Fi Studio *(Mới 6.1)*** | Xem YouTube 4K/2K/1080p mượt bằng GPU + **âm thanh 64-bit Float WASAPI Exclusive**, chế độ **Chỉ nghe Nhạc**, kết nối luồng **~0.14s**, toàn màn hình sát viền, **Viên thuốc (Dynamic Island)**, **Mini-Player PiP nổi**, Mix Radio và **Đo kiểm Audio Lab** trực tiếp trên luồng YouTube. |
-| **Két Cookie mã hóa DPAPI & Tự đồng bộ *(Mới 6.1)*** | Nạp `cookies.txt` 1 lần — BoTube tự mã hóa bằng **Windows DPAPI** gắn chặt tài khoản Windows (`storage/youtube-cookies.vault`), **tự động ghi đè `0x00` xóa sạch file gốc trong Downloads**, tự nạp lại sau khi khởi động lại máy và tự đọc thẳng **Trang chủ, Playlist, Video đã thích, Xem sau & Kênh đăng ký**. |
+| **YouTube Online Hi-Fi Studio *(Mới 6.1)*** | Xem YouTube 4K/2K/1080p mượt bằng GPU + **âm thanh 64-bit Float WASAPI Exclusive**, tua siêu tốc **< 0.9s** nhờ chỉ mục M4A `sidx`, chế độ **⚡ Siêu nhẹ 1-click** cho máy yếu/đời cũ (~30 MB RAM), **Chỉ nghe Nhạc**, phím cứng/Bluetooth SMTC, **Viên thuốc (Dynamic Island)**, **Mini-Player PiP nổi**, Mix Radio và **Đo kiểm Audio Lab**. |
+| **Két Cookie mã hóa DPAPI & Tự đồng bộ *(Mới 6.1)*** | Nạp `cookies.txt` 1 lần (hỗ trợ mở Ẩn danh & tự bắt file 0-click) — mã hóa bằng **Windows DPAPI** (`storage/youtube-cookies.vault`), **tự động ghi đè `0x00` xóa sạch file gốc**, đồng bộ trực tiếp **`SAPISIDHASH` (~0.25s)** tự gia hạn mã xoay vòng mỗi ngày cho **Trang chủ, Playlist, Video đã thích, Xem sau & Kênh đăng ký**. |
 | **Phụ đề AI BoTube ngay trên YouTube *(Mới 6.1)*** | Tự động tải nền audio gọn nhẹ để chạy Whisper + dịch song ngữ, **lưu cache ổ cứng (< 2 ms khi mở lại)** rồi tự xóa file tạm; hỗ trợ 3 chế độ `Tắt / YouTube CC / ✨ AI BoTube`, tùy chọn chỉ Whisper lời gốc (không gọi dịch), kế thừa trọn bộ giao diện phụ đề BoTube. |
 | **3 Chế độ Hoạt động linh hoạt *(Mới 6.1)*** | Chọn **Cả hai (Offline + Online)**, **Chỉ BoTube Offline** hoặc **Chỉ YouTube Online** (tự ẩn tab không liên quan, tối ưu khởi động và giữ nguyên toàn bộ luồng dữ liệu cũ). |
 | **Âm thanh Hi-Fi 64-bit & Tự hồi phục WASAPI** | Xử lý 64-bit Float DSP, chuẩn hóa **EBU R128 (−14 LUFS)** chống vỡ đỉnh 0 dBTP, **10-Band & Parametric EQ** chuẩn Squiglink/AutoEQ, **WASAPI Exclusive** cho USB DAC rời, cơ chế **tự nối lại 4 tầng (≤ 0.5s)** chống mất tiếng hay văng app khi tai nghe Bluetooth / DAC chuyển trạng thái, cùng **Audio Lab A/B**. |
@@ -160,7 +160,7 @@ Yêu cầu đã cài `PyInstaller` (`pip install -r requirements-build.txt`) và
 .\packaging\build_release_installer.ps1 -BuildPortable
 ```
 
-- Lệnh trên đọc phiên bản duy nhất từ `app/version.py` (`6.1.0`), chạy `build_app.py` (không ghi đè bản build cũ trong `dist/`), biên dịch `packaging/BoTube_Setup.iss` và xuất sẵn `Installer\BoTube_Setup.exe` kèm `Installer\BoTube_Setup.exe.sha256`.
+- Lệnh trên đọc phiên bản duy nhất từ `app/version.py` (`6.1.1`), chạy `build_app.py` (không ghi đè bản build cũ trong `dist/`), biên dịch `packaging/BoTube_Setup.iss` và xuất sẵn `Installer\BoTube_Setup.exe` kèm `Installer\BoTube_Setup.exe.sha256`.
 - Nếu chỉ muốn kiểm tra cấu hình build mà không đóng gói: `.\venv\Scripts\python.exe build_app.py --dry-run`.
 
 ### 3. Cấu trúc dữ liệu người dùng

@@ -301,6 +301,8 @@ class AudioEffectsPanel(QWidget):
         self.dac_phase.currentIndexChanged.connect(self._on_dac_phase_selected)
         self.btn_recommended.clicked.connect(self._apply_recommended)
         self.reset.clicked.connect(self._reset)
+        from ui.wheel_guard import install_wheel_guard
+        install_wheel_guard(self)
 
     def _on_dac_phase_selected(self, *_):
         self._sync_preset_combo()

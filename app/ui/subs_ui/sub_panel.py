@@ -600,6 +600,8 @@ class SettingsPanel(QWidget):
         body.addWidget(self.effects_panel, 1)
 
         root.addLayout(body, 1)
+        from ui.wheel_guard import install_wheel_guard
+        install_wheel_guard(self)
 
     # --- HÀM BỔ TRỢ ---
 

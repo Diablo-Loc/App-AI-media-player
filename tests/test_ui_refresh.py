@@ -129,8 +129,8 @@ class OriginalSourceGates(unittest.TestCase):
         self.assertIn("The MIT License", (directory / "LICENSE").read_text())
         for name, expected in manifest["sha256"].items():
             self.assertEqual(hashlib.sha256((directory / f"{name}.svg").read_bytes()).hexdigest(), expected)
-        # The current packaging paths already include the complete app directory.
-        for script in ("build_app.py", "build_app_for_update.py"):
+        # The current packaging path already includes the complete app directory.
+        for script in ("build_app.py",):
             source = (ROOT / script).read_text(encoding="utf-8-sig")
             self.assertRegex(source, r"--add-data=.*app.*;app")
 

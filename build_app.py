@@ -24,7 +24,7 @@ HIDDEN_IMPORTS = (
     'csv', 'configparser', 'decimal', 'faulthandler', 'mmap', 'runpy', 'shlex', 'site',
     'xml.etree.ElementTree',
     'sounddevice', '_sounddevice_data', 'cffi', 'numpy',
-    'pykakasi', 'jaconv', 'deprecated', 'pypinyin',
+    'pykakasi', 'jaconv', 'deprecated', 'pypinyin', 'ui.wheel_guard',
 )
 # Exclude heavy unused Qt modules, dev/test/plotting packages, and external AI
 # frameworks (which live separately in app_resources/libs) so _internal stays lean.

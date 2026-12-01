@@ -264,6 +264,8 @@ class MainWindow(QMainWindow):
         self._session_listened_sec = 0.0
         self._session_play_counted = False
         self._hw_last_skip_mono = 0.0
+        self._hw_last_toggle_mono = 0.0
+        self._last_media_owner = "offline"
         self._track_switch_guard_until = 0.0
         self._in_track_switch = False
         self._navigating_playlist_skip = False
@@ -288,6 +290,7 @@ class MainWindow(QMainWindow):
         self.init_ui() 
         self.setWindowTitle("BoTube")
         self.resize(1100, 750)
+        self._restore_saved_window_state()
         self.apply_global_styles()
         self.setup_shortcuts()
         self._connect_signals() # Các signal nội bộ khác của App
@@ -391,17 +394,40 @@ class MainWindow(QMainWindow):
             return False
         if yt.is_playing_active():
             return True
-        return bool(
-            hasattr(self, "content_stack")
-            and self.content_stack.currentWidget() is yt
-            and yt.player.is_loaded
-        )
+        if not getattr(yt.player, "is_loaded", False):
+            return False
+        if getattr(yt, "_is_pill_mode", False) or getattr(yt, "_is_pip_mode", False):
+            return True
+        if hasattr(self, "content_stack") and self.content_stack.currentWidget() is yt:
+            return True
+        return getattr(self, "_last_media_owner", "offline") == "youtube"
+
+    def _on_youtube_media_state_changed(self, title: str, artist: str, is_playing: bool):
+        """Sync Windows SMTC metadata & play state for YouTube Online so Bluetooth/headset/media keys work."""
+        if is_playing:
+            self._last_media_owner = "youtube"
+        elif getattr(self, "_last_media_owner", "offline") != "youtube":
+            return
+        mgr = getattr(self, "media_manager", None)
+        if mgr is not None and getattr(mgr, "enabled", False):
+            try:
+                clean_title = str(title or "").strip()
+                clean_artist = str(artist or "YouTube").strip() or "YouTube"
+                if clean_title:
+                    mgr.update_meta(clean_title, clean_artist)
+                mgr.set_status(bool(is_playing))
+            except Exception:
+                pass
 
     def _pause_offline_for_youtube_online(self):
         """Pause offline playback & release WASAPI Exclusive before YouTube Online opens audio."""
+        self._last_media_owner = "youtube"
         player = getattr(getattr(self, "media_player", None), "player", None)
         if player is not None and player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             player.pause()
+        timer = getattr(self, "_sub_clock_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
         fx = getattr(self, "audio_effects", None)
         if fx is not None:
             stream = getattr(fx, "stream", None)
@@ -591,6 +617,82 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, lambda: self.apply_workspace_mode(navigate=True))
 
     @staticmethod
+    def _window_state_file():
+        from pathlib import Path as _Path
+        return _Path(storage_dir()) / "window-state.json"
+
+    def _restore_saved_window_state(self):
+        """Restore last MainWindow size/position/maximized state safely within visible screen bounds."""
+        self._pending_restore_maximized = False
+        try:
+            p = self._window_state_file()
+            if not p.is_file():
+                return
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            w = int(data.get("w") or 1100)
+            h = int(data.get("h") or 750)
+            x = data.get("x")
+            y = data.get("y")
+            maximized = bool(data.get("maximized", False))
+            from PySide6.QtGui import QGuiApplication
+            scr = QGuiApplication.primaryScreen()
+            if scr is not None:
+                geo = scr.availableGeometry()
+                if geo.width() >= 960 and geo.height() >= 640:
+                    w = max(920, min(int(geo.width()), w))
+                    h = max(620, min(int(geo.height()), h))
+                    self.resize(w, h)
+                    if isinstance(x, int) and isinstance(y, int):
+                        cx = max(int(geo.left()), min(int(geo.right()) - w, x))
+                        cy = max(int(geo.top()), min(int(geo.bottom()) - h, y))
+                        self.move(cx, cy)
+                else:
+                    self.resize(max(920, w), max(620, h))
+            else:
+                self.resize(max(920, w), max(620, h))
+            if maximized:
+                self._pending_restore_maximized = True
+                QTimer.singleShot(
+                    0,
+                    lambda: self.showMaximized()
+                    if getattr(self, "_pending_restore_maximized", False)
+                    and self.isVisible()
+                    and not self.isFullScreen()
+                    and not getattr(self, "is_mini_mode", False)
+                    else None,
+                )
+        except Exception:
+            pass
+
+    def _save_window_state(self):
+        """Persist MainWindow normal geometry & maximized state atomically across restarts."""
+        try:
+            yt = getattr(self, "youtube_online_page", None)
+            if (
+                self.isFullScreen()
+                or getattr(self, "is_mini_mode", False)
+                or (yt is not None and (getattr(yt, "_is_fullscreen_stage", False) or getattr(yt, "_is_pill_mode", False)))
+            ):
+                return
+            is_max = bool(self.isMaximized())
+            rect = self.normalGeometry() if is_max else self.geometry()
+            if rect.width() < 400 or rect.height() < 300:
+                return
+            payload = {
+                "x": int(rect.x()),
+                "y": int(rect.y()),
+                "w": int(rect.width()),
+                "h": int(rect.height()),
+                "maximized": is_max,
+            }
+            from core.subtitle_persistence import atomic_bytes
+            atomic_bytes(self._window_state_file(), json.dumps(payload, indent=2).encode("utf-8"))
+        except Exception:
+            pass
+
+    @staticmethod
     def _workspace_mode_file():
         from pathlib import Path as _Path
         return _Path(storage_dir()) / "workspace-mode.json"
@@ -773,12 +875,25 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_show_status"):
             self._show_status(f"⬇ Đã chuyển sang Tải về: {clean_title}")
 
+    def _hardware_toggle_play_pause(self):
+        """Debounced Toggle-Play/Pause handler for direct HID/Bluetooth media toggle keys."""
+        now = time.monotonic()
+        if (now - float(getattr(self, "_hw_last_toggle_mono", 0.0) or 0.0)) < 0.28:
+            return
+        self._hw_last_toggle_mono = now
+        if self._is_youtube_online_controlling_media():
+            self.youtube_online_page.toggle_play_pause()
+            return
+        self.toggle_play_pause()
+
     def _hardware_play(self):
         """Idempotent Play-only handler for keyboard/headphone SMTC Play key."""
         if self._is_youtube_online_controlling_media():
             self.youtube_online_page.player.play()
             return
-        self._pause_youtube_online_if_playing()
+        pause_yt = getattr(self, "_pause_youtube_online_if_playing", None)
+        if callable(pause_yt):
+            pause_yt()
         if self._try_startup_resume():
             return
         if hasattr(self, "audio_effects") and self.audio_effects.set_pending_playback(True):
@@ -905,6 +1020,7 @@ class MainWindow(QMainWindow):
         print("🔻 Đang thực hiện quy trình đóng ứng dụng...")
         
         try:
+            self._save_window_state()
             # --- BƯỚC 1: DỪNG PLAYER & CHỐT VỊ TRÍ NGHE GẦN NHẤT ---
             if hasattr(self, "_resume_fallback_timer") and self._resume_fallback_timer.isActive():
                 self._resume_fallback_timer.stop()
@@ -1197,6 +1313,7 @@ class MainWindow(QMainWindow):
             on_after_exclusive=self._yt_after_exclusive,
         )
         self.youtube_online_page.playback_starting.connect(self._pause_offline_for_youtube_online)
+        self.youtube_online_page.media_state_changed.connect(self._on_youtube_media_state_changed)
         self.youtube_online_page.download_requested.connect(self._queue_download_from_youtube_online)
         self.youtube_online_page.back_to_botube_requested.connect(self._return_from_youtube_online)
         self.youtube_online_page.status_message.connect(self._show_status)
@@ -1453,7 +1570,9 @@ class MainWindow(QMainWindow):
             if yt is not None:
                 yt.toggle_play_pause()
             return
-        self._pause_youtube_online_if_playing()
+        pause_yt = getattr(self, "_pause_youtube_online_if_playing", None)
+        if callable(pause_yt):
+            pause_yt()
         if self._try_startup_resume():
             return
         if self.audio_effects.toggle_pending_start():
@@ -1489,7 +1608,18 @@ class MainWindow(QMainWindow):
             and hasattr(self, 'media_manager')
             and getattr(self.media_manager, 'enabled', False)
         ):
-            self.media_manager.set_status(is_playing)
+            if is_playing:
+                prev_owner = getattr(self, "_last_media_owner", "offline")
+                self._last_media_owner = "offline"
+                if prev_owner == "youtube" and getattr(self, "current_media_item", None) is not None:
+                    cur_item = self.current_media_item
+                    self.media_manager.update_meta(
+                        getattr(cur_item, "title", ""),
+                        getattr(cur_item, "artist", "Unknown Artist"),
+                    )
+                self.media_manager.set_status(True)
+            elif getattr(self, "_last_media_owner", "offline") != "youtube":
+                self.media_manager.set_status(False)
             
     def on_position_changed(self, position):
         pos_int = int(position or 0)
@@ -1654,6 +1784,18 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Left), self).activated.connect(lambda: self.seek_relative(-10000))
         QShortcut(QKeySequence(Qt.Key.Key_Up), self).activated.connect(lambda: self.adjust_volume(0.05))
         QShortcut(QKeySequence(Qt.Key.Key_Down), self).activated.connect(lambda: self.adjust_volume(-0.05))
+
+        # Direct HID hardware / headset / Bluetooth media key fallbacks (ApplicationShortcut so Pill/PiP/all views work)
+        for key_code, handler in (
+            (Qt.Key.Key_MediaTogglePlayPause, self._hardware_toggle_play_pause),
+            (Qt.Key.Key_MediaPlay, self._hardware_play),
+            (Qt.Key.Key_MediaPause, self._hardware_pause),
+            (Qt.Key.Key_MediaNext, self._hardware_next),
+            (Qt.Key.Key_MediaPrevious, self._hardware_prev),
+        ):
+            sc = QShortcut(QKeySequence(key_code), self)
+            sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            sc.activated.connect(handler)
 
     # --- GRID & LOADING LOGIC (Giữ nguyên + Mở rộng Đa thư mục) ---
     def choose_folder(self):
@@ -2010,7 +2152,9 @@ class MainWindow(QMainWindow):
         """Xử lý khi click vào một bài hát / video"""
         if media_item is None:
             return
-        self._pause_youtube_online_if_playing()
+        pause_yt = getattr(self, "_pause_youtube_online_if_playing", None)
+        if callable(pause_yt):
+            pause_yt()
 
         video_path = str(getattr(media_item, "path", "") or "")
         file_exists = bool(video_path and os.path.isfile(video_path))
@@ -2144,6 +2288,7 @@ class MainWindow(QMainWindow):
                 self.playback_bar.update_position(resume_target_ms, self.format_time(resume_target_ms))
 
         # 🎯 ĐẨY TRỰC TIẾP TÊN BÀI HÁT VÀ CA SĨ LÊN POPUP WINDOWS
+        self._last_media_owner = "offline"
         if hasattr(self, 'media_manager') and self.media_manager.enabled:
             self.media_manager.update_meta(media_item.title, artist_name)
             self.media_manager.set_status(True)

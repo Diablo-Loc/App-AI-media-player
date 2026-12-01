@@ -450,6 +450,8 @@ class StudioEqualizerDialog(QDialog):
 
         self._rebuild_curve_combo()
         self._connect_signals()
+        from ui.wheel_guard import install_wheel_guard
+        install_wheel_guard(self)
 
     def _make_vertical_fader(self, parent_layout, title: str, lo: int, hi: int, default: int):
         col = QVBoxLayout()
