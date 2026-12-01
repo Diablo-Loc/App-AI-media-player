@@ -1567,6 +1567,85 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
                 dlg.close()
                 dlg.deleteLater()
 
+    def test_mid_playback_recovery_and_premature_eof_never_restart_from_zero(self):
+        """Verify stream recovery preserves live position, premature CDN EOF recovers in-place, and zero-glitch never rewinds."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtMultimedia import QMediaPlayer
+        from PySide6.QtWidgets import QApplication
+        from core.youtube_online_player import OnlineVideoSurface, YouTubeOnlinePlaybackController
+
+        _app = QApplication.instance() or QApplication([])
+        surf = OnlineVideoSurface()
+        ctrl = YouTubeOnlinePlaybackController(surf)
+        stream = ResolvedStream(
+            video_id="nhu0hEgk_Rw",
+            title="Anime Ep 4",
+            duration_sec=1440.0,
+            audio_url="https://cdn/audio.opus",
+            audio_m4a_url="https://cdn/audio.m4a",
+            video_streams={"720p": {"url": "https://cdn/v720.mp4", "height": 720}},
+        )
+
+        # 1. Pending start_ms fires immediately on BufferingMedia (Qt 6.10 fast-path)
+        ctrl.set_audio_passthrough(True)
+        da_pl, _da_out = ctrl._ensure_direct_audio_player()
+        with patch.object(da_pl, "setSource"), patch.object(da_pl, "play"), \
+             patch.object(ctrl._qt_player, "setSource"), patch.object(ctrl._qt_player, "play"):
+            ctrl.load_and_play(stream, audio_only=False, quality="720p", start_ms=330000)
+        with patch.object(da_pl, "setPosition") as mock_da_pos, \
+             patch.object(ctrl._qt_player, "setPosition") as mock_v_pos:
+            ctrl._on_direct_audio_status(QMediaPlayer.MediaStatus.BufferingMedia)
+            ctrl._on_qt_media_status(QMediaPlayer.MediaStatus.BufferingMedia)
+            mock_da_pos.assert_called_once_with(330000)
+            mock_v_pos.assert_called_once_with(330000)
+
+        # 2. Transient 0ms position glitch during active playback at 330s must NOT drop position_ms() to 0!
+        ctrl._seek_settle_until = 0.0
+        ctrl._awaiting_seek_pos_ms = None
+        ctrl._last_pos_ms = 330000
+        with patch.object(da_pl, "playbackState", return_value=QMediaPlayer.PlaybackState.PlayingState), \
+             patch.object(da_pl, "position", return_value=0):
+            self.assertEqual(ctrl.position_ms(), 330000)
+
+        # 3. Premature CDN EndOfMedia at 330s/1440s must recover in-place at 330s (NEVER emit track_ended!)
+        ended_events: list[bool] = []
+        ctrl.track_ended.connect(lambda: ended_events.append(True))
+        with patch.object(da_pl, "playbackState", return_value=QMediaPlayer.PlaybackState.PlayingState), \
+             patch.object(da_pl, "position", return_value=330000), \
+             patch.object(da_pl, "setPosition") as mock_da_rec, \
+             patch.object(da_pl, "play"), \
+             patch.object(ctrl._qt_player, "source", return_value=QUrl("https://cdn/v720.mp4")), \
+             patch.object(ctrl._qt_player, "setPosition") as mock_v_rec, \
+             patch.object(ctrl._qt_player, "play"):
+            ctrl._on_direct_audio_status(QMediaPlayer.MediaStatus.EndOfMedia)
+            self.assertEqual(ended_events, [])
+            self.assertFalse(ctrl._eof_emitted)
+            mock_da_rec.assert_called_once_with(330000)
+            mock_v_rec.assert_called_once_with(330000)
+
+        # 4. Page-level _on_stream_recovery_needed captures live position & passes start_ms into load_and_play!
+        with tempfile.TemporaryDirectory(prefix="botube-yt-rec-") as yt_td, \
+             patch("core.youtube_online_client.storage_dir", return_value=Path(yt_td)):
+            from ui.pages.youtube_online_page import YouTubeOnlinePage
+            page = YouTubeOnlinePage()
+            page._current_item = OnlineVideoItem(video_id="nhu0hEgk_Rw", title="Anime Ep 4")
+            page.player._stream = stream
+            page.player._last_pos_ms = 330000
+            with patch.object(page.player, "position_ms", return_value=330000), \
+                 patch.object(page, "_run_async"):
+                page._on_stream_recovery_needed("nhu0hEgk_Rw")
+                self.assertEqual(page._stream_recovery_resume_ms, 330000)
+            with patch.object(page.player, "load_and_play") as mock_lp, \
+                 patch.object(page.player, "position_ms", return_value=332500):
+                page._on_stream_resolved(stream)
+                self.assertEqual(mock_lp.call_args.kwargs.get("start_ms"), 332500)
+                self.assertEqual(page._stream_recovery_resume_ms, 0)
+            page.shutdown()
+            page.deleteLater()
+
+        ctrl.shutdown()
+        surf.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

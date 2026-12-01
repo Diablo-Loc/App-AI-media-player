@@ -3135,6 +3135,8 @@ class YouTubeOnlinePage(QWidget):
         self._bench_temp_dir: str | None = None
         self._pending_seek_target: int | None = None
         self._stream_recovery_vid = ""
+        self._stream_recovery_resume_ms = 0
+        self._stream_recovery_mono = 0.0
         self._active_lib_section = "playlists"
         self._pre_fs_view_idx = self.VIEW_WATCH
         self._last_seek_ms = 0
@@ -5446,6 +5448,8 @@ class YouTubeOnlinePage(QWidget):
         self._current_stream = None
         self._preresolved_vid = ""
         self._stream_recovery_vid = ""
+        self._stream_recovery_resume_ms = 0
+        self._stream_recovery_mono = 0.0
         self._desc_expanded = False
         self._last_pos_label_text = ""
         self._last_sub_anchor_rect = None
@@ -5596,12 +5600,18 @@ class YouTubeOnlinePage(QWidget):
         if stream.chapters:
             self._render_chapters(stream.chapters)
 
-        # Begin playback!
+        # Begin playback (preserve live timestamp during mid-stream recovery — NEVER restart from 0:00!)
         chosen_q = str(self.combo_quality.currentData() or "1080p")
+        resume_ms = 0
+        if self._stream_recovery_vid == stream.video_id and self._stream_recovery_resume_ms > 0:
+            live_pos = int(self.player.position_ms()) if (self.player._stream and self.player._stream.video_id == stream.video_id) else 0
+            resume_ms = max(int(self._stream_recovery_resume_ms), live_pos)
+            self._stream_recovery_resume_ms = 0
         self.player.load_and_play(
             stream,
             audio_only=audio_only or (chosen_q == "audio_only"),
             quality="1080p" if chosen_q == "audio_only" else chosen_q,
+            start_ms=resume_ms,
         )
         self.stage_stack.setCurrentIndex(1 if (audio_only or chosen_q == "audio_only") else 0)
 
@@ -5641,12 +5651,19 @@ class YouTubeOnlinePage(QWidget):
             self.lbl_sub_overlay.hide()
 
     def _on_stream_recovery_needed(self, video_id: str) -> None:
-        """Auto-recover ONCE via bundled yt-dlp.exe if a direct fast-path video URL returns HTTP 403/ResourceError."""
+        """Auto-recover via bundled yt-dlp.exe while preserving exact playback position (never restart from 0:00!)."""
         if self._current_item is None or self._current_item.video_id != video_id:
             return
-        if self._stream_recovery_vid == video_id:
+        now_m = time.monotonic()
+        if self._stream_recovery_vid == video_id and (now_m - float(getattr(self, "_stream_recovery_mono", 0.0) or 0.0)) < 30.0:
             return
         self._stream_recovery_vid = video_id
+        self._stream_recovery_mono = now_m
+        self._stream_recovery_resume_ms = max(
+            0,
+            int(self.player.position_ms()),
+            int(getattr(self.player, "_last_pos_ms", 0) or 0),
+        )
         cookies_br = str(self.profile.get_pref("cookies_browser", "") or "")
         cookies_file = str(self.profile.get_pref("cookies_file", "") or "")
         self.lbl_buffering.setText(tr_pair("Đang làm mới luồng phát…", "Refreshing video stream…"))
