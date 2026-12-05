@@ -530,11 +530,9 @@ class DownloadPage(QWidget):
             self.lbl_status.setStyleSheet("color: #F1C40F; font-size: 13px; font-weight: bold; font-family: Consolas;")
     
     def load_full_config(self):
-        try:
-            with open(self.settings_file, "r", encoding="utf-8-sig") as f:
-                return json.load(f)
-        except:
-            return {}
+        from core.atomic_json import read_json_utf8
+        data = read_json_utf8(self.settings_file, default={})
+        return data if isinstance(data, dict) else {}
 
     def update_status_label(self, message):
         self.lbl_status.setText(message)

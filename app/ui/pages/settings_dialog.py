@@ -135,9 +135,8 @@ class SettingMenu(QFrame):
             
             # SỬA Ở ĐÂY: Dùng đường dẫn từ lúc khởi tạo (nếu có) hoặc biến class
             filename = getattr(self.parent(), 'settings_file', "settings.json")
-            import json
-            with open(filename, "w", encoding="utf-8") as f:
-                json.dump(self.settings, f, indent=4, ensure_ascii=False)
+            from core.atomic_json import write_json_atomic
+            write_json_atomic(filename, self.settings, indent=4, ensure_ascii=False)
             
             self.settings_saved.emit("✅ Đã lưu cấu hình thành công!")
             self.hide()

@@ -25,7 +25,9 @@ HIDDEN_IMPORTS = (
     'xml.etree.ElementTree',
     'sounddevice', '_sounddevice_data', 'cffi', 'numpy',
     'pykakasi', 'jaconv', 'deprecated', 'pypinyin', 'ui.wheel_guard',
-    'core.ytdlp_updater', 'core.win_mixer_memory', 'core.cache_manager', 'ui.pages.yt_widgets', 'ui.pages.yt_dialogs',
+    'core.ytdlp_updater', 'core.win_mixer_memory', 'core.cache_manager',
+    'core.atomic_json', 'core.single_instance', 'ui.audio_hifi_stage',
+    'ui.pages.yt_widgets', 'ui.pages.yt_dialogs',
 )
 # Exclude heavy unused Qt modules, dev/test/plotting packages, and external AI
 # frameworks (which live separately in app_resources/libs) so _internal stays lean.

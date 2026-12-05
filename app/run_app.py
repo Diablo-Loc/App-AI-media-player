@@ -91,6 +91,7 @@ def global_exception_handler(exctype, value, traceback):
 sys.excepthook = global_exception_handler
 
 # 4. Imports core (Bây giờ import cực kỳ an toàn vì PATH và PYTHONPATH đã setup xong)
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 from pipeline.utils import TempFileManager
@@ -136,6 +137,15 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("BoTube")
     app.setOrganizationName("BoTube Studio")
+
+    # 🔒 Chống mở trùng 2 cửa sổ BoTube + chuyển tiếp file "Open with BoTube"
+    from core.single_instance import SingleInstanceBridge, extract_cli_media_paths
+    cli_media_paths = extract_cli_media_paths(sys.argv)
+    instance_bridge = SingleInstanceBridge(parent=app)
+    if instance_bridge.try_handoff(cli_media_paths):
+        sys.exit(0)
+    instance_bridge.start_listening()
+    app.aboutToQuit.connect(instance_bridge.close)
     
     # Set app icon (for taskbar, dialogs, etc)
     icon_path = get_icon_path("app_icon.ico")
@@ -179,11 +189,6 @@ def main():
     # 🔥 STORAGE
     # ==================================================
     storage_root = storage_dir()
-    
-    app.setOrganizationName("MyMediaPlayerGroup")
-    app.setOrganizationDomain("myvideoplayer.com")
-    app.setApplicationName("MyVideoPlayer")
-    
     output_folder = str(storage_root)
 
     # ==================================================
@@ -216,8 +221,16 @@ def main():
 
     # Gắn ngược controller cho UI
     window.set_app_controller(app_controller)
+    instance_bridge.activation_requested.connect(
+        lambda paths: window.open_external_paths(paths, bring_to_front=True)
+    )
 
     window.show()
+    if cli_media_paths:
+        QTimer.singleShot(
+            150,
+            lambda paths=list(cli_media_paths): window.open_external_paths(paths, bring_to_front=False),
+        )
 
     # ✅ 2. Chạy Event Loop
     sys.exit(app.exec())
