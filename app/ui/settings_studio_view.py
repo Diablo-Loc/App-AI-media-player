@@ -1043,6 +1043,129 @@ class SettingsStudioView(QObject):
         )
 
         self.cards_layout.addWidget(self.update_card)
+        self._build_cache_card()
+
+    def _storage_root_path(self):
+        from pathlib import Path
+        settings_path = getattr(self.controller, 'settings_path', None)
+        if settings_path:
+            return Path(settings_path).resolve().parent
+        from paths import storage_dir
+        return storage_dir()
+
+    def _build_cache_card(self):
+        self._cache_status_pair: tuple[str, str] = ('', '')
+        self.lbl_cache_badge = QLabel('0 B')
+        self.lbl_cache_badge.setObjectName('studioBadge')
+        self.lbl_cache_badge.setProperty('tone', 'neutral')
+        self.cache_card, lay = self._make_card(
+            'Bộ nhớ đệm & Dọn rác',
+            'Cache & Storage',
+            self.lbl_cache_badge,
+        )
+
+        self.btn_clean_cache = QPushButton(tr_pair('Dọn rác thông minh', 'Smart Clean Cache'))
+        self.btn_clean_cache.setObjectName('studioSubBtn')
+        self.btn_clean_cache.setFixedWidth(340)
+        self.btn_clean_cache.setFixedHeight(36)
+        self.btn_clean_cache.setCursor(Qt.CursorShape.PointingHandCursor)
+        button_icon(
+            self.btn_clean_cache,
+            'trash',
+            tr_pair(
+                'Xóa thumbnail mồ côi và tệp tạm; giữ nguyên 100% phụ đề, playlist và cài đặt',
+                'Remove orphan thumbnails and temporary files; preserves 100% of subtitles, playlists, and settings',
+            ),
+            color=ACCENT,
+            size=14,
+            icon_only=False,
+        )
+        self.btn_clean_cache.clicked.connect(self._on_clean_cache_clicked)
+
+        self.lbl_cache_status = QLabel('')
+        self.lbl_cache_status.setObjectName('studioUpdateStatus')
+        self.lbl_cache_status.setWordWrap(True)
+        self.lbl_cache_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+
+        self._add_card_row(
+            lay,
+            'Dọn ảnh nền cũ & tệp tạm',
+            'Clean Orphan Thumbnails & Temp',
+            'Chỉ xóa thumbnail không còn video gốc và tệp tạm — giữ nguyên 100% phụ đề, playlist, yêu thích và mô hình AI.',
+            'Removes only unreferenced thumbnails and temp files — preserves 100% of subtitles, playlists, favorites, and AI models.',
+            self.btn_clean_cache,
+            footer_widget=self.lbl_cache_status,
+        )
+        self.cards_layout.addWidget(self.cache_card)
+        self.refresh_cache_summary()
+
+    def refresh_cache_summary(self) -> None:
+        if not hasattr(self, 'lbl_cache_badge'):
+            return
+        from core.cache_manager import format_bytes_human, inspect_storage_cache
+
+        rep = inspect_storage_cache(self._storage_root_path())
+        self.lbl_cache_badge.setText(format_bytes_human(rep.total_bytes))
+        self.lbl_cache_badge.setProperty('tone', 'neutral' if rep.cleanable_files > 0 else 'good')
+        self.lbl_cache_badge.style().unpolish(self.lbl_cache_badge)
+        self.lbl_cache_badge.style().polish(self.lbl_cache_badge)
+
+        vi_msg = (
+            f'Thumbnail: {format_bytes_human(rep.thumbnails_total_bytes)} ({rep.thumbnails_total_files} tệp'
+            + (f', {rep.thumbnails_orphan_files} rác' if rep.thumbnails_orphan_files else '')
+            + f') · Lời bài hát: {format_bytes_human(rep.lyrics_cache_bytes)} · '
+            f'Phụ đề AI Online: {format_bytes_human(rep.online_subs_bytes)} · '
+            f'Có thể dọn ngay: {format_bytes_human(rep.cleanable_bytes)}'
+        )
+        en_msg = (
+            f'Thumbnails: {format_bytes_human(rep.thumbnails_total_bytes)} ({rep.thumbnails_total_files} files'
+            + (f', {rep.thumbnails_orphan_files} orphan' if rep.thumbnails_orphan_files else '')
+            + f') · Lyrics cache: {format_bytes_human(rep.lyrics_cache_bytes)} · '
+            f'Online AI subs: {format_bytes_human(rep.online_subs_bytes)} · '
+            f'Reclaimable now: {format_bytes_human(rep.cleanable_bytes)}'
+        )
+        self._cache_status_pair = (vi_msg, en_msg)
+        is_en = get_language() == 'en'
+        self.lbl_cache_status.setProperty('tone', 'neutral')
+        self.lbl_cache_status.setText(en_msg if is_en else vi_msg)
+        self.lbl_cache_status.show()
+        self.lbl_cache_status.style().unpolish(self.lbl_cache_status)
+        self.lbl_cache_status.style().polish(self.lbl_cache_status)
+
+    def _on_clean_cache_clicked(self) -> None:
+        from core.cache_manager import cleanup_safe_cache, format_bytes_human
+
+        res = cleanup_safe_cache(self._storage_root_path(), include_all_thumbnails=False)
+        self.lbl_cache_badge.setText(format_bytes_human(res.after.total_bytes))
+        self.lbl_cache_badge.setProperty('tone', 'good')
+        self.lbl_cache_badge.style().unpolish(self.lbl_cache_badge)
+        self.lbl_cache_badge.style().polish(self.lbl_cache_badge)
+
+        if res.removed_files > 0:
+            vi_msg = (
+                f'✓ Đã dọn {res.removed_files} tệp rác ({format_bytes_human(res.freed_bytes)}) · '
+                f'Còn lại: {format_bytes_human(res.after.total_bytes)} (giữ nguyên 100% phụ đề & playlist).'
+            )
+            en_msg = (
+                f'✓ Cleaned {res.removed_files} unused files ({format_bytes_human(res.freed_bytes)}) · '
+                f'Remaining: {format_bytes_human(res.after.total_bytes)} (100% subtitles & playlists preserved).'
+            )
+            self._show_save_pill('✓ Đã dọn bộ nhớ đệm an toàn', '✓ Cache cleaned safely')
+        else:
+            vi_msg = (
+                f'✓ Bộ nhớ đệm đã gọn sạch ({format_bytes_human(res.after.total_bytes)}) — không có tệp rác nào.'
+            )
+            en_msg = (
+                f'✓ Cache is already clean ({format_bytes_human(res.after.total_bytes)}) — no unused files found.'
+            )
+        self._cache_status_pair = (vi_msg, en_msg)
+        is_en = get_language() == 'en'
+        self.lbl_cache_status.setProperty('tone', 'good')
+        self.lbl_cache_status.setText(en_msg if is_en else vi_msg)
+        self.lbl_cache_status.show()
+        self.lbl_cache_status.style().unpolish(self.lbl_cache_status)
+        self.lbl_cache_status.style().polish(self.lbl_cache_status)
+        self._sync_scroll_geometry()
 
     def _on_auto_update_changed(self, *_args) -> None:
         enabled = str(self.auto_update_combo.currentData() or 'on') == 'on'
@@ -1533,6 +1656,17 @@ class SettingsStudioView(QObject):
         if hasattr(self, 'lbl_ytdlp_status') and not self.lbl_ytdlp_status.isHidden():
             vi_y, en_y = getattr(self, '_ytdlp_status_pair', ('', ''))
             self.lbl_ytdlp_status.setText(en_y if is_en else vi_y)
+        if hasattr(self, 'btn_clean_cache'):
+            self.btn_clean_cache.setText('Smart Clean Cache' if is_en else 'Dọn rác thông minh')
+            self.btn_clean_cache.setToolTip(
+                'Remove orphan thumbnails and temporary files; preserves 100% of subtitles, playlists, and settings'
+                if is_en
+                else 'Xóa thumbnail mồ côi và tệp tạm; giữ nguyên 100% phụ đề, playlist và cài đặt'
+            )
+        if hasattr(self, 'lbl_cache_status') and not self.lbl_cache_status.isHidden():
+            vi_c, en_c = getattr(self, '_cache_status_pair', ('', ''))
+            if vi_c or en_c:
+                self.lbl_cache_status.setText(en_c if is_en else vi_c)
         if hasattr(self, 'lbl_save_status') and hasattr(self, '_save_pill_pair'):
             vi_s, en_s = self._save_pill_pair
             self.lbl_save_status.setText(en_s if is_en else vi_s)
@@ -1641,6 +1775,7 @@ class SettingsStudioView(QObject):
             self._adopt_volume_controls()
             if event.type() == QEvent.Type.Show:
                 self.sync_from_controller()
+                self.refresh_cache_summary()
             self._sync_scroll_geometry()
         elif hasattr(self, 'scroll') and watched is self.scroll.viewport() and event.type() in (
             QEvent.Type.Resize,
