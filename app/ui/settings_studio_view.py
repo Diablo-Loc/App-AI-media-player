@@ -1,7 +1,7 @@
 """Commercial Hi-Fi Studio Settings view adapter (unified cards, auto-save & safe VI/EN i18n)."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -164,6 +164,37 @@ class _StudioCheckBox(QCheckBox):
         path.lineTo(cx + rw * 0.78, cy + rh * 0.30)
         p.drawPath(path)
         p.end()
+
+
+class _YtdlpUpdateWorker(QThread):
+    """Background worker for 1-click official GitHub SHA-256 yt-dlp.exe update."""
+
+    progress = Signal(str, str)  # (vi_msg, en_msg)
+    done = Signal(object)  # YtdlpUpdateResult
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+
+    def run(self) -> None:
+        from core.ytdlp_updater import YtdlpUpdateResult, update_ytdlp_one_click
+
+        try:
+            res = update_ytdlp_one_click(
+                progress_cb=lambda vi_m, en_m: (
+                    self.progress.emit(vi_m, en_m) if not self.isInterruptionRequested() else None
+                ),
+            )
+            if not self.isInterruptionRequested():
+                self.done.emit(res)
+        except Exception as err:
+            if not self.isInterruptionRequested():
+                self.done.emit(
+                    YtdlpUpdateResult(
+                        status="error",
+                        vi_message=f"Cập nhật yt-dlp thất bại: {err}",
+                        en_message=f"yt-dlp update failed: {err}",
+                    )
+                )
 
 
 class SettingsStudioView(QObject):
@@ -972,6 +1003,45 @@ class SettingsStudioView(QObject):
             if st != 'idle' and (vi_m or en_m):
                 self._on_update_status_changed(st, vi_m, en_m)
 
+        # 1-Click Official SHA-256 yt-dlp.exe Updater (protects Downloader & YouTube Online against protocol changes)
+        self._ytdlp_update_state = 'idle'
+        self._ytdlp_status_pair: tuple[str, str] = ('', '')
+        self._ytdlp_worker: _YtdlpUpdateWorker | None = None
+
+        self.btn_update_ytdlp = QPushButton(tr_pair('Cập nhật yt-dlp (1 chạm)', 'Update yt-dlp (1-Click)'))
+        self.btn_update_ytdlp.setObjectName('studioSubBtn')
+        self.btn_update_ytdlp.setFixedWidth(340)
+        self.btn_update_ytdlp.setFixedHeight(36)
+        self.btn_update_ytdlp.setCursor(Qt.CursorShape.PointingHandCursor)
+        button_icon(
+            self.btn_update_ytdlp,
+            'download',
+            tr_pair(
+                'Tải và xác thực SHA-256 bản yt-dlp.exe mới nhất từ GitHub chính thức',
+                'Download and SHA-256 verify the latest official yt-dlp.exe from GitHub',
+            ),
+            color=ACCENT,
+            size=14,
+            icon_only=False,
+        )
+        self.btn_update_ytdlp.clicked.connect(self._on_update_ytdlp_clicked)
+
+        self.lbl_ytdlp_status = QLabel('')
+        self.lbl_ytdlp_status.setObjectName('studioUpdateStatus')
+        self.lbl_ytdlp_status.setWordWrap(True)
+        self.lbl_ytdlp_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.lbl_ytdlp_status.hide()
+
+        self._add_card_row(
+            lay,
+            'Bộ giải mã YouTube (yt-dlp)',
+            'YouTube Extractor (yt-dlp)',
+            'Cập nhật nhanh yt-dlp.exe chính thức từ GitHub (xác thực SHA-256 an toàn) khi YouTube đổi giao thức.',
+            'Update official yt-dlp.exe from GitHub (SHA-256 verified) whenever YouTube changes its stream protocol.',
+            self.btn_update_ytdlp,
+            footer_widget=self.lbl_ytdlp_status,
+        )
+
         self.cards_layout.addWidget(self.update_card)
 
     def _on_auto_update_changed(self, *_args) -> None:
@@ -1017,6 +1087,68 @@ class SettingsStudioView(QObject):
             self.lbl_update_status.hide()
         self.lbl_update_status.style().unpolish(self.lbl_update_status)
         self.lbl_update_status.style().polish(self.lbl_update_status)
+        self._sync_scroll_geometry()
+
+    def _on_update_ytdlp_clicked(self) -> None:
+        if self._ytdlp_worker is not None and self._ytdlp_worker.isRunning():
+            return
+        self._set_ytdlp_status(
+            'updating',
+            'Đang kiểm tra phiên bản yt-dlp chính thức trên GitHub…',
+            'Checking official yt-dlp release on GitHub…',
+        )
+        worker = _YtdlpUpdateWorker(self)
+        self._ytdlp_worker = worker
+        worker.progress.connect(lambda vi_m, en_m: self._set_ytdlp_status('updating', vi_m, en_m))
+        worker.done.connect(self._on_ytdlp_update_done)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_ytdlp_update_done(self, result) -> None:
+        self._ytdlp_worker = None
+        st = getattr(result, 'status', 'error') or 'error'
+        vi_m = str(getattr(result, 'vi_message', '') or '')
+        en_m = str(getattr(result, 'en_message', '') or '')
+        self._set_ytdlp_status(st, vi_m, en_m)
+        if st == 'updated':
+            self._show_save_pill('✓ Đã cập nhật yt-dlp.exe', '✓ yt-dlp.exe updated')
+
+    def shutdown(self) -> None:
+        worker = getattr(self, '_ytdlp_worker', None)
+        if worker is not None:
+            try:
+                worker.requestInterruption()
+                if worker.isRunning():
+                    worker.wait(1500)
+            except RuntimeError:
+                pass
+            self._ytdlp_worker = None
+
+    def _set_ytdlp_status(self, state: str, vi_msg: str, en_msg: str) -> None:
+        self._ytdlp_update_state = state
+        self._ytdlp_status_pair = (vi_msg, en_msg)
+        is_en = get_language() == 'en'
+        if state == 'updating':
+            self.btn_update_ytdlp.setEnabled(False)
+            self.btn_update_ytdlp.setText('Updating yt-dlp...' if is_en else 'Đang cập nhật yt-dlp...')
+            self.lbl_ytdlp_status.setProperty('tone', 'neutral')
+        else:
+            self.btn_update_ytdlp.setEnabled(True)
+            self.btn_update_ytdlp.setText('Update yt-dlp (1-Click)' if is_en else 'Cập nhật yt-dlp (1 chạm)')
+            if state in ('up_to_date', 'updated'):
+                self.lbl_ytdlp_status.setProperty('tone', 'good')
+            elif state == 'error':
+                self.lbl_ytdlp_status.setProperty('tone', 'error')
+            else:
+                self.lbl_ytdlp_status.setProperty('tone', 'neutral')
+        msg = en_msg if is_en else vi_msg
+        if msg:
+            self.lbl_ytdlp_status.setText(msg)
+            self.lbl_ytdlp_status.show()
+        else:
+            self.lbl_ytdlp_status.hide()
+        self.lbl_ytdlp_status.style().unpolish(self.lbl_ytdlp_status)
+        self.lbl_ytdlp_status.style().polish(self.lbl_ytdlp_status)
         self._sync_scroll_geometry()
 
     def _wire_proxy_sync(self) -> None:
@@ -1385,9 +1517,22 @@ class SettingsStudioView(QObject):
                 self.btn_check_updates.setText('Checking...' if is_en else 'Đang kiểm tra...')
             else:
                 self.btn_check_updates.setText('Check for Updates' if is_en else 'Kiểm tra cập nhật ngay')
-        if hasattr(self, 'lbl_update_status') and self.lbl_update_status.isVisible():
+        if hasattr(self, 'lbl_update_status') and not self.lbl_update_status.isHidden():
             vi_m, en_m = getattr(self, '_update_status_pair', ('', ''))
             self.lbl_update_status.setText(en_m if is_en else vi_m)
+        if hasattr(self, 'btn_update_ytdlp'):
+            if getattr(self, '_ytdlp_update_state', 'idle') == 'updating':
+                self.btn_update_ytdlp.setText('Updating yt-dlp...' if is_en else 'Đang cập nhật yt-dlp...')
+            else:
+                self.btn_update_ytdlp.setText('Update yt-dlp (1-Click)' if is_en else 'Cập nhật yt-dlp (1 chạm)')
+            self.btn_update_ytdlp.setToolTip(
+                'Download and SHA-256 verify the latest official yt-dlp.exe from GitHub'
+                if is_en
+                else 'Tải và xác thực SHA-256 bản yt-dlp.exe mới nhất từ GitHub chính thức'
+            )
+        if hasattr(self, 'lbl_ytdlp_status') and not self.lbl_ytdlp_status.isHidden():
+            vi_y, en_y = getattr(self, '_ytdlp_status_pair', ('', ''))
+            self.lbl_ytdlp_status.setText(en_y if is_en else vi_y)
         if hasattr(self, 'lbl_save_status') and hasattr(self, '_save_pill_pair'):
             vi_s, en_s = self._save_pill_pair
             self.lbl_save_status.setText(en_s if is_en else vi_s)
