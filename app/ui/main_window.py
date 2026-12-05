@@ -1424,6 +1424,14 @@ class MainWindow(QMainWindow):
         if self.video_display:
             self.video_main_layout.addWidget(self.video_display, 0, 0)
 
+        from ui.audio_hifi_stage import AudioHiFiStage
+        self.audio_hifi_stage = AudioHiFiStage(self.video_container)
+        self.audio_hifi_stage.hide()
+        self.audio_hifi_stage.clicked.connect(self._toggle_stage_controls)
+        self.audio_hifi_stage.double_clicked.connect(self.toggle_fullscreen)
+        self.audio_hifi_stage.installEventFilter(self)
+        self.video_main_layout.addWidget(self.audio_hifi_stage, 0, 0)
+
         # Đè Browser và Video Large lên nhau
         self.main_area_layout.addWidget(self.browser_widget, 0, 0)
         self.main_area_layout.addWidget(self.video_container, 0, 0)
@@ -1782,6 +1790,8 @@ class MainWindow(QMainWindow):
             self.playback_bar.retranslate_ui(lg)
         if hasattr(self, "foryou_page") and hasattr(self.foryou_page, "set_repeat_mode_visual"):
             self.foryou_page.set_repeat_mode_visual(getattr(self, "_repeat_mode", "off"), lg)
+        if hasattr(self, "audio_hifi_stage") and hasattr(self.audio_hifi_stage, "retranslate_ui"):
+            self.audio_hifi_stage.retranslate_ui(lg)
 
     def _on_library_view_filter_changed(self, *_args):
         mtype = str(self.combo_lib_type.currentData() or "all") if hasattr(self, "combo_lib_type") else "all"
@@ -1863,25 +1873,59 @@ class MainWindow(QMainWindow):
         if mime is None or not mime.hasUrls():
             event.ignore()
             return
+        local_paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+        if self.open_external_paths(local_paths, bring_to_front=False, source="drop"):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def _bring_to_front_from_ipc(self):
+        """Restore and focus BoTube cleanly when activated by a second instance."""
+        if getattr(self, "is_mini_mode", False) and hasattr(self, "exit_mini_mode"):
+            try:
+                self.exit_mini_mode()
+            except Exception:
+                pass
+        if self.isMinimized():
+            if getattr(self, "_pre_fs_was_maximized", False):
+                self.showMaximized()
+            else:
+                self.showNormal()
+        elif not self.isVisible():
+            self.show()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.raise_()
+        self.activateWindow()
+
+    def open_external_paths(self, paths: list[str], *, bring_to_front: bool = False, source: str = "open") -> bool:
+        """Open dropped or CLI/IPC-forwarded folders or supported media files."""
+        if bring_to_front:
+            self._bring_to_front_from_ipc()
+
         from pathlib import Path as _Path
         from core.media_library import MediaMetadata, SUPPORTED_EXTS
 
         folders: list[str] = []
         media_files: list[str] = []
-        for url in mime.urls():
-            if not url.isLocalFile():
+        for raw in paths or []:
+            local = str(raw or "").strip()
+            if not local:
                 continue
-            local = url.toLocalFile()
             if os.path.isdir(local):
                 folders.append(local)
             elif os.path.isfile(local) and os.path.splitext(local)[1].lower() in SUPPORTED_EXTS:
                 media_files.append(local)
 
         if not folders and not media_files:
-            event.ignore()
-            return
+            return False
 
-        event.acceptProposedAction()
+        # If currently on YouTube Online tab and user opens a local file/folder via Explorer/IPC, leave YouTube tab cleanly
+        if self._is_on_youtube_online_tab():
+            try:
+                self.switch_page(1)
+            except Exception:
+                pass
+
         if folders:
             first_dir = folders[0]
             ConfigManager.save_last_folder(first_dir)
@@ -1894,28 +1938,27 @@ class MainWindow(QMainWindow):
                 self.load_folder_content(first_dir)
             from ui.i18n import tr_pair
             self._show_status(tr_pair(f"📂 Đã nạp thư mục: {_Path(first_dir).name}", f"📂 Loaded folder: {_Path(first_dir).name}"))
-            return
+            return True
 
-        # Dropped one or more media files -> play immediately!
         items_by_path = {
             os.path.normcase(os.path.abspath(getattr(it, "path", "") or "")): it
             for it in getattr(getattr(self, "media_library", None), "items", {}).values()
         }
-        dropped_items: list[MediaMetadata] = []
+        opened_items: list[MediaMetadata] = []
         for fpath in media_files:
             norm = os.path.normcase(os.path.abspath(fpath))
             existing = items_by_path.get(norm)
             if existing is not None:
-                dropped_items.append(existing)
+                opened_items.append(existing)
             else:
                 p = _Path(fpath)
                 try:
                     mtime = p.stat().st_mtime
                 except OSError:
                     mtime = time.time()
-                dropped_items.append(
+                opened_items.append(
                     MediaMetadata(
-                        id=f"drop_{abs(hash(norm))}",
+                        id=f"ext_{abs(hash(norm))}",
                         path=str(p),
                         title=p.stem,
                         artist="Local Media",
@@ -1924,16 +1967,22 @@ class MainWindow(QMainWindow):
                         mtime=mtime,
                     )
                 )
-        if dropped_items:
-            if len(dropped_items) > 1:
-                self.active_playlist = list(dropped_items)
-                self.on_media_clicked(dropped_items[0], update_playlist=False)
-            else:
-                self.on_media_clicked(dropped_items[0], update_playlist=False)
-            from ui.i18n import tr_pair
+        if not opened_items:
+            return False
+
+        if len(opened_items) > 1:
+            self.active_playlist = list(opened_items)
+        self.on_media_clicked(opened_items[0], update_playlist=False)
+        from ui.i18n import tr_pair
+        if source == "drop":
             self._show_status(
-                tr_pair(f"▶ Đang phát file kéo thả: {dropped_items[0].title}", f"▶ Playing dropped file: {dropped_items[0].title}")
+                tr_pair(f"▶ Đang phát file kéo thả: {opened_items[0].title}", f"▶ Playing dropped file: {opened_items[0].title}")
             )
+        else:
+            self._show_status(
+                tr_pair(f"▶ Đang phát: {opened_items[0].title}", f"▶ Now playing: {opened_items[0].title}")
+            )
+        return True
 
     @staticmethod
     def _is_text_input_focused() -> bool:
@@ -2740,6 +2789,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'media_manager') and self.media_manager.enabled:
             self.media_manager.update_meta(media_item.title, artist_name)
             self.media_manager.set_status(True)
+        self._sync_audio_hifi_stage()
 
         # =============================
         # 3. RESET PLAYER (CHỈ PLAYER)
@@ -3002,7 +3052,66 @@ class MainWindow(QMainWindow):
         from ui.i18n import tr_pair
         self._show_status(tr_pair(f"⏩ Tốc độ phát: {rate:g}x", f"⏩ Playback speed: {rate:g}x"))
         
+    def _toggle_stage_controls(self):
+        if hasattr(self, "video_container") and not self.video_container.isHidden():
+            if self.playback_bar.isVisible():
+                self.hide_controls()
+            else:
+                self.show_controls()
+
+    def _on_audio_signal_path_updated(self, src_text: str, dsp_text: str, out_text: str, detail_tip: str = ""):
+        self._last_audio_signal_path = (src_text, dsp_text, out_text, detail_tip)
+        stage = getattr(self, "audio_hifi_stage", None)
+        if stage is not None:
+            stage.set_signal_path(src_text, dsp_text, out_text, detail_tip)
+
+    def _sync_audio_hifi_stage(self):
+        stage = getattr(self, "audio_hifi_stage", None)
+        if stage is None:
+            return
+        item = getattr(self, "current_media_item", None)
+        from ui.library_grid_view import _is_audio_media
+        is_audio = item is not None and _is_audio_media(item)
+        in_large = (
+            getattr(self, "video_mode", "mini") == "large"
+            and hasattr(self, "video_container")
+            and not self.video_container.isHidden()
+        )
+        if is_audio and in_large:
+            from ui.audio_hifi_stage import resolve_audio_cover_path
+            stage.set_track(
+                title=getattr(item, "title", "") or "",
+                artist=getattr(item, "artist", "") or "",
+                file_path=getattr(item, "path", "") or "",
+                cover_path=resolve_audio_cover_path(item),
+            )
+            cached_sig = getattr(self, "_last_audio_signal_path", None)
+            if cached_sig:
+                stage.set_signal_path(*cached_sig)
+            stage.show()
+            stage.raise_()
+            sub = getattr(self, "sub_layer", None)
+            if sub is not None and sub.isVisible():
+                sub.raise_()
+        else:
+            if stage.isVisible():
+                stage.hide()
+            if in_large and getattr(self, "video_display", None) is not None:
+                self.video_display.raise_()
+                sub = getattr(self, "sub_layer", None)
+                if sub is not None and sub.isVisible():
+                    sub.raise_()
+
     def update_card_thumbnail(self, media_id, thumb_path):
+        cur = getattr(self, "current_media_item", None)
+        if cur is not None and getattr(cur, "id", None) == media_id:
+            try:
+                cur.thumbnail = thumb_path
+            except Exception:
+                pass
+            stage = getattr(self, "audio_hifi_stage", None)
+            if stage is not None and stage.isVisible():
+                stage.set_cover_art(thumb_path)
         if hasattr(self, "user_collections"):
             self.user_collections.refresh_media_thumbnail(media_id, thumb_path)
         for page_attr in ("collections_page", "history_page"):
@@ -3377,25 +3486,20 @@ class MainWindow(QMainWindow):
         self.subsettings_panel.sync_ui(self.config)
 
     def load_config(self):
-        try:
-            with open(self.settings_file, "r") as f:
-                data = json.load(f)
-                return data.get('appearance', data)  # flat appearance or backward compat
-        except:
-            return {} # Trả về rỗng nếu chưa có file
+        data = self.load_full_config()
+        appearance = data.get('appearance', data)  # flat appearance or backward compat
+        return appearance if isinstance(appearance, dict) else {}
 
     def load_full_config(self):
-        try:
-            with open(self.settings_file, "r") as f:
-                return json.load(f)
-        except:
-            return {}
+        from core.atomic_json import read_json_utf8
+        data = read_json_utf8(self.settings_file, default={})
+        return data if isinstance(data, dict) else {}
 
     def save_config(self):
+        from core.atomic_json import write_json_atomic
         full_data = self.load_full_config()
         full_data['appearance'] = self.config
-        with open(self.settings_file, "w") as f:
-            json.dump(full_data, f, indent=4)
+        write_json_atomic(self.settings_file, full_data, indent=4, ensure_ascii=False)
             
     def update_media_grid(self, media_items):
         if not media_items:
@@ -3821,8 +3925,9 @@ class MainWindow(QMainWindow):
                     sub.enable_render = False
                     sub.hide()
 
-            # Luôn đảm bảo video hiện
+            # Luôn đảm bảo video hiện (hoặc Hi-Fi Audio Stage nếu là file thuần âm thanh ở chế độ Large)
             self.video_display.raise_()
+            self._sync_audio_hifi_stage()
 
         except Exception as e:
             print(f"Lỗi update video: {e}")

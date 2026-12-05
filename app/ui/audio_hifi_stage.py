@@ -1,0 +1,523 @@
+"""Audio-Only Hi-Fi Now Playing Stage for BoTube Offline playback.
+
+Replaces the blank black ``QVideoWidget`` surface when playing audio-only
+formats (FLAC, WAV, MP3, M4A, OPUS, OGG, AAC, ALAC, AIFF, etc.) in Large or
+Fullscreen mode with:
+  * Cached soft ambient blurred backdrop derived from cover art (or an
+    obsidian-emerald studio radial gradient when no cover exists).
+  * Crisp rounded album artwork (supports cached thumbnail, folder ``cover.*`` /
+    ``folder.*`` art, or a sleek minimalist audiophile vinyl disc fallback).
+  * Live Hi-Fi signal-path telemetry pills synced directly from
+    ``AudioEffectsController`` (0 extra ffprobe calls, 0 background timers).
+  * Generous bottom clearance so bilingual subtitles and kinetic effects stay
+    unobstructed on top of the stage.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .i18n import get_language, tr_pair
+
+_COVER_FILENAMES = (
+    "cover.jpg",
+    "cover.jpeg",
+    "cover.png",
+    "cover.webp",
+    "folder.jpg",
+    "folder.jpeg",
+    "folder.png",
+    "front.jpg",
+    "front.png",
+    "album.jpg",
+    "album.png",
+)
+
+
+def resolve_audio_cover_path(media_item) -> str | None:
+    """Resolve the best available local artwork path for an audio item without spawning subprocesses."""
+    if media_item is None:
+        return None
+
+    for attr in ("thumbnail", "thumbnail_path"):
+        cand = getattr(media_item, attr, None)
+        if cand and os.path.isfile(cand):
+            return str(cand)
+
+    media_id = getattr(media_item, "id", None)
+    if media_id:
+        try:
+            from paths import storage_dir
+            cached = storage_dir() / "thumbnails" / f"{media_id}.jpg"
+            if cached.is_file() and cached.stat().st_size > 256:
+                return str(cached)
+        except Exception:
+            pass
+
+    media_path = getattr(media_item, "path", None)
+    if media_path:
+        try:
+            p = Path(media_path)
+            parent = p.parent
+            if parent.is_dir():
+                for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    same_stem = parent / f"{p.stem}{ext}"
+                    if same_stem.is_file():
+                        return str(same_stem)
+                for fname in _COVER_FILENAMES:
+                    cand = parent / fname
+                    if cand.is_file():
+                        return str(cand)
+        except OSError:
+            pass
+    return None
+
+
+class _HiFiCoverWidget(QWidget):
+    """Crisp 240x240 album-art card with minimalist studio vinyl disc fallback."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFixedSize(244, 244)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._pixmap: QPixmap | None = None
+        self._format_tag: str = "HI-FI"
+
+    def set_artwork(self, pixmap: QPixmap | None, format_tag: str = "HI-FI") -> None:
+        self._pixmap = pixmap if (pixmap is not None and not pixmap.isNull()) else None
+        self._format_tag = (format_tag or "HI-FI").strip().upper()[:8] or "HI-FI"
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        rect = QRectF(4.0, 4.0, self.width() - 8.0, self.height() - 8.0)
+
+        # Subtle outer halo
+        halo_path = QPainterPath()
+        halo_path.addRoundedRect(rect.adjusted(-2.0, -2.0, 2.0, 2.0), 24.0, 24.0)
+        p.fillPath(halo_path, QColor(119, 224, 190, 22))
+
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, 22.0, 22.0)
+
+        if self._pixmap is not None and not self._pixmap.isNull():
+            p.save()
+            p.setClipPath(clip)
+            scaled = self._pixmap.scaled(
+                int(rect.width() * self.devicePixelRatioF()),
+                int(rect.height() * self.devicePixelRatioF()),
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            scaled.setDevicePixelRatio(self.devicePixelRatioF())
+            sx = (scaled.width() / self.devicePixelRatioF() - rect.width()) / 2.0
+            sy = (scaled.height() / self.devicePixelRatioF() - rect.height()) / 2.0
+            p.drawPixmap(QPointF(rect.left() - sx, rect.top() - sy), scaled)
+            p.restore()
+        else:
+            # Obsidian studio disc plate
+            p.save()
+            p.setClipPath(clip)
+            bg = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            bg.setColorAt(0.0, QColor("#141E2B"))
+            bg.setColorAt(0.55, QColor("#0E1520"))
+            bg.setColorAt(1.0, QColor("#0A1018"))
+            p.fillRect(rect, bg)
+
+            center = rect.center()
+            disc_r = rect.width() * 0.39
+            disc_grad = QRadialGradient(center, disc_r)
+            disc_grad.setColorAt(0.0, QColor("#182433"))
+            disc_grad.setColorAt(0.45, QColor("#0E141D"))
+            disc_grad.setColorAt(0.92, QColor("#141D29"))
+            disc_grad.setColorAt(1.0, QColor("#0A0F16"))
+            p.setBrush(disc_grad)
+            p.setPen(QPen(QColor(255, 255, 255, 28), 1.2))
+            p.drawEllipse(center, disc_r, disc_r)
+
+            # Fine concentric vinyl grooves
+            groove_pen = QPen(QColor(255, 255, 255, 13), 0.9)
+            p.setPen(groove_pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for frac in (0.86, 0.76, 0.66, 0.56):
+                r = disc_r * frac
+                p.drawEllipse(center, r, r)
+
+            # Emerald center studio label
+            lbl_r = disc_r * 0.36
+            lbl_grad = QRadialGradient(center, lbl_r)
+            lbl_grad.setColorAt(0.0, QColor("#77E0BE"))
+            lbl_grad.setColorAt(0.65, QColor("#2D9D7E"))
+            lbl_grad.setColorAt(1.0, QColor("#17594A"))
+            p.setBrush(lbl_grad)
+            p.setPen(QPen(QColor(255, 255, 255, 65), 1.0))
+            p.drawEllipse(center, lbl_r, lbl_r)
+
+            # Spindle hole
+            p.setBrush(QColor("#0B1119"))
+            p.setPen(QPen(QColor(255, 255, 255, 90), 1.0))
+            p.drawEllipse(center, 5.5, 5.5)
+
+            # Format badge bottom-right inside card
+            badge_w, badge_h = 62.0, 22.0
+            badge_rect = QRectF(
+                rect.right() - badge_w - 12.0,
+                rect.bottom() - badge_h - 12.0,
+                badge_w,
+                badge_h,
+            )
+            p.setBrush(QColor(12, 18, 26, 215))
+            p.setPen(QPen(QColor(119, 224, 190, 95), 1.0))
+            p.drawRoundedRect(badge_rect, 8.0, 8.0)
+            f = QFont("Segoe UI", 8)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("#A9F1D9"))
+            p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, self._format_tag)
+            p.restore()
+
+        # Crisp specular rim
+        p.setPen(QPen(QColor(255, 255, 255, 36), 1.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(clip)
+        p.end()
+
+
+class AudioHiFiStage(QWidget):
+    """Audiophile Now-Playing stage displayed in Large/Fullscreen mode for audio-only files."""
+
+    clicked = Signal()
+    double_clicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("audioHiFiStage")
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        self._cover_path: str | None = None
+        self._cover_pixmap: QPixmap | None = None
+        self._ambient_cache: QPixmap | None = None
+        self._ambient_cache_size: tuple[int, int] = (0, 0)
+        self._format_tag: str = "HI-FI"
+        self._title_raw: str = ""
+        self._artist_raw: str = ""
+        self._signal_raw: tuple[str, str, str, str] = ("", "", "", "")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(36, 28, 36, 108)
+        root.setSpacing(14)
+
+        root.addStretch(2)
+
+        # Eyebrow studio tag
+        self.lbl_eyebrow = QLabel()
+        self.lbl_eyebrow.setObjectName("audioStageEyebrow")
+        self.lbl_eyebrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_eyebrow.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.lbl_eyebrow.setStyleSheet(
+            "QLabel { color: #8DE8CA; background: rgba(119, 224, 190, 0.12); "
+            "border: 1px solid rgba(119, 224, 190, 0.28); border-radius: 11px; "
+            "padding: 3px 12px; font-size: 10px; font-weight: 700; letter-spacing: 1.2px; }"
+        )
+        eyebrow_row = QHBoxLayout()
+        eyebrow_row.setContentsMargins(0, 0, 0, 0)
+        eyebrow_row.addStretch()
+        eyebrow_row.addWidget(self.lbl_eyebrow)
+        eyebrow_row.addStretch()
+        root.addLayout(eyebrow_row)
+
+        # Centerpiece cover art
+        self.cover_widget = _HiFiCoverWidget(self)
+        cover_row = QHBoxLayout()
+        cover_row.setContentsMargins(0, 6, 0, 6)
+        cover_row.addStretch()
+        cover_row.addWidget(self.cover_widget)
+        cover_row.addStretch()
+        root.addLayout(cover_row)
+
+        # Track title + artist
+        self.lbl_title = QLabel()
+        self.lbl_title.setObjectName("audioStageTitle")
+        self.lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_title.setWordWrap(True)
+        self.lbl_title.setMaximumWidth(720)
+        self.lbl_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.lbl_title.setStyleSheet(
+            "QLabel { color: #F5F9FF; background: transparent; border: none; "
+            "font-size: 24px; font-weight: 700; }"
+        )
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.addStretch()
+        title_row.addWidget(self.lbl_title)
+        title_row.addStretch()
+        root.addLayout(title_row)
+
+        self.lbl_artist = QLabel()
+        self.lbl_artist.setObjectName("audioStageArtist")
+        self.lbl_artist.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_artist.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.lbl_artist.setStyleSheet(
+            "QLabel { color: rgba(218, 230, 244, 0.74); background: transparent; border: none; "
+            "font-size: 14px; font-weight: 500; }"
+        )
+        root.addWidget(self.lbl_artist)
+
+        # Live Hi-Fi signal-path telemetry pills
+        self.signal_container = QFrame(self)
+        self.signal_container.setObjectName("audioStageSignalRow")
+        self.signal_container.setStyleSheet("QFrame { background: transparent; border: none; }")
+        sig_layout = QHBoxLayout(self.signal_container)
+        sig_layout.setContentsMargins(0, 6, 0, 0)
+        sig_layout.setSpacing(8)
+        sig_layout.addStretch()
+
+        self.pill_source = self._make_pill(
+            "audioStagePillSource",
+            fg="#A9F1D9",
+            bg="rgba(22, 42, 40, 0.80)",
+            border="rgba(119, 224, 190, 0.36)",
+        )
+        self.pill_dsp = self._make_pill(
+            "audioStagePillDsp",
+            fg="#DCE8FA",
+            bg="rgba(22, 30, 44, 0.80)",
+            border="rgba(164, 196, 240, 0.24)",
+        )
+        self.pill_output = self._make_pill(
+            "audioStagePillOutput",
+            fg="#F5DFB0",
+            bg="rgba(38, 34, 24, 0.78)",
+            border="rgba(240, 200, 120, 0.30)",
+        )
+        for pill in (self.pill_source, self.pill_dsp, self.pill_output):
+            sig_layout.addWidget(pill)
+        sig_layout.addStretch()
+        root.addWidget(self.signal_container)
+
+        root.addStretch(3)
+        self.retranslate_ui(get_language())
+
+    @staticmethod
+    def _make_pill(obj_name: str, *, fg: str, bg: str, border: str) -> QLabel:
+        lbl = QLabel("")
+        lbl.setObjectName(obj_name)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl.setStyleSheet(
+            f"QLabel {{ color: {fg}; background: {bg}; border: 1px solid {border}; "
+            "border-radius: 12px; padding: 5px 12px; font-family: 'Segoe UI', Consolas, sans-serif; "
+            "font-size: 12px; font-weight: 600; }}"
+        )
+        lbl.hide()
+        return lbl
+
+    def set_track(
+        self,
+        *,
+        title: str,
+        artist: str = "",
+        file_path: str = "",
+        cover_path: str | None = None,
+    ) -> None:
+        self._title_raw = str(title or "").strip()
+        self._artist_raw = str(artist or "").strip()
+        ext = os.path.splitext(str(file_path or ""))[1].lstrip(".").upper()
+        self._format_tag = ext or "HI-FI"
+
+        self.lbl_title.setText(self._title_raw or tr_pair("Đang phát âm thanh", "Now Playing Audio"))
+        artist_display = self._artist_raw
+        if not artist_display or artist_display.lower() in ("unknown artist", "local media"):
+            artist_display = f"{self._format_tag} · Hi-Fi Audio"
+        self.lbl_artist.setText(artist_display)
+
+        self.set_cover_art(cover_path)
+
+    def set_cover_art(self, cover_path: str | None) -> None:
+        clean = str(cover_path).strip() if cover_path else None
+        if clean and not os.path.isfile(clean):
+            clean = None
+        if clean == self._cover_path and (clean is None or self._cover_pixmap is not None):
+            self.cover_widget.set_artwork(self._cover_pixmap, self._format_tag)
+            return
+
+        self._cover_path = clean
+        self._ambient_cache = None
+        self._ambient_cache_size = (0, 0)
+
+        if clean:
+            pm = QPixmap(clean)
+            self._cover_pixmap = pm if not pm.isNull() else None
+        else:
+            self._cover_pixmap = None
+
+        self.cover_widget.set_artwork(self._cover_pixmap, self._format_tag)
+        self.update()
+
+    @staticmethod
+    def _localize_signal_label(text: str, lang: str) -> str:
+        val = str(text or "").strip()
+        if not val or lang != "en":
+            return val
+        replacements = (
+            ("Chưa phát", "Idle"),
+            ("Đang đọc…", "Reading…"),
+            ("Nguyên gốc", "Original"),
+            ("Mặc định hệ thống", "System Default"),
+            ("Mặc định", "Default"),
+            ("Loa 30°", "Studio 30°"),
+            ("Sống động", "Vivid"),
+            ("Ấm", "Warm"),
+            ("Nguồn:", "Source:"),
+            ("Xử lý:", "DSP:"),
+            ("Đầu ra:", "Output:"),
+            ("dải", "bands"),
+        )
+        out = val
+        for vi, en in replacements:
+            out = out.replace(vi, en)
+        return out
+
+    def set_signal_path(
+        self,
+        src_text: str,
+        dsp_text: str,
+        out_text: str,
+        tooltip: str = "",
+    ) -> None:
+        self._signal_raw = (
+            str(src_text or "").strip(),
+            str(dsp_text or "").strip(),
+            str(out_text or "").strip(),
+            str(tooltip or "").strip(),
+        )
+        self._apply_signal_texts(get_language())
+
+    def _apply_signal_texts(self, lang: str) -> None:
+        src, dsp, out, tip = self._signal_raw
+        # If source hasn't been probed yet, show file format badge cleanly
+        if not src and self._format_tag:
+            src = self._format_tag
+
+        pairs = (
+            (self.pill_source, self._localize_signal_label(src, lang)),
+            (self.pill_dsp, self._localize_signal_label(dsp, lang)),
+            (self.pill_output, self._localize_signal_label(out, lang)),
+        )
+        any_visible = False
+        for pill, label in pairs:
+            if label:
+                pill.setText(label)
+                pill.show()
+                any_visible = True
+            else:
+                pill.clear()
+                pill.hide()
+        self.signal_container.setVisible(any_visible)
+        self.signal_container.setToolTip(self._localize_signal_label(tip, lang))
+
+    def retranslate_ui(self, lang: str | None = None) -> None:
+        lg = get_language() if lang is None else ("en" if str(lang).startswith("en") else "vi")
+        self.lbl_eyebrow.setText(tr_pair("PHÒNG NGHE HI-FI", "HI-FI AUDIO STAGE", lg))
+        if not self._title_raw:
+            self.lbl_title.setText(tr_pair("Đang phát âm thanh", "Now Playing Audio", lg))
+        self._apply_signal_texts(lg)
+
+    def _ensure_ambient_backdrop(self) -> QPixmap | None:
+        if self._cover_pixmap is None or self._cover_pixmap.isNull():
+            return None
+        w, h = max(1, self.width()), max(1, self.height())
+        if self._ambient_cache is not None and self._ambient_cache_size == (w, h):
+            return self._ambient_cache
+
+        # Fast GPU-friendly soft ambient blur via two-stage low-res smooth resampling
+        tiny: QImage = self._cover_pixmap.toImage().scaled(
+            48,
+            48,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        soft = QPixmap.fromImage(tiny).scaled(
+            w,
+            h,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._ambient_cache = soft
+        self._ambient_cache_size = (w, h)
+        return soft
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = self.rect()
+
+        ambient = self._ensure_ambient_backdrop()
+        if ambient is not None:
+            p.drawPixmap(rect, ambient)
+            veil = QLinearGradient(0.0, 0.0, 0.0, float(rect.height()))
+            veil.setColorAt(0.0, QColor(9, 13, 20, 178))
+            veil.setColorAt(0.50, QColor(8, 12, 18, 198))
+            veil.setColorAt(1.0, QColor(6, 9, 14, 240))
+            p.fillRect(rect, veil)
+        else:
+            bg = QLinearGradient(0.0, 0.0, 0.0, float(rect.height()))
+            bg.setColorAt(0.0, QColor("#0C131D"))
+            bg.setColorAt(0.55, QColor("#090E16"))
+            bg.setColorAt(1.0, QColor("#06090E"))
+            p.fillRect(rect, bg)
+
+            cx = rect.width() * 0.5
+            cy = rect.height() * 0.40
+            aura_r = max(220.0, min(rect.width(), rect.height()) * 0.45)
+            aura = QRadialGradient(QPointF(cx, cy), aura_r)
+            aura.setColorAt(0.0, QColor(119, 224, 190, 34))
+            aura.setColorAt(0.55, QColor(42, 128, 110, 14))
+            aura.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.fillRect(rect, aura)
+
+        p.end()
+
+    def resizeEvent(self, event) -> None:
+        self._ambient_cache = None
+        self._ambient_cache_size = (0, 0)
+        super().resizeEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
