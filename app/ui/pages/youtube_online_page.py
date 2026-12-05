@@ -1052,7 +1052,7 @@ class YouTubeOnlinePage(QWidget):
         ctrl_lay.addLayout(btn_row)
         left_lay.addWidget(ctrl_box)
 
-        # Smart Resume Inline Pill Bar (appears briefly when resuming a partially watched video)
+        # Optional Resume Suggestion Bar (ONLY for long 15m+ videos when manually opened — playback ALWAYS starts at 0:00!)
         self.resume_bar = QFrame()
         self.resume_bar.setObjectName("ytResumeBar")
         rb_lay = QHBoxLayout(self.resume_bar)
@@ -1063,11 +1063,11 @@ class YouTubeOnlinePage(QWidget):
         self._lbl_resume_ico.setPixmap(icon("history", ACCENT).pixmap(QSize(15, 15)))
         self.lbl_resume_text = QLabel("")
         self.lbl_resume_text.setObjectName("ytResumeText")
-        self.btn_resume_restart = QPushButton(tr_pair("Phát từ đầu", "Start from 0:00"))
+        self.btn_resume_restart = QPushButton(tr_pair("Tiếp tục xem", "Resume"))
         self.btn_resume_restart.setObjectName("ytResumeResetBtn")
         self.btn_resume_restart.setFixedHeight(26)
         self.btn_resume_restart.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_resume_restart.clicked.connect(self._restart_current_from_beginning)
+        self.btn_resume_restart.clicked.connect(self._jump_to_saved_resume_position)
         self.btn_resume_dismiss = QPushButton()
         self.btn_resume_dismiss.setObjectName("ytIconBtn")
         self.btn_resume_dismiss.setFixedSize(26, 26)
@@ -1866,13 +1866,15 @@ class YouTubeOnlinePage(QWidget):
         is_liked = self.btn_like.isChecked()
         like_lbl = tr_pair(" Đã thích", " Liked", lg) if is_liked else tr_pair(" Thích", " Like", lg)
         if hasattr(self, "btn_resume_restart"):
-            self.btn_resume_restart.setText(tr_pair("Phát từ đầu", "Start from 0:00", lg))
-            button_icon(self.btn_resume_dismiss, "x", tr_pair("Đóng", "Dismiss", lg), color=MUTED, size=14)
+            button_icon(self.btn_resume_dismiss, "x", tr_pair("Đóng", "Dismiss"), color=MUTED, size=14)
             if not self.resume_bar.isHidden() and self._last_resumed_sec > 0:
                 mmss = format_seconds_mmss(self._last_resumed_sec)
                 self.lbl_resume_text.setText(
-                    tr_pair(f"Đã tiếp tục từ {mmss}", f"Resumed from {mmss}", lg)
+                    tr_pair(f"Đã xem dở tại {mmss}", f"Last watched at {mmss}", lg)
                 )
+                self.btn_resume_restart.setText(tr_pair(f"Tiếp tục từ {mmss}", f"Resume from {mmss}", lg))
+            else:
+                self.btn_resume_restart.setText(tr_pair("Tiếp tục xem", "Resume", lg))
         button_icon(self.btn_like, "heart-filled" if is_liked else "heart", like_lbl.strip(), color="#FF6B8B" if is_liked else TEXT, size=15, icon_only=False)
         self.btn_like.setText(like_lbl)
 
@@ -2801,14 +2803,19 @@ class YouTubeOnlinePage(QWidget):
         self._show_view(self.VIEW_WATCH, record_nav=True)
         self._start_watching_item(item)
 
+    _LONG_VIDEO_RESUME_MIN_SEC = 900.0  # 15+ minutes only (podcasts/concerts/mixes); music always plays from 0:00!
+
     def _show_resume_bar(self, resumed_sec: float) -> None:
         sec = max(0.0, float(resumed_sec or 0.0))
-        if sec < 8.0 or not hasattr(self, "resume_bar"):
+        if sec < 30.0 or not hasattr(self, "resume_bar"):
             return
         self._last_resumed_sec = sec
         mmss = format_seconds_mmss(sec)
         self.lbl_resume_text.setText(
-            tr_pair(f"Đã tiếp tục từ {mmss}", f"Resumed from {mmss}")
+            tr_pair(f"Đã xem dở tại {mmss}", f"Last watched at {mmss}")
+        )
+        self.btn_resume_restart.setText(
+            tr_pair(f"Tiếp tục từ {mmss}", f"Resume from {mmss}")
         )
         self.resume_bar.show()
         self._resume_bar_timer.start()
@@ -2818,6 +2825,12 @@ class YouTubeOnlinePage(QWidget):
         self._last_resumed_sec = 0.0
         if hasattr(self, "resume_bar"):
             self.resume_bar.hide()
+
+    def _jump_to_saved_resume_position(self) -> None:
+        target_sec = max(0.0, float(self._last_resumed_sec or 0.0))
+        self._hide_resume_bar()
+        if target_sec >= 1.0:
+            self.player.seek(int(round(target_sec * 1000.0)))
 
     def _restart_current_from_beginning(self) -> None:
         self._hide_resume_bar()
@@ -2842,15 +2855,26 @@ class YouTubeOnlinePage(QWidget):
         elif pos_s >= 3.0:
             self.profile.record_watch(item, position_sec=pos_s)
 
-    def _start_watching_item(self, item: OnlineVideoItem, *, force_refresh_stream: bool = False) -> None:
+    def _start_watching_item(
+        self,
+        item: OnlineVideoItem,
+        *,
+        force_refresh_stream: bool = False,
+        allow_resume_prompt: bool = True,
+    ) -> None:
         if self._current_item is not None and self._current_item.video_id != item.video_id:
             self._persist_current_watch_position()
         self._hide_resume_bar()
         saved_pos_sec = 0.0
-        if not force_refresh_stream and item.video_id and hasattr(self.profile, "get_watch_position"):
+        if (
+            allow_resume_prompt
+            and not force_refresh_stream
+            and item.video_id
+            and hasattr(self.profile, "get_watch_position")
+        ):
             saved_pos_sec = float(self.profile.get_watch_position(item.video_id) or 0.0)
-        self._pending_smart_resume_vid = item.video_id if saved_pos_sec >= 8.0 else ""
-        self._pending_smart_resume_sec = saved_pos_sec if saved_pos_sec >= 8.0 else 0.0
+        self._pending_smart_resume_vid = item.video_id if saved_pos_sec >= 30.0 else ""
+        self._pending_smart_resume_sec = saved_pos_sec if saved_pos_sec >= 30.0 else 0.0
         self._current_item = item
         self._current_watch = None
         self._current_stream = None
@@ -3024,22 +3048,24 @@ class YouTubeOnlinePage(QWidget):
         if stream.chapters:
             self._render_chapters(stream.chapters)
 
-        # Begin playback (preserve live timestamp during mid-stream recovery — NEVER restart from 0:00!)
+        # Begin playback: ALWAYS start from 0:00 by default (never jump mid-song on track switch!).
+        # Preserve live timestamp ONLY during mid-stream CDN recovery, and offer a non-intrusive
+        # opt-in Resume suggestion bar ONLY for long 15+ minute videos manually opened by the user.
         chosen_q = str(self.combo_quality.currentData() or "1080p")
         resume_ms = 0
-        smart_resumed_sec = 0.0
+        suggest_resume_sec = 0.0
         if self._stream_recovery_vid == stream.video_id and self._stream_recovery_resume_ms > 0:
             live_pos = int(self.player.position_ms()) if (self.player._stream and self.player._stream.video_id == stream.video_id) else 0
             resume_ms = max(int(self._stream_recovery_resume_ms), live_pos)
             self._stream_recovery_resume_ms = 0
         elif (
             self._pending_smart_resume_vid == stream.video_id
-            and self._pending_smart_resume_sec >= 8.0
+            and self._pending_smart_resume_sec >= 30.0
             and not stream.is_live
-            and (stream.duration_sec <= 0 or (stream.duration_sec > 30 and self._pending_smart_resume_sec < (stream.duration_sec - 12.0)))
+            and stream.duration_sec >= self._LONG_VIDEO_RESUME_MIN_SEC
+            and self._pending_smart_resume_sec < (stream.duration_sec - 15.0)
         ):
-            smart_resumed_sec = float(self._pending_smart_resume_sec)
-            resume_ms = int(round(smart_resumed_sec * 1000.0))
+            suggest_resume_sec = float(self._pending_smart_resume_sec)
         self._pending_smart_resume_vid = ""
         self._pending_smart_resume_sec = 0.0
         self.player.load_and_play(
@@ -3048,8 +3074,8 @@ class YouTubeOnlinePage(QWidget):
             quality="1080p" if chosen_q == "audio_only" else chosen_q,
             start_ms=resume_ms,
         )
-        if smart_resumed_sec >= 8.0:
-            self._show_resume_bar(smart_resumed_sec)
+        if suggest_resume_sec >= 30.0:
+            self._show_resume_bar(suggest_resume_sec)
         self.stage_stack.setCurrentIndex(1 if (audio_only or chosen_q == "audio_only") else 0)
 
         # Auto-load cached AI subtitles from isolated disk cache (<2ms); if AI mode is active & uncached, auto-run AI!
@@ -3539,7 +3565,7 @@ class YouTubeOnlinePage(QWidget):
                 nxt = self._queue_index + 1
             if nxt < len(self._queue):
                 self._queue_index = nxt
-                self._start_watching_item(self._queue[nxt])
+                self._start_watching_item(self._queue[nxt], allow_resume_prompt=False)
                 return
         if self._autoplay and self._current_watch and self._current_watch.related:
             nxt_item = next(
@@ -3549,7 +3575,7 @@ class YouTubeOnlinePage(QWidget):
             if nxt_item is not None:
                 self._queue.append(nxt_item)
                 self._queue_index = len(self._queue) - 1
-                self._start_watching_item(nxt_item)
+                self._start_watching_item(nxt_item, allow_resume_prompt=False)
 
     def play_previous(self) -> None:
         if self.player.position_ms() > 4000:
@@ -3557,7 +3583,7 @@ class YouTubeOnlinePage(QWidget):
             return
         if self._queue and self._queue_index > 0:
             self._queue_index -= 1
-            self._start_watching_item(self._queue[self._queue_index])
+            self._start_watching_item(self._queue[self._queue_index], allow_resume_prompt=False)
 
     def _on_track_ended(self) -> None:
         self._hide_resume_bar()

@@ -1840,24 +1840,32 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
             self.assertIs(getattr(yop, sym), getattr(yt_dialogs, sym))
 
     def test_upgrade2_smart_resume_online_and_history_progress_bars(self):
-        """Verify Upgrade 2: Smart Resume auto-starts at saved timestamp, restart clears, EOF clears, and cards show red bar."""
+        """Verify Upgrade 2: YouTube ALWAYS starts from 0:00 by default, offers opt-in resume ONLY for 15m+ videos, never on Next/Prev."""
         from ui.pages.youtube_online_page import YouTubeOnlinePage
         from ui.pages.yt_widgets import _CompactRelatedRow, _OnlineVideoCard
 
         with tempfile.TemporaryDirectory(prefix="botube-yt-resume-") as td:
             profile = YouTubeOnlineProfileStore(Path(td) / "profile.json")
-            item = OnlineVideoItem(
+            song_item = OnlineVideoItem(
                 video_id="dQw4w9WgXcQ",
+                title="Music Track MV",
+                channel_name="Music Studio",
+                duration_text="5:00",
+                duration_sec=300,
+            )
+            podcast_item = OnlineVideoItem(
+                video_id="M7lc1UVf-VE",
                 title="Long Podcast",
                 channel_name="Tech Studio",
-                duration_text="10:00",
-                duration_sec=600,
+                duration_text="30:00",
+                duration_sec=1800,
             )
-            profile.record_watch(item, position_sec=185.0)
-            self.assertAlmostEqual(profile.get_watch_position("dQw4w9WgXcQ"), 185.0, places=1)
+            profile.record_watch(song_item, position_sec=140.0)
+            profile.record_watch(podcast_item, position_sec=185.0)
+            self.assertAlmostEqual(profile.get_watch_position("M7lc1UVf-VE"), 185.0, places=1)
             pmap = profile.get_watch_progress_map()
-            self.assertIn("dQw4w9WgXcQ", pmap)
-            self.assertAlmostEqual(pmap["dQw4w9WgXcQ"], 185.0 / 600.0, places=2)
+            self.assertIn("M7lc1UVf-VE", pmap)
+            self.assertAlmostEqual(pmap["M7lc1UVf-VE"], 185.0 / 1800.0, places=2)
 
             # Near-EOF (>= duration - 12s) should NOT trigger resume or progress bar
             item_done = OnlineVideoItem(video_id="9bZkp7q19f0", title="Done Video", duration_sec=300)
@@ -1868,11 +1876,11 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
             page = YouTubeOnlinePage(profile_store=profile, client=YouTubeOnlineClient(profile_store=profile))
             try:
                 # Cards & compact rows render red progress strip when progress_ratio is present
-                card = _OnlineVideoCard(item, page._thumbs, progress_ratio=pmap["dQw4w9WgXcQ"])
+                card = _OnlineVideoCard(podcast_item, page._thumbs, progress_ratio=pmap["M7lc1UVf-VE"])
                 self.assertIsNotNone(card._progress_bar)
                 card_zero = _OnlineVideoCard(item_done, page._thumbs, progress_ratio=0.0)
                 self.assertIsNone(card_zero._progress_bar)
-                row = _CompactRelatedRow(item, page._thumbs, index_num=1, progress_ratio=pmap["dQw4w9WgXcQ"])
+                row = _CompactRelatedRow(podcast_item, page._thumbs, index_num=1, progress_ratio=pmap["M7lc1UVf-VE"])
                 self.assertIsNotNone(row._progress_bar)
                 card.deleteLater()
                 card_zero.deleteLater()
@@ -1885,47 +1893,75 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
                     for i in range(page.lib_lay.count())
                     if isinstance(page.lib_lay.itemAt(i).widget(), _CompactRelatedRow)
                 ]
-                self.assertTrue(any(r.item.video_id == "dQw4w9WgXcQ" and r._progress_bar is not None for r in hist_rows))
+                self.assertTrue(any(r.item.video_id == "M7lc1UVf-VE" and r._progress_bar is not None for r in hist_rows))
 
-                # Opening partially watched video preserves saved_pos_sec and passes start_ms=185000!
-                stream = ResolvedStream(
+                # 1. Normal music track (<15 min) ALWAYS starts at 0:00 with ZERO resume bar (even with saved progress!)
+                song_stream = ResolvedStream(
                     video_id="dQw4w9WgXcQ",
-                    title="Long Podcast",
-                    channel_name="Tech Studio",
-                    duration_sec=600,
+                    title="Music Track MV",
+                    channel_name="Music Studio",
+                    duration_sec=300,
                     audio_url="https://example.com/a.m4a",
                     video_streams={"1080p": "https://example.com/v.mp4"},
                 )
                 with patch.object(page, "_run_async"), \
                      patch.object(page.player, "load_and_play") as mock_lp:
-                    page._start_watching_item(item)
-                    self.assertEqual(page._pending_smart_resume_vid, "dQw4w9WgXcQ")
-                    self.assertAlmostEqual(page._pending_smart_resume_sec, 185.0, places=1)
-                    page._on_stream_resolved(stream)
-                    self.assertEqual(mock_lp.call_args.kwargs.get("start_ms"), 185000)
+                    page._start_watching_item(song_item)
+                    page._on_stream_resolved(song_stream)
+                    self.assertEqual(mock_lp.call_args.kwargs.get("start_ms"), 0)
+                    self.assertTrue(page.resume_bar.isHidden())
+
+                # 2. Long video (>=15 min) manually opened STILL starts at 0:00, and shows opt-in Resume button
+                podcast_stream = ResolvedStream(
+                    video_id="M7lc1UVf-VE",
+                    title="Long Podcast",
+                    channel_name="Tech Studio",
+                    duration_sec=1800,
+                    audio_url="https://example.com/a.m4a",
+                    video_streams={"1080p": "https://example.com/v.mp4"},
+                )
+                with patch.object(page, "_run_async"), \
+                     patch.object(page.player, "load_and_play") as mock_lp:
+                    page._start_watching_item(podcast_item, allow_resume_prompt=True)
+                    page._on_stream_resolved(podcast_stream)
+                    self.assertEqual(mock_lp.call_args.kwargs.get("start_ms"), 0)
                     self.assertFalse(page.resume_bar.isHidden())
                     self.assertIn("3:05", page.lbl_resume_text.text())
 
                     # Switching to English leaves zero Vietnamese in resume bar
                     page.retranslate("en")
-                    self.assertEqual(page.btn_resume_restart.text(), "Start from 0:00")
-                    self.assertIn("Resumed from 3:05", page.lbl_resume_text.text())
+                    self.assertEqual(page.btn_resume_restart.text(), "Resume from 3:05")
+                    self.assertIn("Last watched at 3:05", page.lbl_resume_text.text())
 
-                # Clicking "Start from 0:00" seeks to 0, hides bar, and clears saved position
+                # Clicking opt-in "Resume from 3:05" seeks to 185000ms and hides bar
+                with patch.object(page.player, "seek") as mock_seek:
+                    page._jump_to_saved_resume_position()
+                    mock_seek.assert_called_once_with(185000)
+                    self.assertTrue(page.resume_bar.isHidden())
+
+                # 3. Switching via Next/Prev (allow_resume_prompt=False) NEVER shows resume bar even on 30-min video!
+                with patch.object(page, "_run_async"), \
+                     patch.object(page.player, "load_and_play") as mock_lp:
+                    page._start_watching_item(podcast_item, allow_resume_prompt=False)
+                    page._on_stream_resolved(podcast_stream)
+                    self.assertEqual(mock_lp.call_args.kwargs.get("start_ms"), 0)
+                    self.assertTrue(page.resume_bar.isHidden())
+
+                # Restart helper still seeks to 0 and clears saved position
                 with patch.object(page.player, "seek") as mock_seek:
                     page._restart_current_from_beginning()
                     mock_seek.assert_called_once_with(0)
                     self.assertTrue(page.resume_bar.isHidden())
-                    self.assertEqual(profile.get_watch_position("dQw4w9WgXcQ"), 0.0)
+                    self.assertEqual(profile.get_watch_position("M7lc1UVf-VE"), 0.0)
 
                 # Natural EOF clears saved position cleanly
-                profile.record_watch(item, position_sec=120.0)
-                page._current_item = item
+                profile.record_watch(podcast_item, position_sec=120.0)
+                page._current_item = podcast_item
                 page._autoplay = False
                 page._repeat_mode = False
                 page._queue = []
                 page._on_track_ended()
-                self.assertEqual(profile.get_watch_position("dQw4w9WgXcQ"), 0.0)
+                self.assertEqual(profile.get_watch_position("M7lc1UVf-VE"), 0.0)
             finally:
                 page.shutdown()
                 page.deleteLater()
