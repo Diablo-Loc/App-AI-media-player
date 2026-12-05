@@ -655,14 +655,20 @@ def _measure_excerpt_loudness(
     duration: float,
     processes: OwnedProcesses,
     cancelled,
+    channels: int = 2,
 ) -> dict:
     meas_dur = min(30.0, max(1.0, float(duration or 12.0) - start_sec)) if duration > 0 else 15.0
     cmd = [ffmpeg, '-nostdin', '-hide_banner', '-threads', '4']
     if start_sec > 0.05 and duration > 34.0:
         cmd.extend(['-ss', f'{start_sec:.2f}', '-t', f'{meas_dur:.2f}'])
+    ebur_af = (
+        'aresample=ochl=stereo:rematrix_maxval=1.0:dither_method=0,ebur128=peak=true'
+        if int(channels or 2) > 2
+        else 'ebur128=peak=true'
+    )
     cmd.extend([
         '-i', str(source_path), '-map', f'0:a:{int(track)}',
-        '-vn', '-sn', '-dn', '-af', 'ebur128=peak=true', '-f', 'null', '-',
+        '-vn', '-sn', '-dn', '-af', ebur_af, '-f', 'null', '-',
     ])
     _, stderr = run_tool(cmd, processes, cancelled, timeout=20)
     meas = _parse_ebur128_stderr(stderr)
@@ -1191,9 +1197,15 @@ def run_audio_benchmark(
         start_sec = 0.0
         dur_sec = min(excerpt_cap, max(0.5, duration)) if duration > 0 else excerpt_cap
 
+    raw_channels = int(info.get('channels') or 2)
+    orig_af = (
+        'aresample=ochl=stereo:rematrix_maxval=1.0:dither_method=0,aformat=sample_fmts=dblp:channel_layouts=stereo'
+        if raw_channels > 2
+        else 'aformat=sample_fmts=dblp:channel_layouts=stereo'
+    )
     orig_f64 = _decode_f64_excerpt(
         ffmpeg, str(source_path), track, start_sec, dur_sec,
-        'aformat=sample_fmts=dblp:channel_layouts=stereo',
+        orig_af,
         proc, cancel_fn,
     )
     orig_rms = float(np.sqrt(np.mean(orig_f64 ** 2))) if orig_f64.size else 1e-6
@@ -1201,14 +1213,16 @@ def run_audio_benchmark(
         start_sec = round(min(max(0.0, duration * 0.52), duration - excerpt_cap - 1.0), 2)
         orig_f64 = _decode_f64_excerpt(
             ffmpeg, str(source_path), track, start_sec, dur_sec,
-            'aformat=sample_fmts=dblp:channel_layouts=stereo',
+            orig_af,
             proc, cancel_fn,
         )
 
     if valid_measurement(cached_measurement):
         meas = dict(cached_measurement)
     else:
-        meas = _measure_excerpt_loudness(ffmpeg, str(source_path), track, start_sec, duration, proc, cancel_fn)
+        meas = _measure_excerpt_loudness(
+            ffmpeg, str(source_path), track, start_sec, duration, proc, cancel_fn, channels=raw_channels
+        )
 
     gain_db, peak_limited = resolve_profile_gain_db(profile, meas, int(target_lufs), source_info=info)
 
@@ -1378,9 +1392,15 @@ def render_audition_pair(
     in_sr = max(8000, int(info.get('sample_rate') or play_sr))
     sr = max(8000, int(play_sr or 48000))
 
+    raw_channels = int(info.get('channels') or 2)
+    orig_af = (
+        'aresample=ochl=stereo:rematrix_maxval=1.0:dither_method=0,aformat=sample_fmts=dblp:channel_layouts=stereo'
+        if raw_channels > 2
+        else 'aformat=sample_fmts=dblp:channel_layouts=stereo'
+    )
     raw_orig = _decode_f64_excerpt(
         ffmpeg, str(source_path), track, start_sec, dur_sec,
-        'aformat=sample_fmts=dblp:channel_layouts=stereo',
+        orig_af,
         proc, cancel_fn,
     )
     if in_sr != sr:

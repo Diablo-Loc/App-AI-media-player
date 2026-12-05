@@ -1,17 +1,17 @@
 <div align="center">
 
-# BoTube 6.1 · AI Media Player, Hi-Fi Audio Studio & YouTube Online
+# BoTube 6.2 · AI Media Player, Hi-Fi Audio Studio & YouTube Online
 
-**Trình phát Nhạc & Video AI thế hệ mới cho Windows — Kết hợp Thư viện Offline, YouTube Online 4K Hi-Fi, Âm thanh 64-bit Float WASAPI Exclusive, Whisper AI CUDA, Karaoke từng chữ, Xuất video GPU NVENC & Két Cookie mã hóa DPAPI**
+**Trình phát Nhạc & Video AI thế hệ mới cho Windows — Kết hợp Thư viện Offline Hi-Fi, YouTube Online 4K, Âm thanh 64-bit Float WASAPI Exclusive chuẩn AES, Whisper AI CUDA, Karaoke từng chữ, Xuất video GPU NVENC & Két Cookie mã hóa DPAPI**
 
 <p>
-  <a href="https://diablo-loc.github.io/App-AI-media-player/"><img src="https://img.shields.io/badge/Trang%20Web%20Ch%C3%ADnh%20Th%E1%BB%A9c-BoTube%206.1-16332B?style=for-the-badge&logo=googlechrome&logoColor=77E0BE" alt="Official Website"/></a>
+  <a href="https://diablo-loc.github.io/App-AI-media-player/"><img src="https://img.shields.io/badge/Trang%20Web%20Ch%C3%ADnh%20Th%E1%BB%A9c-BoTube%206.2-16332B?style=for-the-badge&logo=googlechrome&logoColor=77E0BE" alt="Official Website"/></a>
   <a href="https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe"><img src="https://img.shields.io/badge/T%E1%BA%A3i%20Windows%2064--bit-BoTube__Setup.exe-77E0BE?style=for-the-badge&logo=windows&logoColor=0B1017" alt="Download Windows Installer"/></a>
 </p>
 
 <p>
   <a href="https://github.com/Diablo-Loc/App-AI-media-player/releases/latest"><img src="https://img.shields.io/github/v/release/Diablo-Loc/App-AI-media-player?style=flat-square&color=1F6FEB&label=Latest%20Release" alt="Latest Release"/></a>
-  <img src="https://img.shields.io/badge/Version-6.1.2-2EA043?style=flat-square" alt="Version 6.1.2"/>
+  <img src="https://img.shields.io/badge/Version-6.2.0-2EA043?style=flat-square" alt="Version 6.2.0"/>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Platform Windows"/>
   <img src="https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt6-41CD52?style=flat-square&logo=qt&logoColor=white" alt="PySide6 / Qt6"/>
   <img src="https://img.shields.io/badge/Audio-64--bit%20Float%20WASAPI-77E0BE?style=flat-square" alt="64-bit Float WASAPI"/>
@@ -19,19 +19,19 @@
   <img src="https://img.shields.io/badge/AI%20%26%20Export-Whisper%20CUDA%20%2B%20NVENC-76B900?style=flat-square&logo=nvidia&logoColor=white" alt="Whisper CUDA + NVENC"/>
 </p>
 
-**Tiếng Việt** · [English](README.en.md) · [🌐 Trang giới thiệu BoTube 6.1](https://diablo-loc.github.io/App-AI-media-player/) · [📦 Tải BoTube_Setup.exe](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe)
+**Tiếng Việt** · [English](README.en.md) · [🌐 Trang giới thiệu BoTube 6.2](https://diablo-loc.github.io/App-AI-media-player/) · [📦 Tải BoTube_Setup.exe](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe)
 
 </div>
 
 ---
 
-**BoTube 6.1** là ứng dụng nghe nhạc, xem video và tạo phụ đề AI toàn diện cho Windows 10/11 64-bit. Từ thư viện cục bộ đến **YouTube Online Hi-Fi Studio tách biệt hoàn toàn**, BoTube hội tụ bộ xử lý âm thanh **Hi-Fi 64-bit Float + WASAPI Exclusive tự hồi phục**, nhận diện giọng nói **Faster-Whisper CUDA**, dịch lời nhạc đa mô hình **NLLB / Gemini / OpenAI / Claude**, **Karaoke khớp từng chữ kèm phiên âm offline**, **xuất video GPU NVIDIA NVENC** và **cập nhật tự động chuẩn SHA-256** trong một không gian Dark Studio mượt mà, riêng tư tuyệt đối.
+**BoTube 6.2** là ứng dụng nghe nhạc, xem video và tạo phụ đề AI toàn diện cho Windows 10/11 64-bit. Từ thư viện cục bộ đến **YouTube Online Hi-Fi Studio tách biệt hoàn toàn**, BoTube hội tụ bộ xử lý âm thanh **Hi-Fi 64-bit Float + WASAPI Exclusive chuẩn AES (`0` clip, `THD+N -165 dB`, `Null -192.7 dBFS`)**, nhận diện giọng nói **Faster-Whisper CUDA**, dịch lời nhạc đa mô hình **NLLB / Gemini / OpenAI / Claude**, **Karaoke khớp từng chữ kèm phiên âm offline**, **xuất video GPU NVIDIA NVENC** và **cập nhật tự động chuẩn SHA-256** trong một không gian Dark Studio mượt mà, riêng tư tuyệt đối.
 
-![BoTube 6.1 — Giao diện For You với AMLL Word Karaoke, Phiên âm Romaji và âm thanh WASAPI Exclusive 64-bit](docs/images/botube-interface.png)
+![BoTube 6.2 — Giao diện For You với AMLL Word Karaoke, Phiên âm Romaji và âm thanh WASAPI Exclusive 64-bit](docs/images/botube-interface.png)
 
 ---
 
-## Thư viện giao diện thực tế trên BoTube 6.1
+## Thư viện giao diện thực tế trên BoTube 6.2
 
 <table>
   <tr>
@@ -60,18 +60,16 @@
 
 ---
 
-## Điểm đột phá trên BoTube 6.1
+## Điểm đột phá trên BoTube 6.2
 
-| Hạng mục | Nâng cấp nổi bật trên BoTube 6.1 |
+| Hạng mục | Nâng cấp nổi bật trên BoTube 6.2 |
 | --- | --- |
-| **YouTube Online Hi-Fi Studio *(Mới 6.1)*** | Xem YouTube 4K/2K/1080p mượt bằng GPU + **âm thanh 64-bit Float WASAPI Exclusive**, tua siêu tốc **< 0.9s** nhờ chỉ mục M4A `sidx`, chế độ **⚡ Siêu nhẹ 1-click** cho máy yếu/đời cũ (~30 MB RAM), **Chỉ nghe Nhạc**, phím cứng/Bluetooth SMTC, **Viên thuốc (Dynamic Island)**, **Mini-Player PiP nổi**, Mix Radio và **Đo kiểm Audio Lab**. |
-| **Két Cookie mã hóa DPAPI & Tự đồng bộ *(Mới 6.1)*** | Nạp `cookies.txt` 1 lần (hỗ trợ mở Ẩn danh & tự bắt file 0-click) — mã hóa bằng **Windows DPAPI** (`storage/youtube-cookies.vault`), **tự động ghi đè `0x00` xóa sạch file gốc**, đồng bộ trực tiếp **`SAPISIDHASH` (~0.25s)** tự gia hạn mã xoay vòng mỗi ngày cho **Trang chủ, Playlist, Video đã thích, Xem sau & Kênh đăng ký**. |
-| **Phụ đề AI BoTube ngay trên YouTube *(Mới 6.1)*** | Tự động tải nền audio gọn nhẹ để chạy Whisper + dịch song ngữ, **lưu cache ổ cứng (< 2 ms khi mở lại)** rồi tự xóa file tạm; hỗ trợ 3 chế độ `Tắt / YouTube CC / ✨ AI BoTube`, tùy chọn chỉ Whisper lời gốc (không gọi dịch), kế thừa trọn bộ giao diện phụ đề BoTube. |
-| **3 Chế độ Hoạt động linh hoạt *(Mới 6.1)*** | Chọn **Cả hai (Offline + Online)**, **Chỉ BoTube Offline** hoặc **Chỉ YouTube Online** (tự ẩn tab không liên quan, tối ưu khởi động và giữ nguyên toàn bộ luồng dữ liệu cũ). |
-| **Âm thanh Hi-Fi 64-bit & Tự hồi phục WASAPI** | Xử lý 64-bit Float DSP, chuẩn hóa **EBU R128 (−14 LUFS)** chống vỡ đỉnh 0 dBTP, **10-Band & Parametric EQ** chuẩn Squiglink/AutoEQ, **WASAPI Exclusive** cho USB DAC rời, cơ chế **tự nối lại 4 tầng (≤ 0.5s)** chống mất tiếng hay văng app khi tai nghe Bluetooth / DAC chuyển trạng thái, cùng **Audio Lab A/B**. |
-| **Karaoke từng chữ & Phiên âm offline** | Chế độ **AMLL Sing** mượt như Apple Music khớp **từng chữ/âm tiết thật** theo giọng hát; tạo dòng phiên âm Latinh (**Romaji, Pinyin, Revised Romanization**) hoàn toàn offline bằng phím tắt `R`. |
-| **Xuất Video + Lyric tăng tốc GPU NVIDIA** | Tự động tăng tốc phần cứng **NVIDIA NVENC (`h264_nvenc` ⚡)** khi xuất video kèm phụ đề + hiệu ứng quang học (16:9, 9:16 Shorts, 1:1, 4:5, 21:9, 4K), tự fallback `libx264` CPU mượt mà và giữ nguyên âm thanh gốc. |
-| **Cập nhật tự động & Tối ưu tài nguyên** | Nâng cấp trực tiếp qua **GitHub Releases API + Inno Setup 6**, xác thực **SHA-256**, tự đóng mở lại ứng dụng an toàn không cần quyền Admin, tiết kiệm RAM/CPU với cache ảnh thu gọn và HTTP Keep-Alive pool. |
+| **Động cơ âm thanh chuẩn AES & Audiophile *(Mới 6.2)*** | Lượng tử hóa **Mid-Tread TPDF chuẩn AES**, luồng bơm WASAPI **zero-GC MMCSS `Pro Audio`** (`0 underflows`), **headroom chống vỡ đỉnh** thống nhất cho cả Offline lẫn YouTube Hi-Fi, downmix 5.1/7.1 chuẩn **ITU-R BS.775-1 (`rematrix_maxval=1.0`)**, lá chắn **`NaN/±Inf`** chống sốc loa với file lỗi và tua cục bộ `+fastseek` tức thì. |
+| **Sân khấu Nhạc Hi-Fi, Offline UX & Kéo-Thả *(Mới 6.2)*** | Giao diện **Audio-Only Hi-Fi Stage** với nền mờ theo ảnh bìa & huy hiệu tín hiệu sống; lặp **3 chế độ (`Tắt / Danh sách / 1 bài`)**, tốc độ phát **`0.5x–2.0x`**, thanh tua bấm nhảy kèm bong bóng xem trước, kéo-thả file/thư mục, sắp xếp/lọc Thư viện, phím tắt **`K/J/L/M/0–9`** và **Single-Instance** (mở file ngoài không trùng cửa sổ). |
+| **YouTube Smart Resume, Phím tắt HUD & Phân trang *(Mới 6.2)*** | Tự nhớ mốc xem trên YouTube Online kèm **thanh tiến trình đỏ** trên thẻ Lịch sử, phím tắt **`K/J/L/M/0–9/C/T/I`** với HUD nổi, tải thêm không giới hạn (Trang chủ / Tìm kiếm / Bình luận), giữ nguyên trạng thái Phóng to khi thoát Fullscreen/Viên thuốc và **cập nhật `yt-dlp.exe` 1-click chuẩn SHA-256**. |
+| **An toàn dữ liệu, Bộ nhớ Mixer & Dọn Cache *(Mới 6.2)*** | Ghi cấu hình **Atomic UTF-8** chống mất/hỏng `setting.json`, **ghi nhớ Windows Volume Mixer theo từng thiết bị** (loa / tai nghe / USB DAC), **AppUserModelID** chuẩn Windows và **Trình quản lý Cache an toàn** (chỉ dọn ảnh thừa/file tạm, bảo toàn 100% thư viện & phụ đề). |
+| **YouTube Online 4K Hi-Fi & Két Cookie DPAPI** | Xem YouTube 4K/2K/1080p mượt bằng GPU + **âm thanh 64-bit Float WASAPI Exclusive**, chế độ **⚡ Siêu nhẹ 1-click**, **Phụ đề AI BoTube tự lưu cache (< 2 ms)**, Két Cookie mã hóa **Windows DPAPI** tự xóa file gốc và đồng bộ `SAPISIDHASH` (~0.25s). |
+| **Karaoke từng chữ & Xuất Video GPU NVENC** | Chế độ **AMLL Sing** mượt như Apple Music khớp từng chữ/âm tiết thật, phiên âm offline (phím `R`), xuất video kèm phụ đề + hiệu ứng tăng tốc GPU **NVIDIA `h264_nvenc` ⚡** và cập nhật tự động **GitHub Releases SHA-256**. |
 
 ---
 
@@ -88,14 +86,14 @@
 
 ---
 
-## Cài đặt & Nâng cấp (An toàn 100% từ 5.0 / 6.0 lên 6.1)
+## Cài đặt & Nâng cấp (An toàn 100% từ 5.0 / 6.0 / 6.1 lên 6.2)
 
 ### Cài mới hoặc nâng cấp bằng `BoTube_Setup.exe`
 
-**[🌐 Mở trang giới thiệu BoTube 6.1](https://diablo-loc.github.io/App-AI-media-player/)** · **[⬇️ Tải BoTube_Setup.exe](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe)** · **[📋 Tất cả bản phát hành](https://github.com/Diablo-Loc/App-AI-media-player/releases)**
+**[🌐 Mở trang giới thiệu BoTube 6.2](https://diablo-loc.github.io/App-AI-media-player/)** · **[⬇️ Tải BoTube_Setup.exe](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe)** · **[📋 Tất cả bản phát hành](https://github.com/Diablo-Loc/App-AI-media-player/releases)**
 
 1. Tải **`BoTube_Setup.exe`** từ trang [Releases](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest) và chạy trình cài đặt Windows.
-   - **Nếu máy đang cài BoTube 5.0 / 6.0:** bộ cài giữ nguyên `AppId`, tự nâng cấp đè đúng thư mục cũ, tự dọn file runtime thừa và **giữ nguyên 100% thư viện, playlist, phụ đề (`storage/`) và toàn bộ mô hình AI (`app_resources/`)**.
+   - **Nếu máy đang cài BoTube 5.0 / 6.0 / 6.1:** bộ cài giữ nguyên `AppId`, tự nâng cấp đè đúng thư mục cũ, tự dọn file runtime thừa và **giữ nguyên 100% thư viện, playlist, phụ đề (`storage/`) và toàn bộ mô hình AI (`app_resources/`)**.
 2. Mở BoTube từ shortcut vừa tạo. Nghe nhạc Hi-Fi, xem **YouTube Online Studio**, tải video và xem phụ đề có sẵn hoạt động ngay lập tức.
 3. **Trước lần tạo phụ đề AI đầu tiên**, mở **Cài đặt → Tải / Cập nhật mô hình & thư viện AI** để chọn model Whisper (khuyên dùng `large-v3` nếu có GPU NVIDIA) và bấm **Bắt đầu cài đặt tự động**.
 4. Nếu muốn dịch hoàn toàn ngoại tuyến (hoặc làm dự phòng khi API lỗi), chọn tải kèm **NLLB-200 Offline**.
@@ -160,7 +158,7 @@ Yêu cầu đã cài `PyInstaller` (`pip install -r requirements-build.txt`) và
 .\packaging\build_release_installer.ps1 -BuildPortable
 ```
 
-- Lệnh trên đọc phiên bản duy nhất từ `app/version.py` (`6.1.2`), chạy `build_app.py` (không ghi đè bản build cũ trong `dist/`), biên dịch `packaging/BoTube_Setup.iss` và xuất sẵn `Installer\BoTube_Setup.exe` kèm `Installer\BoTube_Setup.exe.sha256`.
+- Lệnh trên đọc phiên bản duy nhất từ `app/version.py` (`6.2.0`), chạy `build_app.py` (không ghi đè bản build cũ trong `dist/`), biên dịch `packaging/BoTube_Setup.iss` và xuất sẵn `Installer\BoTube_Setup.exe` kèm `Installer\BoTube_Setup.exe.sha256`.
 - Nếu chỉ muốn kiểm tra cấu hình build mà không đóng gói: `.\venv\Scripts\python.exe build_app.py --dry-run`.
 
 ### 3. Cấu trúc dữ liệu người dùng

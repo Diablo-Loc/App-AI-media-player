@@ -2,9 +2,11 @@
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -137,6 +139,20 @@ class StudioDownloadEngineTests(unittest.TestCase):
                 resolved = resolve_ytdlp_executable()
                 self.assertEqual(resolved, app_exe.parent / "yt-dlp.exe")
                 self.assertTrue(resolved.is_file())
+
+                # Program Files read-only install falls back to app_resources/bin/yt-dlp.exe
+                from download_core.studio_download_engine import resolve_writable_ytdlp_executable
+                with patch("download_core.studio_download_engine._dir_is_writable", return_value=False):
+                    writable = resolve_writable_ytdlp_executable()
+                    self.assertEqual(writable, app_exe.parent / "app_resources" / "bin" / "yt-dlp.exe")
+
+                # Once a newer user-updated binary exists in app_resources/bin, resolve_ytdlp_executable prefers it
+                user_bin = app_exe.parent / "app_resources" / "bin" / "yt-dlp.exe"
+                user_bin.parent.mkdir(parents=True, exist_ok=True)
+                user_bin.write_bytes(b"N" * (1024 * 1024 + 40))
+                os.utime(user_bin, (time.time() + 10.0, time.time() + 10.0))
+                self.assertEqual(resolve_ytdlp_executable(), user_bin)
+                self.assertEqual(resolve_writable_ytdlp_executable(), user_bin)
 
     def test_studio_title_and_download_workers_handle_auto_title_and_errors(self):
         class FakeTitleProc:

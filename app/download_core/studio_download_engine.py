@@ -55,11 +55,39 @@ def normalize_cookies_browser(browser: str) -> str:
     return clean if clean in VALID_COOKIE_BROWSERS else ""
 
 
+def _dir_is_writable(directory: Path) -> bool:
+    """Return True if current user can create & remove files in ``directory`` without elevation."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        probe = directory / f".botube_write_probe_{os.getpid()}.tmp"
+        probe.write_bytes(b"ok")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _user_override_ytdlp_path() -> Path:
+    """Writable user-space yt-dlp.exe path under app_resources/bin (users-modify in Program Files)."""
+    app_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else project_root()
+    return app_dir / "app_resources" / "bin" / "yt-dlp.exe"
+
+
 def resolve_ytdlp_executable() -> Path:
-    """Resolve portable writable yt-dlp.exe path for both dev and frozen EXE layouts."""
+    """Resolve active yt-dlp.exe path for both dev and frozen EXE layouts.
+
+    In frozen installs (e.g. Program Files), prefers a newer user-updated binary in
+    ``app_resources/bin/yt-dlp.exe`` when present so 1-click updates work without admin rights.
+    """
     if getattr(sys, "frozen", False):
-        portable_exe = Path(sys.executable).resolve().parent / "yt-dlp.exe"
-        if portable_exe.is_file() and portable_exe.stat().st_size > 1024 * 1024:
+        app_dir = Path(sys.executable).resolve().parent
+        portable_exe = app_dir / "yt-dlp.exe"
+        user_exe = _user_override_ytdlp_path()
+        user_valid = user_exe.is_file() and user_exe.stat().st_size > 1024 * 1024
+        portable_valid = portable_exe.is_file() and portable_exe.stat().st_size > 1024 * 1024
+        if user_valid and (not portable_valid or user_exe.stat().st_mtime >= portable_exe.stat().st_mtime):
+            return user_exe
+        if portable_valid:
             return portable_exe
         meipass = getattr(sys, "_MEIPASS", "")
         if meipass:
@@ -68,15 +96,33 @@ def resolve_ytdlp_executable() -> Path:
                 Path(meipass) / "app" / "download_core" / "yt-dlp.exe",
             ):
                 if candidate.is_file() and candidate.stat().st_size > 1024 * 1024:
-                    try:
-                        portable_exe.parent.mkdir(parents=True, exist_ok=True)
-                        tmp = portable_exe.with_suffix(".exe.tmp")
-                        shutil.copy2(candidate, tmp)
-                        os.replace(tmp, portable_exe)
-                        return portable_exe
-                    except OSError:
-                        return candidate
-        return portable_exe
+                    for dest in (portable_exe, user_exe):
+                        try:
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            tmp = dest.with_suffix(".exe.tmp")
+                            shutil.copy2(candidate, tmp)
+                            os.replace(tmp, dest)
+                            return dest
+                        except OSError:
+                            continue
+                    return candidate
+        return portable_exe if _dir_is_writable(app_dir) else user_exe
+    return Path(__file__).resolve().parent / "yt-dlp.exe"
+
+
+def resolve_writable_ytdlp_executable() -> Path:
+    """Resolve a writable target path for 1-click yt-dlp.exe updates (safe in Program Files)."""
+    if getattr(sys, "frozen", False):
+        app_dir = Path(sys.executable).resolve().parent
+        portable_exe = app_dir / "yt-dlp.exe"
+        user_exe = _user_override_ytdlp_path()
+        # If a user override is already active, keep updating it so it stays authoritative.
+        if user_exe.is_file() and user_exe.stat().st_size > 1024 * 1024:
+            if not portable_exe.is_file() or user_exe.stat().st_mtime >= portable_exe.stat().st_mtime:
+                return user_exe
+        if _dir_is_writable(app_dir):
+            return portable_exe
+        return user_exe
     return Path(__file__).resolve().parent / "yt-dlp.exe"
 
 

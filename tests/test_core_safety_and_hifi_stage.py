@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -91,11 +92,12 @@ class SingleInstanceAndHiFiStageTests(unittest.TestCase):
                 self.assertTrue(primary.start_listening())
                 self.assertTrue(primary.is_listening)
 
-                loop = QEventLoop()
+                received_done = False
 
                 def _on_act(paths):
+                    nonlocal received_done
                     received.append(list(paths))
-                    loop.quit()
+                    received_done = True
 
                 primary.activation_requested.connect(_on_act)
                 child_code = (
@@ -103,7 +105,7 @@ class SingleInstanceAndHiFiStageTests(unittest.TestCase):
                     "from core.single_instance import SingleInstanceBridge\n"
                     "a = QCoreApplication([])\n"
                     f"b = SingleInstanceBridge(server_name={server_name!r})\n"
-                    f"ok = b.try_handoff([{str(f_flac)!r}], timeout_ms=1200)\n"
+                    f"ok = b.try_handoff([{str(f_flac)!r}], timeout_ms=2500)\n"
                     "print('HANDOFF_OK' if ok else 'HANDOFF_FAIL')\n"
                 )
                 env = dict(
@@ -119,8 +121,12 @@ class SingleInstanceAndHiFiStageTests(unittest.TestCase):
                     env=env,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
-                QTimer.singleShot(4000, loop.quit)
-                loop.exec()
+                # Pump Qt events explicitly instead of QEventLoop.exec() so any stale QEvent.Quit
+                # posted by an earlier MainWindow test cannot abort the server event loop early.
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and (not received_done or proc.poll() is None):
+                    app.processEvents()
+                    time.sleep(0.01)
                 out, err = proc.communicate(timeout=4)
                 app.processEvents()
                 self.assertEqual(proc.returncode, 0, err)

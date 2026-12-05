@@ -10,7 +10,7 @@
   #define AppName "BoTube"
 #endif
 #ifndef AppVersion
-  #define AppVersion "6.1.2"
+  #define AppVersion "6.2.0"
 #endif
 #ifndef AppPublisher
   #define AppPublisher "BoTube Studio"
@@ -74,6 +74,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Allow non-elevated BoTube runtime to save settings, cache, subtitles, and offline AI models under Program Files
 Name: "{app}\storage"; Permissions: users-modify
 Name: "{app}\app_resources"; Permissions: users-modify
+Name: "{app}\app_resources\bin"; Permissions: users-modify
 Name: "{app}\app_resources\libs"; Permissions: users-modify
 
 [InstallDelete]

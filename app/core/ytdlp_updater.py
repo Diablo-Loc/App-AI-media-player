@@ -100,10 +100,17 @@ def _open_allowlisted(url: str, *, accept: str = "*/*", timeout: float = 15.0):
 
 
 def resolve_target_ytdlp_path() -> Path:
-    """Resolve the exact portable yt-dlp.exe path used by BoTube Downloader & YouTube Online."""
+    """Resolve the active yt-dlp.exe path used by BoTube Downloader & YouTube Online."""
     from download_core.studio_download_engine import resolve_ytdlp_executable
 
     return resolve_ytdlp_executable()
+
+
+def resolve_writable_ytdlp_path() -> Path:
+    """Resolve a writable destination for 1-click yt-dlp.exe updates (Program Files safe)."""
+    from download_core.studio_download_engine import resolve_writable_ytdlp_executable
+
+    return resolve_writable_ytdlp_executable()
 
 
 def parse_version_tuple(version_str: str) -> tuple[int, ...]:
@@ -330,8 +337,9 @@ def update_ytdlp_one_click(
     progress_cb: Callable[[str, str], None] | None = None,
 ) -> YtdlpUpdateResult:
     """Check, download, SHA-256 verify, and atomically update BoTube's portable yt-dlp.exe."""
-    target = Path(target_exe) if target_exe is not None else resolve_target_ytdlp_path()
-    old_ver = get_local_ytdlp_version(target)
+    active_exe = Path(target_exe) if target_exe is not None else resolve_target_ytdlp_path()
+    target = Path(target_exe) if target_exe is not None else resolve_writable_ytdlp_path()
+    old_ver = get_local_ytdlp_version(active_exe)
 
     if progress_cb is not None:
         progress_cb(

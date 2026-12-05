@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 import time
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QMediaDevices, QMediaPlayer
 
 from core.audio_profile import (

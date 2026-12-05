@@ -3778,10 +3778,11 @@ def _yt_ai_process_wrapper(
     finally:
         # Flush IPC & immediately terminate child OS process so PyTorch/CTranslate2/NLLB 1+ GB RAM returns to Windows!
         try:
-            if sys.stdout is not None:
-                sys.stdout.flush()
-            if sys.stderr is not None:
-                sys.stderr.flush()
+            import sys as _sys
+            if _sys.stdout is not None:
+                _sys.stdout.flush()
+            if _sys.stderr is not None:
+                _sys.stderr.flush()
         except Exception:
             pass
         os._exit(exit_code)

@@ -1,17 +1,17 @@
 <div align="center">
 
-# BoTube 6.1 · AI Media Player, Hi-Fi Audio Studio & YouTube Online
+# BoTube 6.2 · AI Media Player, Hi-Fi Audio Studio & YouTube Online
 
-**Next-Gen Windows AI Media Player — Unifying Local Library, YouTube Online 4K Hi-Fi Studio, 64-bit Float WASAPI Exclusive Audio, Whisper CUDA ASR, Word-Level Karaoke, NVIDIA NVENC Export & DPAPI Encrypted Cookie Vault**
+**Next-Gen Windows AI Media Player — Unifying Local Hi-Fi Library, YouTube Online 4K Studio, AES-Grade 64-bit Float WASAPI Exclusive Audio, Whisper CUDA ASR, Word-Level Karaoke, NVIDIA NVENC Export & DPAPI Encrypted Cookie Vault**
 
 <p>
-  <a href="https://diablo-loc.github.io/App-AI-media-player/"><img src="https://img.shields.io/badge/Official%20Website-BoTube%206.1-16332B?style=for-the-badge&logo=googlechrome&logoColor=77E0BE" alt="Official Website"/></a>
+  <a href="https://diablo-loc.github.io/App-AI-media-player/"><img src="https://img.shields.io/badge/Official%20Website-BoTube%206.2-16332B?style=for-the-badge&logo=googlechrome&logoColor=77E0BE" alt="Official Website"/></a>
   <a href="https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe"><img src="https://img.shields.io/badge/Download%20Windows%20x64-BoTube__Setup.exe-77E0BE?style=for-the-badge&logo=windows&logoColor=0B1017" alt="Download Windows Installer"/></a>
 </p>
 
 <p>
   <a href="https://github.com/Diablo-Loc/App-AI-media-player/releases/latest"><img src="https://img.shields.io/github/v/release/Diablo-Loc/App-AI-media-player?style=flat-square&color=1F6FEB&label=Latest%20Release" alt="Latest Release"/></a>
-  <img src="https://img.shields.io/badge/Version-6.1.2-2EA043?style=flat-square" alt="Version 6.1.2"/>
+  <img src="https://img.shields.io/badge/Version-6.2.0-2EA043?style=flat-square" alt="Version 6.2.0"/>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Platform Windows"/>
   <img src="https://img.shields.io/badge/GUI-PySide6%20%2F%20Qt6-41CD52?style=flat-square&logo=qt&logoColor=white" alt="PySide6 / Qt6"/>
   <img src="https://img.shields.io/badge/Audio-64--bit%20Float%20WASAPI-77E0BE?style=flat-square" alt="64-bit Float WASAPI"/>
@@ -19,15 +19,15 @@
   <img src="https://img.shields.io/badge/AI%20%26%20Export-Whisper%20CUDA%20%2B%20NVENC-76B900?style=flat-square&logo=nvidia&logoColor=white" alt="Whisper CUDA + NVENC"/>
 </p>
 
-[Tiếng Việt](README.md) · **English** · [🌐 Official BoTube 6.1 Website](https://diablo-loc.github.io/App-AI-media-player/) · [📦 Download BoTube_Setup.exe](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe)
+[Tiếng Việt](README.md) · **English** · [🌐 Official BoTube 6.2 Website](https://diablo-loc.github.io/App-AI-media-player/) · [📦 Download BoTube_Setup.exe](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe)
 
 </div>
 
 ---
 
-**BoTube 6.1** is a next-generation Windows 10/11 64-bit desktop media player engineered for audiophiles, music lovers, and creators. Alongside its rock-solid local library, BoTube 6.1 introduces an isolated **YouTube Online Hi-Fi Studio**, uniting a **self-recovering 64-bit Float WASAPI Exclusive Audio Engine**, **Faster-Whisper CUDA transcription**, **Multi-LLM lyric translation (NLLB / Gemini / OpenAI / Claude)**, **syllable-accurate Word Karaoke with instant offline phonetics**, **NVIDIA NVENC hardware video export**, and a **SHA-256 verified GitHub Releases auto-updater** inside one ultra-responsive, privacy-first Dark Studio interface.
+**BoTube 6.2** is a next-generation Windows 10/11 64-bit desktop media player engineered for audiophiles, music lovers, and creators. Alongside its rock-solid local library, BoTube 6.2 delivers an **AES-grade 64-bit Float WASAPI Exclusive Audio Engine (`0` clips, `-165 dB THD+N`, `-192.7 dBFS` Null-Test)**, an isolated **YouTube Online 4K Hi-Fi Studio**, **Faster-Whisper CUDA transcription**, **Multi-LLM lyric translation (NLLB / Gemini / OpenAI / Claude)**, **syllable-accurate Word Karaoke with instant offline phonetics**, **NVIDIA NVENC hardware video export**, and a **SHA-256 verified GitHub Releases auto-updater** inside one ultra-responsive, privacy-first Dark Studio interface.
 
-![BoTube 6.1 — For You Player with AMLL Word Karaoke, Offline Phonetics and 64-bit WASAPI Exclusive Audio](docs/images/botube-interface.png)
+![BoTube 6.2 — For You Player with AMLL Word Karaoke, Offline Phonetics and 64-bit WASAPI Exclusive Audio](docs/images/botube-interface.png)
 
 ---
 
@@ -60,18 +60,16 @@
 
 ---
 
-## Major Highlights in BoTube 6.1
+## Major Highlights in BoTube 6.2
 
 | Pillar | What's New & Standout Capabilities |
 | --- | --- |
-| **YouTube Online Hi-Fi Studio *(New in 6.1)*** | Stream YouTube up to 4K/2K/1080p on GPU paired with **64-bit Float WASAPI Exclusive audio**, **< 0.9s fast seeking** via M4A `sidx` indexing, **1-click ⚡ Ultra-Lite Mode** for older/low-end PCs (~30 MB RAM), **Audio-Only Hi-Fi mode**, SMTC/Bluetooth media keys, **Dynamic Island Pill**, **PiP Mini-Player**, Radio Mix, and live **Audio Lab**. |
-| **Windows DPAPI Encrypted Cookie Vault *(New in 6.1)*** | Import `cookies.txt` once (with 1-click Incognito launcher & 0-click Downloads auto-detect) — encrypted with **Windows DPAPI** (`storage/youtube-cookies.vault`), **securely zero-overwrites the original file**, and syncs **Home, Playlists, Liked Videos, Watch Later & Subscriptions** in **~0.25s via `SAPISIDHASH`** with automatic token rotation. |
-| **In-Tab BoTube AI Subtitles on YouTube *(New in 6.1)*** | Automatically downloads lightweight temp audio to run Whisper + bilingual translation, **caches cues on disk (< 2 ms reload)**, and deletes temp audio immediately. Supports 3 modes (`Off / YouTube CC / ✨ BoTube AI`), optional Whisper-only (skip translation), and full BoTube Subtitle Studio styling. |
-| **3 Flexible Workspace Modes *(New in 6.1)*** | Choose **Both (Offline + Online)**, **BoTube Offline Only**, or **YouTube Online Only** in Settings — automatically hides unrelated tabs while preserving 100% of your local library and settings. |
-| **64-bit Float Hi-Fi Audio & Resilient WASAPI** | 64-bit Float DSP pipeline, **EBU R128 (−14 LUFS)** loudness normalization with 0 dBTP true-peak protection, **10-Band & Parametric EQ** (Squiglink/AutoEQ), **WASAPI Exclusive** USB DAC output, **4-tier mid-playback WASAPI auto-recovery (≤ 0.5s)** preventing silent drops or crashes on Bluetooth/DAC resets, plus **Audio Lab A/B**. |
-| **Word-Level Karaoke & Offline Phonetics** | Apple-Music-grade **AMLL Sing** sweep synced to vocal syllables, plus instant offline romanization (**Hepburn Romaji, tone-marked Pinyin, Korean Revised Romanization**) toggled anytime with `R`. |
-| **NVIDIA NVENC Video + Lyrics Export** | Automatic **NVIDIA GPU `h264_nvenc` ⚡** hardware acceleration for burning displayed lyrics and optical effects into 16:9, 9:16 Shorts, 1:1, 4:5, 21:9, or 4K video — with seamless CPU `libx264` fallback and lossless audio stream-copy. |
-| **SHA-256 Auto-Updater & Resource Tuning** | Built-in **GitHub Releases + Inno Setup 6** updater with **SHA-256 verification**, silent in-place upgrades, non-elevated relaunch, HTTP Keep-Alive pooling, and downscaled LRU thumbnail caching. |
+| **AES-Grade Hi-Fi Audio Engine *(New in 6.2)*** | **AES Mid-Tread TPDF quantization**, zero-GC WASAPI **MMCSS `Pro Audio`** pump (`0 underflows`), unified mastering headroom across Offline & YouTube Hi-Fi, normalized **ITU-R BS.775-1 5.1/7.1 surround downmix (`rematrix_maxval=1.0`)**, **`NaN/±Inf` digital-blast protection** for corrupt files, and `+fastseek` local seeking. |
+| **Audio-Only Hi-Fi Stage & Offline UX *(New in 6.2)*** | Dedicated **Audio-Only Hi-Fi Now Playing Stage** with ambient artwork backdrop & live telemetry badges; **3-mode repeat (`Off / All / One`)**, playback speed **`0.5x–2.0x`**, click-to-seek slider with hover time preview, drag-and-drop files/folders, Library sort/filter, **`K/J/L/M/0–9`** hotkeys, and **Single-Instance IPC** external file handoff. |
+| **YouTube Smart Resume, Hotkeys HUD & Pagination *(New in 6.2)*** | Auto-saves YouTube watch progress with **red progress bars** on History cards, **`K/J/L/M/0–9/C/T/I`** hotkeys + floating stage HUD, infinite **Load More** pagination (Home / Search / Comments), Maximized restore after Fullscreen/Pill, and **1-click SHA-256 `yt-dlp.exe` updater**. |
+| **Core Safety, Per-Device Mixer & Cache Manager *(New in 6.2)*** | **Atomic UTF-8 JSON persistence** guarding `setting.json`, **per-device Windows Volume Mixer memory** (speakers / headphones / USB DAC), proper Windows **AppUserModelID + PE metadata**, and a **Safe Storage Cache Manager** (cleans only orphan thumbs & temp files, never touches media/subtitles). |
+| **YouTube Online 4K Hi-Fi & DPAPI Cookie Vault** | GPU-smooth 4K playback + **64-bit Float WASAPI Exclusive audio**, **1-click ⚡ Ultra-Lite Mode**, disk-cached **BoTube AI Subtitles (< 2 ms reload)**, **Windows DPAPI** encrypted Cookie Vault with zero-overwrite source shred & `SAPISIDHASH` (~0.25s) sync. |
+| **Word Karaoke & NVIDIA NVENC Export** | Apple-Music-grade **AMLL Sing** syllable sweep, instant offline phonetics (`R`), **NVIDIA GPU `h264_nvenc` ⚡** subtitle + FX video burn-in, and **SHA-256 verified GitHub Releases** auto-updater. |
 
 ---
 
@@ -88,14 +86,14 @@
 
 ---
 
-## Installation & Upgrading (100% Safe 5.0 / 6.0 → 6.1 Upgrade)
+## Installation & Upgrading (100% Safe 5.0 / 6.0 / 6.1 → 6.2 Upgrade)
 
 ### Fresh Install or Upgrade with `BoTube_Setup.exe`
 
-**[🌐 Visit Official BoTube 6.1 Website](https://diablo-loc.github.io/App-AI-media-player/)** · **[⬇️ Download BoTube_Setup.exe](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe)** · **[📋 All Releases](https://github.com/Diablo-Loc/App-AI-media-player/releases)**
+**[🌐 Visit Official BoTube 6.2 Website](https://diablo-loc.github.io/App-AI-media-player/)** · **[⬇️ Download BoTube_Setup.exe](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest/download/BoTube_Setup.exe)** · **[📋 All Releases](https://github.com/Diablo-Loc/App-AI-media-player/releases)**
 
 1. Download **`BoTube_Setup.exe`** from [Releases](https://github.com/Diablo-Loc/App-AI-media-player/releases/latest) and run the Windows installer.
-   - **Already running BoTube 5.0 or 6.0?** The 6.1 installer preserves the exact same `AppId`, upgrades cleanly in-place, and **preserves 100% of your library, playlists, subtitles (`storage/`), and offline AI models (`app_resources/`)**.
+   - **Already running BoTube 5.0, 6.0, or 6.1?** The 6.2 installer preserves the exact same `AppId`, upgrades cleanly in-place, and **preserves 100% of your library, playlists, subtitles (`storage/`), and offline AI models (`app_resources/`)**.
 2. Launch BoTube from the Start Menu or Desktop shortcut. Hi-Fi playback, **YouTube Online Studio**, downloads, and existing subtitles work immediately.
 3. **Before generating AI subtitles for the first time**, open **Settings → Download / Manage Offline AI Models**, choose a Whisper model (`large-v3` recommended for multilingual music on NVIDIA GPUs), and click **Start automatic installation**.
 4. For completely offline translation (or local fallback when cloud APIs fail), also install **Offline NLLB-200**.
@@ -160,7 +158,7 @@ Requires `PyInstaller` (`pip install -r requirements-build.txt`) and **Inno Setu
 .\packaging\build_release_installer.ps1 -BuildPortable
 ```
 
-- Automatically reads the single-source version from `app/version.py` (`6.1.2`), invokes `build_app.py` without overwriting previous `dist/` outputs, compiles `packaging/BoTube_Setup.iss`, and writes `Installer\BoTube_Setup.exe` alongside `Installer\BoTube_Setup.exe.sha256`.
+- Automatically reads the single-source version from `app/version.py` (`6.2.0`), invokes `build_app.py` without overwriting previous `dist/` outputs, compiles `packaging/BoTube_Setup.iss`, and writes `Installer\BoTube_Setup.exe` alongside `Installer\BoTube_Setup.exe.sha256`.
 - For a dry-run source & tooling check without compiling: `.\venv\Scripts\python.exe build_app.py --dry-run`.
 
 ### 3. User Data Layout

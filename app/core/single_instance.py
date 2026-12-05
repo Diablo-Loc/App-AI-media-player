@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import time
 from typing import Iterable
 
 from PySide6.QtCore import QObject, Signal
@@ -92,11 +93,21 @@ class SingleInstanceBridge(QObject):
             # Do NOT call sock.flush() before waitForBytesWritten on Windows QWindowsPipeWriter:
             # waitForBytesWritten starts & awaits the overlapped pipe write cleanly on its own.
             sock.waitForBytesWritten(wait_ms)
-            if sock.waitForReadyRead(wait_ms):
-                ack = bytes(sock.readAll())
-                if b"OK" in ack:
-                    sock.disconnectFromServer()
-                    return True
+            ack = bytes(sock.readAll())
+            deadline = time.monotonic() + (wait_ms / 1000.0)
+            while b"OK" not in ack:
+                rem_ms = int((deadline - time.monotonic()) * 1000.0)
+                if rem_ms <= 0:
+                    break
+                if sock.waitForReadyRead(min(rem_ms, 150)):
+                    ack += bytes(sock.readAll())
+                else:
+                    ack += bytes(sock.readAll())
+                    if b"OK" in ack or sock.state() == QLocalSocket.LocalSocketState.UnconnectedState:
+                        break
+            if b"OK" in ack:
+                sock.disconnectFromServer()
+                return True
             still_ok = sock.bytesToWrite() == 0 and sock.state() == QLocalSocket.LocalSocketState.ConnectedState
             sock.disconnectFromServer()
             return still_ok
@@ -143,6 +154,8 @@ class SingleInstanceBridge(QObject):
                 try:
                     client.write(b"OK\n")
                     client.waitForBytesWritten(300)
+                    # Let the peer read ACK and disconnect cleanly before closing Windows named pipe.
+                    client.waitForDisconnected(150)
                 except Exception:
                     pass
                 paths = self._parse_payload(raw)
