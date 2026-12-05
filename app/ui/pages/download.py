@@ -415,7 +415,6 @@ class DownloadPage(QWidget):
             self.lbl_status.setText("Chế độ: Lưu tại thư mục của App.")
 
     def clear_inputs(self):
-        print("\n[DEBUG] >>> ĐÃ BẤM NÚT 'CLEAR'")
         # Reset bằng chuỗi rỗng để xóa sạch vết tích HTML cũ
         self.txt_links.clear() 
         self.txt_names.clear()
@@ -426,12 +425,6 @@ class DownloadPage(QWidget):
         self.lbl_status.setStyleSheet("color: #1DB954; font-size: 14px; font-weight: bold;")
 
     def start_download(self):
-        print("\n[DEBUG] >>> ĐÃ BẤM NÚT 'BẮT ĐẦU'") # <--- Thêm dòng này
-        links_text = self.txt_links.toPlainText().strip()
-        names_text = self.txt_names.toPlainText().strip()
-        
-        print(f"[DEBUG] Số link đã nhập: {len(links_text.split())}")
-
         links = [line.strip() for line in self.txt_links.toPlainText().split('\n') if line.strip()]
         names = [line.strip() for line in self.txt_names.toPlainText().split('\n') if line.strip()]
 
@@ -483,7 +476,6 @@ class DownloadPage(QWidget):
         self.btn_start.setText("Đang tải...")
         self.progress_bar.setValue(0)
         self.fail_bar.setValue(0)
-        print(f"[DEBUG] Chuẩn bị khởi chạy Thread với {len(links)} video")
         self.download_thread = DownloadWorker(links, names, save_path, self.full_config)
         self._worker_owner.own(self.download_thread)
 
@@ -493,8 +485,6 @@ class DownloadPage(QWidget):
         self.download_thread.finished_signal.connect(self.download_finished)
         self.download_thread.log_signal.connect(self.parse_live_log)
         self.download_started_signal.emit()
-        # CHẠY!
-        print("[DEBUG] Gọi lệnh .start() ngay bây giờ...")
         self.download_thread.start()
     
     def update_progress(self, current, total):
@@ -521,7 +511,6 @@ class DownloadPage(QWidget):
         self.btn_refresh_all.setEnabled(True)
         
     def stop_download(self):
-        print("\n[DEBUG] >>> ĐÃ BẤM NÚT 'DỪNG'")
         if self.download_thread and self.download_thread.isRunning():
             self.download_thread.stop() # Gọi lệnh dừng bên worker
             self.lbl_status.setText("Đang hủy quá trình tải...")

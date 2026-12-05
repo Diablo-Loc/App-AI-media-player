@@ -13,6 +13,7 @@ from ..playlist_thumbnail import PlaylistThumbnailLoader
 from ..foryou_playlist_view import playlist_view
 from ..playlist_thumbnail_queue import thumbnail_queue
 from ..foryou_spacing import PAGE_GUTTER
+from ..i18n import tr_pair
 # --------------------------------------------------
 # helper widget for lazy-loading thumbnails in playlist
 class LazyThumb(QLabel):
@@ -660,6 +661,20 @@ class ForYouPage(QWidget):
         button_icon(self.btn_repeat, "repeat", color=ACCENT if self.is_repeat else TEXT)
         self.btn_repeat.setToolTip("Lặp lại: bật" if self.is_repeat else "Lặp lại: tắt")
         self.repeat_toggled.emit(self.is_repeat)
+
+    def set_repeat_mode_visual(self, mode: str, lang: str | None = None):
+        """Sync For You repeat button with MainWindow's 3-state repeat mode ('off' | 'all' | 'one')."""
+        m = str(mode or "off").strip().lower()
+        self.is_repeat = m in ("all", "one")
+        ico = "repeat-1" if m == "one" else "repeat"
+        button_icon(self.btn_repeat, ico, color=ACCENT if self.is_repeat else TEXT)
+        if m == "one":
+            tip = tr_pair("Lặp 1 bài", "Repeat one", lang)
+        elif m == "all":
+            tip = tr_pair("Lặp danh sách", "Repeat all", lang)
+        else:
+            tip = tr_pair("Lặp lại: tắt", "Repeat: off", lang)
+        self.btn_repeat.setToolTip(tip)
 
     def load_playlist(self, playlist_data):
         return playlist_view(self).load(playlist_data)

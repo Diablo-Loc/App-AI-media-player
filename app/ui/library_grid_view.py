@@ -1,8 +1,21 @@
 """Viewport-sized Library cards; full metadata remains the playback source."""
 import math
 from collections import deque
+from pathlib import Path
 from PySide6.QtCore import QObject, QEvent, QRect, QTimer
 from .media_card import MediaCard
+
+_AUDIO_EXTENSIONS = frozenset({
+    '.mp3', '.flac', '.wav', '.m4a', '.aac', '.ogg', '.opus',
+    '.wma', '.alac', '.aiff', '.aif', '.ape', '.wv',
+})
+
+
+def _is_audio_media(item) -> bool:
+    raw = str(getattr(item, 'path', '') or getattr(item, 'filepath', '') or '')
+    if not raw:
+        return False
+    return Path(raw).suffix.lower() in _AUDIO_EXTENSIONS
 
 
 class LibraryGridView(QObject):
@@ -13,6 +26,8 @@ class LibraryGridView(QObject):
         self.order = []
         self.queries = deque()
         self.query = ''
+        self.sort_mode = 'default'
+        self.media_type = 'all'
         self.job = None
         self.closed = False
         self.timer = QTimer(self)
@@ -37,14 +52,56 @@ class LibraryGridView(QObject):
         if not self.closed and not self.timer.isActive():
             self.timer.start(16)
 
+    def _apply_sort_and_type(self, items):
+        mt = getattr(self, 'media_type', 'all') or 'all'
+        if mt == 'audio':
+            filtered = [it for it in items if _is_audio_media(it)]
+        elif mt == 'video':
+            filtered = [it for it in items if not _is_audio_media(it)]
+        else:
+            filtered = list(items)
+
+        sm = getattr(self, 'sort_mode', 'default') or 'default'
+        if sm == 'name_asc':
+            filtered.sort(key=lambda it: str(getattr(it, 'title', '') or '').lower())
+        elif sm == 'newest':
+            filtered.sort(key=lambda it: float(getattr(it, 'mtime', 0.0) or 0.0), reverse=True)
+        elif sm == 'duration_desc':
+            filtered.sort(key=lambda it: float(getattr(it, 'duration', 0.0) or 0.0), reverse=True)
+        return filtered
+
+    def set_view_filters(self, *, sort_mode: str | None = None, media_type: str | None = None):
+        changed = False
+        if sort_mode is not None and sort_mode in ('default', 'name_asc', 'newest', 'duration_desc'):
+            if sort_mode != self.sort_mode:
+                self.sort_mode = sort_mode
+                changed = True
+        if media_type is not None and media_type in ('all', 'video', 'audio'):
+            if media_type != self.media_type:
+                self.media_type = media_type
+                changed = True
+        if not changed:
+            return
+        self.filter_timer.stop()
+        self.job = None
+        self.queries.clear()
+        self.order = self._apply_sort_and_type(self.source)
+        if self.query:
+            q = self.query
+            self.visible = [it for it in self.order if q in str(getattr(it, 'title', '') or '').lower()]
+        else:
+            self.visible = list(self.order)
+        self.page.scroll_area.verticalScrollBar().setValue(0)
+        self.render()
+
     def load(self, items):
         self.closed = False
         self.filter_timer.stop()
         self.job = None
         self.queries.clear()
         self.source = list(items)
-        self.order = list(self.source)
-        self.visible = list(self.source)
+        self.order = self._apply_sort_and_type(self.source)
+        self.visible = list(self.order)
         self.query = ''
         self.page.scroll_area.verticalScrollBar().setValue(0)
         self.render()

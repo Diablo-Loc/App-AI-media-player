@@ -1,11 +1,130 @@
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QVBoxLayout, QLabel, 
-                             QPushButton, QSlider, QWidget,QSizePolicy, QGridLayout)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QVBoxLayout, QLabel, QMenu,
+                             QPushButton, QSlider, QWidget, QSizePolicy, QGridLayout)
 from PySide6.QtCore import Qt, Signal, QEvent, QSize, QPoint
 from .video_info_popup import VideoInfoPopup
 from .icons import button_icon, ACCENT, HEART_COLOR, TEXT, INK
 from .design_system import PLAYBACK_STYLE
+from .i18n import get_language, tr_pair
 from .track_label import TrackLabel
 from .mini_video_dock import MiniVideoDock
+
+
+class OfflineSeekSlider(QSlider):
+    """Click-anywhere-to-seek slider with floating hover timestamp pill & wheel guard."""
+
+    clicked_seek = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bubble: QLabel | None = None
+
+    @staticmethod
+    def _fmt_ms(ms: int) -> str:
+        s = max(0, int(ms) // 1000)
+        m, s = divmod(s, 60)
+        h, m = divmod(m, 60)
+        return f"{h:d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+    def _value_for_x(self, x: float) -> int:
+        span = self.maximum() - self.minimum()
+        w = max(1, self.width())
+        if span <= 0:
+            return self.minimum()
+        ratio = max(0.0, min(1.0, float(x) / float(w)))
+        return int(round(self.minimum() + ratio * span))
+
+    def _ensure_bubble(self) -> QLabel:
+        if self._bubble is None:
+            b = QLabel("", self.window() if self.window() is not self else None)
+            b.setWindowFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.Tool
+                | Qt.WindowType.WindowDoesNotAcceptFocus
+            )
+            b.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            b.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            b.setStyleSheet(
+                "QLabel { background: rgba(12, 16, 24, 238); color: #F4F8FD; "
+                "border: 1px solid rgba(119, 224, 190, 0.36); border-radius: 6px; "
+                "padding: 3px 8px; font-family: Consolas, monospace; font-size: 11px; font-weight: 700; }"
+            )
+            b.hide()
+            self._bubble = b
+        return self._bubble
+
+    def _show_hover_bubble(self, x: float, val_ms: int) -> None:
+        if self.maximum() <= self.minimum() or not self.isVisible():
+            self._hide_hover_bubble()
+            return
+        b = self._ensure_bubble()
+        b.setText(self._fmt_ms(val_ms))
+        b.adjustSize()
+        gp = self.mapToGlobal(QPoint(int(round(x)), 0))
+        bx = gp.x() - b.width() // 2
+        by = gp.y() - b.height() - 8
+        b.move(bx, by)
+        if not b.isVisible():
+            b.show()
+        b.raise_()
+
+    def _hide_hover_bubble(self) -> None:
+        if self._bubble is not None and self._bubble.isVisible():
+            self._bubble.hide()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.maximum() > self.minimum():
+            val = self._value_for_x(event.position().x())
+            self.setSliderDown(True)
+            self.setValue(val)
+            self.sliderMoved.emit(val)
+            self._show_hover_bubble(event.position().x(), val)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self.maximum() > self.minimum():
+            val = self._value_for_x(event.position().x())
+            self._show_hover_bubble(event.position().x(), val)
+            if self.isSliderDown():
+                self.setValue(val)
+                self.sliderMoved.emit(val)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.isSliderDown():
+            val = self._value_for_x(event.position().x())
+            self.setValue(val)
+            self.setSliderDown(False)
+            self.sliderReleased.emit()
+            self.clicked_seek.emit(val)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hide_hover_bubble()
+        super().leaveEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._hide_hover_bubble()
+        super().hideEvent(event)
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+    def cleanup(self) -> None:
+        if self._bubble is not None:
+            try:
+                self._bubble.hide()
+                self._bubble.deleteLater()
+            except RuntimeError:
+                pass
+            self._bubble = None
 
 
 class MetadataPanel(QFrame):
@@ -25,6 +144,8 @@ class PlaybackBar(QFrame):
     prev_requested = Signal()
     shuffle_clicked = Signal()
     repeat_toggled = Signal(bool)
+    repeat_cycle_requested = Signal()
+    playback_rate_changed = Signal(float)
     video_clicked = Signal()
     volume_btn_clicked = Signal()
     reload_clicked = Signal()
@@ -134,8 +255,7 @@ class PlaybackBar(QFrame):
         slider_layout.setContentsMargins(0, 0, 0, 0)
         slider_layout.setSpacing(8)
         self.lbl_current_time = QLabel("00:00")
-        self.time_slider = QSlider(Qt.Orientation.Horizontal)
-        self.time_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.time_slider = OfflineSeekSlider()
         self.time_slider.setMinimumWidth(80)
         self.lbl_total_time = QLabel("00:00")
         
@@ -160,6 +280,19 @@ class PlaybackBar(QFrame):
         self.btn_repeat = QPushButton()
         self.btn_add_playlist = QPushButton()
         self.btn_add_playlist.setEnabled(False)
+        self._repeat_mode = "off"
+        self._playback_rate = 1.0
+        self.btn_speed = QPushButton("1x")
+        self.btn_speed.setObjectName("speedPillBtn")
+        self.btn_speed.setFixedSize(40, 26)
+        self.btn_speed.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_speed.setToolTip(tr_pair("Tốc độ phát (0.5x – 2x)", "Playback speed (0.5x – 2x)"))
+        self.btn_speed.setStyleSheet(
+            "QPushButton#speedPillBtn { background: rgba(255,255,255,0.06); color: #C9D5E4; "
+            "border: 1px solid rgba(255,255,255,0.12); border-radius: 13px; "
+            "font-size: 11px; font-weight: 700; padding: 0 4px; }"
+            "QPushButton#speedPillBtn:hover { background: rgba(119,224,190,0.18); color: #FFFFFF; border-color: #77E0BE; }"
+        )
 
         for btn in [
             self.btn_favorite,
@@ -172,6 +305,7 @@ class PlaybackBar(QFrame):
         ]:
             btns_layout.addWidget(btn)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btns_layout.addWidget(self.btn_speed)
         
         btns_layout.setAlignment(Qt.AlignmentFlag.AlignCenter) # Căn giữa các nút
 
@@ -189,7 +323,7 @@ class PlaybackBar(QFrame):
         self.btn_info = QPushButton()
         self.btn_info.setFixedSize(32, 32)
         self.btn_info.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_info.setToolTip("Thong tin chi tiết bài hát")
+        self.btn_info.setToolTip("Thông tin chi tiết bài hát")
         
         # 1. Nút Cài đặt Sub
         self.btn_subseting = QPushButton()
@@ -253,6 +387,8 @@ class PlaybackBar(QFrame):
         self.btn_info.clicked.connect(self.show_video_info_popup)
         self.btn_reload.clicked.connect(self.reload_clicked.emit)
         self.btn_shuffle.clicked.connect(self.shuffle_clicked.emit)
+        self.btn_repeat.clicked.connect(self.repeat_cycle_requested.emit)
+        self.btn_speed.clicked.connect(self._open_speed_menu)
         self.btn_dynamic_island.clicked.connect(self.dynamic_island_clicked.emit)
         self.btn_favorite.clicked.connect(self.favorite_toggled.emit)
         self.btn_add_playlist.clicked.connect(self._emit_add_to_playlist)
@@ -284,6 +420,9 @@ class PlaybackBar(QFrame):
                        self.btn_next, self.btn_repeat, self.btn_add_playlist):
             if button.width() != transport_side:
                 button.setFixedSize(transport_side, transport_side)
+        speed_w = 34 if compact else 40
+        if hasattr(self, "btn_speed") and self.btn_speed.width() != speed_w:
+            self.btn_speed.setFixedSize(speed_w, 24 if compact else 26)
         play_side = 34 if compact else 40
         if self.btn_play.width() != play_side:
             self.btn_play.setFixedSize(play_side, play_side)
@@ -383,9 +522,7 @@ class PlaybackBar(QFrame):
     
     # Thêm vào class PlaybackBar
     def set_mini_video_visible(self, visible):
-        """Ẩn/Hiện khung chứa video nhỏ (Phiên bản Fix lỗi cứng đầu)"""
-        print(f"DEBUG: Gọi lệnh ẩn/hiện video nhỏ: {visible}")
-        
+        """Ẩn/Hiện khung chứa video nhỏ"""
         if visible:
             # Khi hiện: Trả lại kích thước cũ và hiện lên
             self.video_mini_placeholder.setFixedSize(140, 80)
@@ -401,7 +538,77 @@ class PlaybackBar(QFrame):
     def set_shuffle_visual(self, is_active):
         """Đổi màu nút Shuffle dựa trên trạng thái từ MainWindow"""
         button_icon(self.btn_shuffle, "shuffle", color=ACCENT if is_active else TEXT)
-        self.btn_shuffle.setToolTip("Phát ngẫu nhiên: bật" if is_active else "Phát ngẫu nhiên: tắt")
+        self.btn_shuffle.setToolTip(
+            tr_pair("Phát ngẫu nhiên: bật", "Shuffle: On")
+            if is_active
+            else tr_pair("Phát ngẫu nhiên: tắt", "Shuffle: Off")
+        )
+
+    def set_repeat_visual(self, mode: str):
+        """Cập nhật biểu tượng nút Repeat 3 chế độ ('off' | 'all' | 'one')."""
+        m = str(mode or "off").strip().lower()
+        if m not in ("off", "all", "one"):
+            m = "off"
+        self._repeat_mode = m
+        ico = "repeat-1" if m == "one" else "repeat"
+        button_icon(self.btn_repeat, ico, color=ACCENT if m != "off" else TEXT)
+        if m == "one":
+            tip = tr_pair("Lặp lại: 1 bài (bấm để tắt)", "Repeat: One (click to turn off)")
+        elif m == "all":
+            tip = tr_pair("Lặp lại: Danh sách (bấm để lặp 1 bài)", "Repeat: Playlist (click for Repeat One)")
+        else:
+            tip = tr_pair("Lặp lại: Tắt (bấm để lặp danh sách)", "Repeat: Off (click to repeat playlist)")
+        self.btn_repeat.setToolTip(tip)
+
+    def _open_speed_menu(self):
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu { background: #141923; color: #EDF3FA; border: 1px solid rgba(255,255,255,0.14); "
+            "border-radius: 8px; padding: 4px; }"
+            "QMenu::item { padding: 5px 16px; border-radius: 5px; font-size: 12px; }"
+            "QMenu::item:selected { background: rgba(119,224,190,0.22); color: #FFFFFF; }"
+        )
+        for rate in (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0):
+            lbl = f"{rate:g}x" + (f" · {tr_pair('Chuẩn', 'Normal')}" if rate == 1.0 else "")
+            act = menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(abs(self._playback_rate - rate) < 0.01)
+            act.triggered.connect(lambda _c=False, r=rate: self.playback_rate_changed.emit(r))
+        pos = self.btn_speed.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 6))
+        menu.exec(pos)
+
+    def set_speed_visual(self, rate: float):
+        r = max(0.25, min(4.0, float(rate or 1.0)))
+        self._playback_rate = r
+        self.btn_speed.setText(f"{r:g}x")
+        active = abs(r - 1.0) >= 0.01
+        if active:
+            self.btn_speed.setStyleSheet(
+                "QPushButton#speedPillBtn { background: rgba(119,224,190,0.18); color: #8DE7CA; "
+                "border: 1px solid rgba(119,224,190,0.55); border-radius: 13px; "
+                "font-size: 11px; font-weight: 800; padding: 0 4px; }"
+                "QPushButton#speedPillBtn:hover { background: rgba(119,224,190,0.28); color: #FFFFFF; }"
+            )
+        else:
+            self.btn_speed.setStyleSheet(
+                "QPushButton#speedPillBtn { background: rgba(255,255,255,0.06); color: #C9D5E4; "
+                "border: 1px solid rgba(255,255,255,0.12); border-radius: 13px; "
+                "font-size: 11px; font-weight: 700; padding: 0 4px; }"
+                "QPushButton#speedPillBtn:hover { background: rgba(119,224,190,0.18); color: #FFFFFF; border-color: #77E0BE; }"
+            )
+        self.btn_speed.setToolTip(
+            tr_pair(f"Tốc độ phát: {r:g}x (bấm để đổi)", f"Playback speed: {r:g}x (click to change)")
+        )
+
+    def retranslate_ui(self, lang: str | None = None):
+        lg = get_language() if lang is None else lang
+        self.set_repeat_visual(getattr(self, "_repeat_mode", "off"))
+        self.set_speed_visual(getattr(self, "_playback_rate", 1.0))
+        self.btn_info.setToolTip(tr_pair("Thông tin chi tiết bài hát", "Media Information", lg))
+
+    def cleanup(self):
+        if hasattr(self, "time_slider") and hasattr(self.time_slider, "cleanup"):
+            self.time_slider.cleanup()
 
     def set_favorite_visual(self, is_favorite: bool):
         """Cập nhật biểu tượng trái tim Yêu thích theo bài đang phát"""
@@ -423,16 +630,7 @@ class PlaybackBar(QFrame):
         self.btn_fs.setToolTip("Thoát toàn màn hình" if fullscreen else "Toàn màn hình")
             
     def show_video_info_popup(self):
-        """Hàm test luồng click nút (i)"""
-        print("➔ [TEST CLIENT]: Đã click vào nút ⓘ thành công!")
-        
-        if hasattr(self, '_current_item_data'):
-            print(f"➔ [TEST DATA]: Dữ liệu bài hát hiện tại = {self._current_item_data}")
-            if self._current_item_data:
-                self.info_popup.update_info(self._current_item_data)
-                print("➔ [TEST POPUP]: Đang ra lệnh .show() cho Popup...")
-                self.info_popup.show_above_widget(self)
-            else:
-                print("⚠️ [TEST WARNING]: Click được nhưng _current_item_data đang bị rỗng (None)!")
-        else:
-            print("⚠️ [TEST ERROR]: Khuyết thiếu thuộc tính _current_item_data!")
+        """Hiển thị hộp thoại thông tin chi tiết bài hát/video."""
+        if getattr(self, '_current_item_data', None):
+            self.info_popup.update_info(self._current_item_data)
+            self.info_popup.show_above_widget(self)

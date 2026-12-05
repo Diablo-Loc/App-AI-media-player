@@ -6,7 +6,7 @@ import random
 
 psutil = None  # Lazy-loaded on shutdown; kept as module attribute for isolated test mocks
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
-                             QFrame, QPushButton, QGridLayout, 
+                             QComboBox, QFrame, QPushButton, QGridLayout, 
                              QFileDialog, QStackedWidget, QMessageBox, QSizePolicy,QApplication,QLineEdit,QLabel)
 from PySide6.QtCore import Qt, QTimer, QEvent, QPoint,QUrl,QObject, QFileSystemWatcher, QPropertyAnimation,QEasingCurve,QParallelAnimationGroup
 from PySide6.QtMultimedia import QMediaDevices, QMediaPlayer, QAudioOutput
@@ -287,6 +287,10 @@ class MainWindow(QMainWindow):
         self.user_collections.playlists_changed.connect(self._sync_active_playlist_header)
 
         # --- 7. UI LAYOUT & WINDOW ---
+        self.setAcceptDrops(True)
+        self._offline_playback_rate = 1.0
+        self._offline_user_muted = False
+        self._repeat_mode = "off"
         self.init_ui() 
         self.setWindowTitle("BoTube")
         self.resize(1100, 750)
@@ -294,6 +298,11 @@ class MainWindow(QMainWindow):
         self.apply_global_styles()
         self.setup_shortcuts()
         self._connect_signals() # Các signal nội bộ khác của App
+        saved_rep = str(self.settings_page.settings.value("offline_repeat_mode", "off") or "off").strip().lower()
+        self.set_repeat_mode(saved_rep if saved_rep in ("off", "all", "one") else "off", persist=False)
+        from ui.i18n import register_language_listener
+        register_language_listener(self._retranslate_offline_chrome)
+        self._retranslate_offline_chrome()
 
         # --- 8. TIMERS & FILTERS ---
         self.resize_timer = QTimer(self)
@@ -1079,6 +1088,13 @@ class MainWindow(QMainWindow):
             studio_view = getattr(getattr(self, "audio_effects", None), "settings_studio", None)
             if studio_view is not None and hasattr(studio_view, "shutdown"):
                 studio_view.shutdown()
+            if hasattr(self, "playback_bar") and hasattr(self.playback_bar, "cleanup"):
+                self.playback_bar.cleanup()
+            try:
+                from ui.i18n import unregister_language_listener
+                unregister_language_listener(self._retranslate_offline_chrome)
+            except Exception:
+                pass
             self._save_window_state()
             # --- BƯỚC 1: DỪNG PLAYER & CHỐT VỊ TRÍ NGHE GẦN NHẤT ---
             if hasattr(self, "_resume_fallback_timer") and self._resume_fallback_timer.isActive():
@@ -1445,19 +1461,52 @@ class MainWindow(QMainWindow):
         self.btn_folder.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_folder.clicked.connect(self.choose_folder)
         
-        # B. Thanh Tìm Kiếm
+        # B. Thanh Tìm Kiếm + Bộ lọc & Sắp xếp Thư viện gọn gàng
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Tìm kiếm video...")
         self.search_input.addAction(icon("search"), QLineEdit.ActionPosition.LeadingPosition)
-        self.search_input.setMinimumWidth(180)
-        self.search_input.setMaximumWidth(300)
+        self.search_input.setMinimumWidth(160)
+        self.search_input.setMaximumWidth(280)
         self.search_input.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.search_input.setFixedHeight(40)
         self.search_input.textChanged.connect(self.filter_grid)
-        
+
+        _combo_qss = (
+            "QComboBox { background: #151C26; color: #DCE6F2; border: 1px solid rgba(255,255,255,0.12); "
+            "border-radius: 10px; padding: 4px 10px; font-size: 12px; font-weight: 600; }"
+            "QComboBox:hover { border-color: rgba(119,224,190,0.48); color: #FFFFFF; }"
+            "QComboBox::drop-down { border: none; width: 20px; }"
+            "QComboBox QAbstractItemView { background: #141923; color: #EDF3FA; "
+            "selection-background-color: rgba(119,224,190,0.22); border: 1px solid rgba(255,255,255,0.14); }"
+        )
+        from ui.wheel_guard import install_wheel_guard
+        self.combo_lib_type = QComboBox()
+        self.combo_lib_type.setObjectName("libTypeFilterCombo")
+        self.combo_lib_type.setFixedHeight(38)
+        self.combo_lib_type.setMinimumWidth(96)
+        self.combo_lib_type.setStyleSheet(_combo_qss)
+        self.combo_lib_type.addItem("Tất cả", "all")
+        self.combo_lib_type.addItem("Video", "video")
+        self.combo_lib_type.addItem("Âm thanh", "audio")
+        install_wheel_guard(self.combo_lib_type)
+        self.combo_lib_type.currentIndexChanged.connect(self._on_library_view_filter_changed)
+
+        self.combo_lib_sort = QComboBox()
+        self.combo_lib_sort.setObjectName("libSortCombo")
+        self.combo_lib_sort.setFixedHeight(38)
+        self.combo_lib_sort.setMinimumWidth(122)
+        self.combo_lib_sort.setStyleSheet(_combo_qss)
+        self.combo_lib_sort.addItem("Mặc định", "default")
+        self.combo_lib_sort.addItem("Tên A–Z", "name_asc")
+        self.combo_lib_sort.addItem("Mới thêm", "newest")
+        self.combo_lib_sort.addItem("Thời lượng", "duration_desc")
+        install_wheel_guard(self.combo_lib_sort)
+        self.combo_lib_sort.currentIndexChanged.connect(self._on_library_view_filter_changed)
 
         toolbar_layout.addWidget(self.btn_folder)
         toolbar_layout.addStretch()
+        toolbar_layout.addWidget(self.combo_lib_type)
+        toolbar_layout.addWidget(self.combo_lib_sort)
         toolbar_layout.addWidget(self.search_input)
 
         # --- 2. RÁP VÀO LAYOUT ---
@@ -1483,7 +1532,10 @@ class MainWindow(QMainWindow):
         self.playback_bar.reload_clicked.connect(self.action_reload_current_video)
         self.sidebar.itemClicked.connect(self.handle_sidebar_click)
         self.foryou_page.shuffle_req_signal.connect(self.toggle_global_shuffle)
+        self.foryou_page.repeat_toggled.connect(self._on_foryou_repeat_toggled)
         self.playback_bar.shuffle_clicked.connect(self.toggle_global_shuffle)
+        self.playback_bar.repeat_cycle_requested.connect(self.cycle_repeat_mode)
+        self.playback_bar.playback_rate_changed.connect(self.change_playback_speed)
         self.playback_bar.favorite_toggled.connect(self.toggle_current_favorite)
         self.playback_bar.add_to_playlist_clicked.connect(self.open_current_add_to_playlist_menu)
         player.durationChanged.connect(self._apply_pending_resume_seek)
@@ -1621,7 +1673,267 @@ class MainWindow(QMainWindow):
             player = getattr(getattr(self, "media_player", None), "player", None)
             if player is not None and player.playbackState() == QMediaPlayer.PlaybackState.PausedState:
                 return
+            rep = str(getattr(self, "_repeat_mode", "off") or "off")
+            if rep == "one" and getattr(self, "current_media_item", None) is not None:
+                self._replay_current_media_item()
+                return
+            if rep == "off" and getattr(self, "active_playlist", None):
+                try:
+                    cur = getattr(self, "current_media_item", None)
+                    cur_id = getattr(cur, "id", None)
+                    cur_idx = next(
+                        (i for i, it in enumerate(self.active_playlist) if it is cur or (cur_id and getattr(it, "id", None) == cur_id)),
+                        -1,
+                    )
+                    if cur_idx >= 0 and cur_idx + 1 >= len(self.active_playlist):
+                        if player is not None:
+                            player.setPosition(0)
+                            player.pause()
+                        self.update_ui_state(QMediaPlayer.PlaybackState.PausedState)
+                        self.sync_mini_player_state()
+                        return
+                except Exception:
+                    pass
             self.play_next()
+
+    def set_repeat_mode(self, mode: str, *, persist: bool = True):
+        m = str(mode or "off").strip().lower()
+        if m not in ("off", "all", "one"):
+            m = "off"
+        self._repeat_mode = m
+        if hasattr(self, "playback_bar") and hasattr(self.playback_bar, "set_repeat_visual"):
+            self.playback_bar.set_repeat_visual(m)
+        if hasattr(self, "foryou_page") and hasattr(self.foryou_page, "set_repeat_mode_visual"):
+            self.foryou_page.set_repeat_mode_visual(m)
+        if persist and hasattr(self, "settings_page") and hasattr(self.settings_page, "settings"):
+            try:
+                self.settings_page.settings.setValue("offline_repeat_mode", m)
+            except Exception:
+                pass
+
+    def cycle_repeat_mode(self):
+        order = ("off", "all", "one")
+        cur = str(getattr(self, "_repeat_mode", "off") or "off")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "all"
+        self.set_repeat_mode(nxt, persist=True)
+        from ui.i18n import tr_pair
+        labels = {
+            "off": tr_pair("🔁 Lặp lại: Tắt", "🔁 Repeat: Off"),
+            "all": tr_pair("🔁 Lặp danh sách phát", "🔁 Repeat: Playlist"),
+            "one": tr_pair("🔂 Lặp lại 1 bài hiện tại", "🔂 Repeat: One Track"),
+        }
+        self._show_status(labels.get(nxt, ""))
+
+    def _on_foryou_repeat_toggled(self, enabled: bool):
+        self.set_repeat_mode("one" if enabled else "off", persist=True)
+
+    def _replay_current_media_item(self):
+        player = getattr(getattr(self, "media_player", None), "player", None)
+        if player is None:
+            return
+        self._last_listen_pos_ms = 0
+        player.setPosition(0)
+        player.play()
+        fx = getattr(self, "audio_effects", None)
+        if fx is not None and hasattr(fx, "sync_resume_position"):
+            try:
+                fx.sync_resume_position(0)
+            except Exception:
+                pass
+        self.sync_mini_player_state()
+
+    def toggle_offline_mute(self):
+        out = getattr(self, "audio_output", None)
+        if out is None:
+            return
+        muted = not bool(out.isMuted())
+        self._offline_user_muted = muted
+        out.setMuted(muted)
+        vol = 0.0 if muted else (self.audio_effects.volume() if hasattr(self, "audio_effects") else out.volume())
+        if hasattr(self, "playback_bar"):
+            self.playback_bar.update_volume_icon(vol)
+        from ui.i18n import tr_pair
+        self._show_status(
+            tr_pair("🔇 Đã tắt tiếng", "🔇 Muted")
+            if muted
+            else tr_pair(f"🔊 Đã bật tiếng ({int(round(vol * 100))}%)", f"🔊 Unmuted ({int(round(vol * 100))}%)")
+        )
+
+    def _spacebar_toggle_play_pause(self):
+        if self._is_text_input_focused():
+            return
+        self.toggle_play_pause()
+
+    def _retranslate_offline_chrome(self, lang: str | None = None):
+        from ui.i18n import get_language, tr_pair
+        lg = get_language() if lang is None else lang
+        if hasattr(self, "combo_lib_type"):
+            self.combo_lib_type.setItemText(0, tr_pair("Tất cả", "All", lg))
+            self.combo_lib_type.setItemText(1, tr_pair("Video", "Video", lg))
+            self.combo_lib_type.setItemText(2, tr_pair("Âm thanh", "Audio", lg))
+            self.combo_lib_type.setToolTip(tr_pair("Lọc nhanh theo định dạng", "Filter by media type", lg))
+        if hasattr(self, "combo_lib_sort"):
+            self.combo_lib_sort.setItemText(0, tr_pair("Mặc định", "Default", lg))
+            self.combo_lib_sort.setItemText(1, tr_pair("Tên A–Z", "Name A–Z", lg))
+            self.combo_lib_sort.setItemText(2, tr_pair("Mới thêm", "Newest", lg))
+            self.combo_lib_sort.setItemText(3, tr_pair("Thời lượng", "Duration", lg))
+            self.combo_lib_sort.setToolTip(tr_pair("Sắp xếp thư viện", "Sort library", lg))
+        if hasattr(self, "playback_bar") and hasattr(self.playback_bar, "retranslate_ui"):
+            self.playback_bar.retranslate_ui(lg)
+        if hasattr(self, "foryou_page") and hasattr(self.foryou_page, "set_repeat_mode_visual"):
+            self.foryou_page.set_repeat_mode_visual(getattr(self, "_repeat_mode", "off"), lg)
+
+    def _on_library_view_filter_changed(self, *_args):
+        mtype = str(self.combo_lib_type.currentData() or "all") if hasattr(self, "combo_lib_type") else "all"
+        smode = str(self.combo_lib_sort.currentData() or "default") if hasattr(self, "combo_lib_sort") else "default"
+        lib_page = getattr(self, "library_page", None)
+        virtual = getattr(lib_page, "_library_grid_view", None) if lib_page is not None else None
+        if virtual is not None:
+            virtual.set_view_filters(sort_mode=smode, media_type=mtype)
+
+        # Also support Home page QGridLayout cards when Home is active
+        current_page = self.content_stack.currentWidget() if hasattr(self, "content_stack") else None
+        if current_page is None or current_page is lib_page or not hasattr(current_page, "grid_layout"):
+            return
+        from ui.library_grid_view import _is_audio_media
+        layout = current_page.grid_layout
+        q = self.search_input.text().lower().strip() if hasattr(self, "search_input") else ""
+        cards = []
+        for i in range(layout.count()):
+            w = layout.itemAt(i).widget()
+            if w is not None and hasattr(w, "media_item"):
+                cards.append(w)
+        if not cards:
+            return
+        matched = []
+        for card in cards:
+            it = card.media_item
+            is_aud = _is_audio_media(it)
+            type_ok = (mtype == "all") or (mtype == "audio" and is_aud) or (mtype == "video" and not is_aud)
+            title_ok = (not q) or (q in str(getattr(it, "title", "") or "").lower())
+            if type_ok and title_ok:
+                card.show()
+                matched.append(card)
+            else:
+                card.hide()
+        if smode == "name_asc":
+            matched.sort(key=lambda c: str(getattr(c.media_item, "title", "") or "").lower())
+        elif smode == "newest":
+            matched.sort(key=lambda c: float(getattr(c.media_item, "mtime", 0.0) or 0.0), reverse=True)
+        elif smode == "duration_desc":
+            matched.sort(key=lambda c: float(getattr(c.media_item, "duration", 0.0) or 0.0), reverse=True)
+        if not matched:
+            return
+        current_page.grid_container.setUpdatesEnabled(False)
+        try:
+            v_width = current_page.scroll_area.viewport().width()
+            if v_width < 100:
+                v_width = max(320, self.width() - 250)
+            cols = max(1, v_width // 230)
+            for c_idx in range(layout.columnCount()):
+                layout.setColumnStretch(c_idx, 0)
+            for idx, card in enumerate(matched):
+                r, c = divmod(idx, cols)
+                layout.addWidget(card, r, c)
+            for c_idx in range(cols):
+                layout.setColumnStretch(c_idx, 1)
+        finally:
+            current_page.grid_container.setUpdatesEnabled(True)
+
+    def dragEnterEvent(self, event):
+        if self._is_on_youtube_online_tab():
+            event.ignore()
+            return
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            from core.media_library import SUPPORTED_EXTS
+            for url in mime.urls():
+                if url.isLocalFile():
+                    local = url.toLocalFile()
+                    if os.path.isdir(local) or os.path.splitext(local)[1].lower() in SUPPORTED_EXTS:
+                        event.acceptProposedAction()
+                        return
+        event.ignore()
+
+    def dropEvent(self, event):
+        if self._is_on_youtube_online_tab():
+            event.ignore()
+            return
+        mime = event.mimeData()
+        if mime is None or not mime.hasUrls():
+            event.ignore()
+            return
+        from pathlib import Path as _Path
+        from core.media_library import MediaMetadata, SUPPORTED_EXTS
+
+        folders: list[str] = []
+        media_files: list[str] = []
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            local = url.toLocalFile()
+            if os.path.isdir(local):
+                folders.append(local)
+            elif os.path.isfile(local) and os.path.splitext(local)[1].lower() in SUPPORTED_EXTS:
+                media_files.append(local)
+
+        if not folders and not media_files:
+            event.ignore()
+            return
+
+        event.acceptProposedAction()
+        if folders:
+            first_dir = folders[0]
+            ConfigManager.save_last_folder(first_dir)
+            if hasattr(self, "user_collections"):
+                for fdir in folders:
+                    self.user_collections.add_folder(fdir)
+                all_folders = self.user_collections.get_folders()
+                self.load_folders_content(all_folders if len(all_folders) > 1 else [first_dir])
+            else:
+                self.load_folder_content(first_dir)
+            from ui.i18n import tr_pair
+            self._show_status(tr_pair(f"📂 Đã nạp thư mục: {_Path(first_dir).name}", f"📂 Loaded folder: {_Path(first_dir).name}"))
+            return
+
+        # Dropped one or more media files -> play immediately!
+        items_by_path = {
+            os.path.normcase(os.path.abspath(getattr(it, "path", "") or "")): it
+            for it in getattr(getattr(self, "media_library", None), "items", {}).values()
+        }
+        dropped_items: list[MediaMetadata] = []
+        for fpath in media_files:
+            norm = os.path.normcase(os.path.abspath(fpath))
+            existing = items_by_path.get(norm)
+            if existing is not None:
+                dropped_items.append(existing)
+            else:
+                p = _Path(fpath)
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    mtime = time.time()
+                dropped_items.append(
+                    MediaMetadata(
+                        id=f"drop_{abs(hash(norm))}",
+                        path=str(p),
+                        title=p.stem,
+                        artist="Local Media",
+                        thumbnail=None,
+                        duration=0.0,
+                        mtime=mtime,
+                    )
+                )
+        if dropped_items:
+            if len(dropped_items) > 1:
+                self.active_playlist = list(dropped_items)
+                self.on_media_clicked(dropped_items[0], update_playlist=False)
+            else:
+                self.on_media_clicked(dropped_items[0], update_playlist=False)
+            from ui.i18n import tr_pair
+            self._show_status(
+                tr_pair(f"▶ Đang phát file kéo thả: {dropped_items[0].title}", f"▶ Playing dropped file: {dropped_items[0].title}")
+            )
 
     @staticmethod
     def _is_text_input_focused() -> bool:
@@ -1637,15 +1949,54 @@ class MainWindow(QMainWindow):
 
     def keyPressEvent(self, event):
         if (
-            self._is_on_youtube_online_tab()
-            and not self._is_text_input_focused()
+            not self._is_text_input_focused()
             and QApplication.activeModalWidget() is None
         ):
-            yt = getattr(self, "youtube_online_page", None)
-            if yt is not None and hasattr(yt, "handle_shortcut_key"):
-                if yt.handle_shortcut_key(event.key(), event.modifiers()):
-                    event.accept()
-                    return
+            if self._is_on_youtube_online_tab():
+                yt = getattr(self, "youtube_online_page", None)
+                if yt is not None and hasattr(yt, "handle_shortcut_key"):
+                    if yt.handle_shortcut_key(event.key(), event.modifiers()):
+                        event.accept()
+                        return
+            else:
+                blocked_mods = (
+                    Qt.KeyboardModifier.ControlModifier
+                    | Qt.KeyboardModifier.AltModifier
+                    | Qt.KeyboardModifier.MetaModifier
+                )
+                if not (event.modifiers() & blocked_mods):
+                    key = event.key()
+                    if key == Qt.Key.Key_K:
+                        self.toggle_play_pause()
+                        event.accept()
+                        return
+                    if key == Qt.Key.Key_J:
+                        self.seek_relative(-10000)
+                        event.accept()
+                        return
+                    if key == Qt.Key.Key_L:
+                        self.seek_relative(10000)
+                        event.accept()
+                        return
+                    if key == Qt.Key.Key_M:
+                        self.toggle_offline_mute()
+                        event.accept()
+                        return
+                    if Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
+                        player = getattr(getattr(self, "media_player", None), "player", None)
+                        dur = int(player.duration()) if player is not None else 0
+                        if dur > 0:
+                            digit = int(key - Qt.Key.Key_0)
+                            target_ms = int(round(dur * (digit / 10.0)))
+                            self._last_listen_pos_ms = target_ms
+                            player.setPosition(target_ms)
+                            fx = getattr(self, "audio_effects", None)
+                            if fx is not None and hasattr(fx, "_seek_requested"):
+                                fx._seek_requested(target_ms)
+                            if hasattr(self, "sub_layer") and self.sub_layer is not None and not self.video_container.isHidden():
+                                self.sub_layer.update_position(target_ms)
+                            event.accept()
+                            return
         super().keyPressEvent(event)
 
     def toggle_play_pause(self):
@@ -1846,8 +2197,17 @@ class MainWindow(QMainWindow):
             return
         player = self.media_player.player
         if player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
+            dur = int(player.duration() or 0)
             new_pos = max(0, player.position() + ms)
+            if dur > 0:
+                new_pos = min(dur, new_pos)
+            self._last_listen_pos_ms = new_pos
             player.setPosition(new_pos)
+            fx = getattr(self, "audio_effects", None)
+            if fx is not None and hasattr(fx, "_seek_requested"):
+                fx._seek_requested(new_pos)
+            if hasattr(self, "sub_layer") and self.sub_layer is not None and not self.video_container.isHidden():
+                self.sub_layer.update_position(new_pos)
 
     def handle_sidebar_change(self, index):
         if index in [0, 1]: 
@@ -1861,7 +2221,7 @@ class MainWindow(QMainWindow):
 
     def setup_shortcuts(self):
         self.spacebar_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
-        self.spacebar_shortcut.activated.connect(self.toggle_play_pause)
+        self.spacebar_shortcut.activated.connect(self._spacebar_toggle_play_pause)
         
         QShortcut(QKeySequence(Qt.Key.Key_F), self).activated.connect(self.toggle_fullscreen)
         self.phonetic_shortcut = QShortcut(QKeySequence(Qt.Key.Key_R), self)
@@ -2392,10 +2752,15 @@ class MainWindow(QMainWindow):
         finally:
             self._in_track_switch = prev_in_switch
 
-        # Fix audio mute state
+        # Preserve explicit offline mute & playback speed across tracks
         if hasattr(self, "audio_output") and self.audio_output:
-            self.audio_output.setMuted(False)
-            # Giữ nguyên volume hiện tại
+            self.audio_output.setMuted(bool(getattr(self, "_offline_user_muted", False)))
+        saved_rate = float(getattr(self, "_offline_playback_rate", 1.0) or 1.0)
+        if abs(saved_rate - 1.0) >= 0.01:
+            try:
+                self.media_player.player.setPlaybackRate(saved_rate)
+            except Exception:
+                pass
 
         # =============================
         # 4. RESET SUBTITLE
@@ -2628,10 +2993,14 @@ class MainWindow(QMainWindow):
         self.media_player.player.setPosition(position)
         
     def change_playback_speed(self, speed):
-        """Xử lý thay đổi tốc độ phát"""
-        self.media_player.player.setPlaybackRate(speed)
-        # Hiển thị thông báo OSD nếu muốn (ví dụ: "Speed: 1.5x")
-        print(f"Changed speed to {speed}x")
+        """Xử lý thay đổi tốc độ phát Offline (đồng bộ cả QMediaPlayer & 64-bit AudioStreamEngine)."""
+        rate = max(0.25, min(4.0, float(speed or 1.0)))
+        self._offline_playback_rate = rate
+        self.media_player.player.setPlaybackRate(rate)
+        if hasattr(self, "playback_bar") and hasattr(self.playback_bar, "set_speed_visual"):
+            self.playback_bar.set_speed_visual(rate)
+        from ui.i18n import tr_pair
+        self._show_status(tr_pair(f"⏩ Tốc độ phát: {rate:g}x", f"⏩ Playback speed: {rate:g}x"))
         
     def update_card_thumbnail(self, media_id, thumb_path):
         if hasattr(self, "user_collections"):
