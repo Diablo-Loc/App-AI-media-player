@@ -21,7 +21,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from core.audio_effects import find_tool
-from core.audio_profile import AudioProfile
+from core.audio_profile import AudioProfile, resolve_profile_gain_db
 from core.audio_stream_engine import AudioStreamEngine, is_stream_engine_available
 from core.youtube_online_client import OnlineSubtitleCue, ResolvedStream
 
@@ -538,12 +538,17 @@ class YouTubeOnlinePlaybackController(QObject):
                 eng.set_http_headers(stream_obj.http_headers)
                 eng.set_user_volume(data["volume"], data["muted"])
                 audio_src = str(data.get("audio_url") or stream_obj.audio_url)
+                prof = data["profile"]
+                src_info = data["src_info"]
+                # Protect YouTube Hi-Fi streams against digital clipping on positive Tone/EQ boosts
+                # and keep Shared WASAPI safely below Windows CAudioLimiter's -0.14 dBFS threshold.
+                headroom_gain_db, _ = resolve_profile_gain_db(prof, None, source_info=src_info)
                 status = eng.start_or_reconfigure(
                     audio_src,
                     int(data["pos_ms"]),
-                    data["profile"],
-                    data["src_info"],
-                    0.0,
+                    prof,
+                    src_info,
+                    headroom_gain_db,
                     playback_rate=float(data["rate"]),
                     track=0,
                     preferred_device_name=str(data["pref_dev"]),
