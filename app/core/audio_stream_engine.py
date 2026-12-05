@@ -750,6 +750,11 @@ class AudioStreamEngine:
                         return
                     stream_closed[0] = True
                 try:
+                    from core.win_mixer_memory import notify_win_mixer_stream_closing
+                    notify_win_mixer_stream_closing()
+                except Exception:
+                    pass
+                try:
                     stream.abort()
                 except Exception:
                     pass
@@ -828,6 +833,11 @@ class AudioStreamEngine:
                         return
                     stream_closed[0] = True
                 try:
+                    from core.win_mixer_memory import notify_win_mixer_stream_closing
+                    notify_win_mixer_stream_closing()
+                except Exception:
+                    pass
+                try:
                     stream.abort()
                 except Exception:
                     pass
@@ -898,6 +908,14 @@ class AudioStreamEngine:
         stream, dev_name, out_sr, out_dtype, actual_mode, fallback_reason = self._open_wasapi_stream(
             profile, source_info, preferred_device_name or ''
         )
+        # Restore saved Windows Volume Mixer level right after Shared WASAPI session is created
+        # (BEFORE stream.start() / first PCM sample hits speakers — zero 100% loud blip!)
+        if actual_mode != 'exclusive':
+            try:
+                from core.win_mixer_memory import notify_win_mixer_stream_opened
+                notify_win_mixer_stream_opened()
+            except Exception:
+                pass
         filter_graph, summary = build_realtime_filter_graph(
             profile,
             source_info,

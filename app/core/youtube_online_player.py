@@ -1594,5 +1594,11 @@ class YouTubeOnlinePlaybackController(QObject):
         if self._op_thread.is_alive():
             self._op_thread.join(timeout=1.2)
         self.stop(release_exclusive=True, sync=True)
+        try:
+            self._qt_player.setSource(QUrl())
+            self._qt_player.setVideoOutput(None)
+            self._qt_player.setAudioOutput(None)
+        except Exception:
+            pass
         if self._hifi_engine is not None:
             self._hifi_engine.shutdown()

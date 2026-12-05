@@ -95,8 +95,8 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Source: "..\icon\{#AppIconName}"; DestDir: "{app}\resources"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\resources\{#AppIconName}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; IconFilename: "{app}\resources\{#AppIconName}"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\resources\{#AppIconName}"; AppUserModelID: "BoTube.MediaPlayer.1"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\resources\{#AppIconName}"; AppUserModelID: "BoTube.MediaPlayer.1"; Tasks: desktopicon
 
 [Run]
 ; Interactive installation: offer checkbox to launch BoTube as the normal (non-elevated) user

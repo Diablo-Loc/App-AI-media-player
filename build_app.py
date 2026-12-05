@@ -25,6 +25,7 @@ HIDDEN_IMPORTS = (
     'xml.etree.ElementTree',
     'sounddevice', '_sounddevice_data', 'cffi', 'numpy',
     'pykakasi', 'jaconv', 'deprecated', 'pypinyin', 'ui.wheel_guard',
+    'core.ytdlp_updater', 'core.win_mixer_memory', 'ui.pages.yt_widgets', 'ui.pages.yt_dialogs',
 )
 # Exclude heavy unused Qt modules, dev/test/plotting packages, and external AI
 # frameworks (which live separately in app_resources/libs) so _internal stays lean.
@@ -59,6 +60,9 @@ def build_plan(root=ROOT, dist_dir=None, stamp=None):
         f'--name={APP_NAME}', '--onedir', '--windowed', '--noconfirm',
         f'--distpath={output}', f'--workpath={work}', f'--specpath={work}',
         f'--icon={root / "icon/app_icon.ico"}', f'--add-data={root / "app"};app']
+    version_file = root / 'packaging' / 'file_version_info.txt'
+    if version_file.is_file():
+        params.append(f'--version-file={version_file}')
     params += ['--hidden-import=' + name for name in HIDDEN_IMPORTS]
     params += ['--exclude-module=' + name for name in EXCLUDED_MODULES]
     params += ['--collect-data=pykakasi', '--collect-data=pypinyin']

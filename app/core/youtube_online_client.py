@@ -924,6 +924,46 @@ def _extract_items_from_payload(payload: dict[str, Any], *, limit: int = 36, inc
     return items
 
 
+def _extract_continuation_token(payload: dict[str, Any], *, skip_button_tokens: bool = False) -> str:
+    """Extract the next-page InnerTube continuation token from search/browse/comments payloads."""
+    if not isinstance(payload, dict):
+        return ""
+    nodes: list[tuple[str, dict[str, Any]]] = []
+    _walk_nodes(
+        payload,
+        {"continuationItemRenderer", "nextContinuationData", "reloadContinuationData"},
+        nodes,
+        limit=16,
+    )
+    fallback_tok = ""
+    for kind, node in nodes:
+        if kind == "continuationItemRenderer":
+            # Skip nested reply-thread button continuations when scanning top-level comments
+            if skip_button_tokens and isinstance(node.get("button"), dict) and not node.get("continuationEndpoint"):
+                continue
+            ep = node.get("continuationEndpoint") or {}
+            if not isinstance(ep, dict):
+                continue
+            cmd = ep.get("continuationCommand") or {}
+            if isinstance(cmd, dict):
+                tok = str(cmd.get("token") or "").strip()
+                if tok:
+                    return tok
+            if not skip_button_tokens:
+                btn_ep = (node.get("button") or {}).get("buttonRenderer", {}).get("command", {})
+                if isinstance(btn_ep, dict):
+                    cmd2 = btn_ep.get("continuationCommand") or {}
+                    if isinstance(cmd2, dict):
+                        tok2 = str(cmd2.get("token") or "").strip()
+                        if tok2 and not fallback_tok:
+                            fallback_tok = tok2
+        elif kind in ("nextContinuationData", "reloadContinuationData"):
+            tok = str(node.get("continuation") or "").strip()
+            if tok and not fallback_tok:
+                fallback_tok = tok
+    return fallback_tok
+
+
 # =====================================================================
 # ENCRYPTED YOUTUBE COOKIE VAULT (WINDOWS DPAPI — USER-BOUND, ZERO PLAINTEXT)
 # =====================================================================
@@ -1781,13 +1821,70 @@ class YouTubeOnlineProfileStore:
             return
         with self._lock:
             hist = self._data["watch_history"]
+            prev_dur = 0
+            for h in hist:
+                if str(h.get("video_id") or "") == item.video_id:
+                    prev_dur = int(h.get("duration_sec") or 0)
+                    break
             hist[:] = [h for h in hist if str(h.get("video_id") or "") != item.video_id]
             entry = item.to_dict()
+            if not int(entry.get("duration_sec") or 0) and prev_dur > 0:
+                entry["duration_sec"] = prev_dur
             entry["watched_at"] = int(time.time())
             entry["position_sec"] = max(0.0, float(position_sec or 0.0))
             hist.insert(0, entry)
             del hist[200:]
             self.save()
+
+    def get_watch_position(self, video_id: str) -> float:
+        """Return saved playback position (seconds) for Smart Resume, or 0.0 if none/finished."""
+        vid = str(video_id or "").strip()
+        if not vid:
+            return 0.0
+        with self._lock:
+            for h in self._data.get("watch_history", []):
+                if str(h.get("video_id") or "") == vid:
+                    pos = max(0.0, float(h.get("position_sec") or 0.0))
+                    dur = int(h.get("duration_sec") or 0)
+                    if dur > 30 and pos >= (dur - 12.0):
+                        return 0.0
+                    return pos
+        return 0.0
+
+    def clear_watch_position(self, video_id: str) -> None:
+        """Reset saved resume timestamp for a video to 0.0 without deleting it from watch history."""
+        vid = str(video_id or "").strip()
+        if not vid:
+            return
+        with self._lock:
+            changed = False
+            for h in self._data.get("watch_history", []):
+                if str(h.get("video_id") or "") == vid:
+                    if float(h.get("position_sec") or 0.0) > 0.0:
+                        h["position_sec"] = 0.0
+                        changed = True
+                    break
+            if changed:
+                self.save()
+
+    def get_watch_progress_map(self) -> dict[str, float]:
+        """Return {video_id: ratio (0.02..0.98)} for partially watched videos (for card progress bars)."""
+        out: dict[str, float] = {}
+        with self._lock:
+            for h in self._data.get("watch_history", []):
+                vid = str(h.get("video_id") or "").strip()
+                if not vid:
+                    continue
+                pos = float(h.get("position_sec") or 0.0)
+                dur = int(h.get("duration_sec") or 0)
+                if dur <= 0:
+                    dur = parse_duration_text(str(h.get("duration_text") or ""))
+                if pos >= 5.0 and dur > 0:
+                    if dur > 30 and pos >= (dur - 10.0):
+                        continue
+                    ratio = max(0.02, min(0.98, pos / float(dur)))
+                    out[vid] = ratio
+        return out
 
     def list_watch_history(self) -> list[OnlineVideoItem]:
         with self._lock:
@@ -2030,14 +2127,21 @@ class YouTubeOnlineClient:
         return []
 
     # --- 2. Search (Videos / Music / Playlists / Channels / Live) ---
-    def search(self, query: str, *, filter_key: str = "all", lang: str = "vi", limit: int = 32) -> list[OnlineVideoItem]:
+    def search_page(
+        self,
+        query: str,
+        *,
+        filter_key: str = "all",
+        lang: str = "vi",
+        limit: int = 32,
+    ) -> tuple[list[OnlineVideoItem], str]:
         q = str(query or "").strip()
         if not q:
-            return []
-        cache_key = f"search:{lang}:{filter_key}:{q.lower()}"
+            return [], ""
+        cache_key = f"search_page:{lang}:{filter_key}:{q.lower()}"
         cached = self._cache_get(cache_key)
         if cached is not None:
-            return list(cached)
+            return list(cached[0]), str(cached[1])
         body = {**self._context(lang), "query": q}
         params = SEARCH_FILTER_PARAMS.get(filter_key, "")
         if params:
@@ -2049,11 +2153,47 @@ class YouTubeOnlineClient:
             include_playlists=(filter_key in ("all", "playlists")),
             include_channels=(filter_key in ("all", "channels")),
         )
-        self._cache_set(cache_key, items)
+        next_token = _extract_continuation_token(data)
+        self._cache_set(cache_key, (items, next_token))
+        return items, next_token
+
+    def search(self, query: str, *, filter_key: str = "all", lang: str = "vi", limit: int = 32) -> list[OnlineVideoItem]:
+        items, _tok = self.search_page(query, filter_key=filter_key, lang=lang, limit=limit)
         return items
 
+    def fetch_continuation_items(
+        self,
+        continuation_token: str,
+        *,
+        endpoint: str = "search",
+        filter_key: str = "all",
+        lang: str = "vi",
+        limit: int = 28,
+    ) -> tuple[list[OnlineVideoItem], str]:
+        """Fetch next page of items for an InnerTube search/browse continuation token."""
+        tok = str(continuation_token or "").strip()
+        if not tok:
+            return [], ""
+        ep = "browse" if str(endpoint or "").strip().lower() == "browse" else "search"
+        cache_key = f"cont:{ep}:{lang}:{filter_key}:{tok[:48]}"
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            return list(cached[0]), str(cached[1])
+        data = self._innertube_post(ep, {**self._context(lang), "continuation": tok})
+        items = _extract_items_from_payload(
+            data,
+            limit=limit,
+            include_playlists=(filter_key in ("all", "playlists")),
+            include_channels=(filter_key in ("all", "channels")),
+        )
+        next_tok = _extract_continuation_token(data)
+        if next_tok == tok:
+            next_tok = ""
+        self._cache_set(cache_key, (items, next_tok))
+        return items, next_tok
+
     # --- 3. Home / Topic Discovery Feed ---
-    def fetch_home_feed(
+    def fetch_home_page(
         self,
         topic_key: str = "all",
         *,
@@ -2062,17 +2202,20 @@ class YouTubeOnlineClient:
         cookies_browser: str = "",
         cookies_file: str = "",
         processes: OwnedProcesses | None = None,
-    ) -> list[OnlineVideoItem]:
+    ) -> tuple[list[OnlineVideoItem], str, str]:
+        """Fetch Home/Topic discovery page with optional InnerTube (next_token, endpoint) for Load More."""
         key = str(topic_key or "all").strip().lower()
         has_ck = has_active_cookie_source(cookies_browser, cookies_file)
-        cache_key = f"home:{lang}:{key}:{'auth' if has_ck else 'anon'}"
+        cache_key = f"home_page:{lang}:{key}:{'auth' if has_ck else 'anon'}"
         if not force_refresh:
             cached = self._cache_get(cache_key)
             if cached is not None:
-                return list(cached)
+                return list(cached[0]), str(cached[1]), str(cached[2])
 
         items: list[OnlineVideoItem] = []
         seen_ids: set[str] = set()
+        next_token = ""
+        cont_endpoint = "search"
 
         def _append_unique(batch: list[OnlineVideoItem]) -> None:
             for it in batch:
@@ -2085,10 +2228,23 @@ class YouTubeOnlineClient:
             try:
                 data = self._innertube_post("browse", {**self._context(lang), "browseId": _MUSIC_HUB_CHANNEL_ID})
                 _append_unique(_extract_items_from_payload(data, limit=28, include_playlists=True, include_channels=False))
+                tok = _extract_continuation_token(data)
+                if tok:
+                    next_token = tok
+                    cont_endpoint = "browse"
             except Exception as err:
                 logger.debug("Music hub browse failed: %s", err)
             if len(items) < 12:
-                _append_unique(self.search("official music video 2026" if lang == "en" else "nhạc trẻ mới hay nhất official mv", filter_key="videos", lang=lang, limit=24))
+                s_items, s_tok = self.search_page(
+                    "official music video 2026" if lang == "en" else "nhạc trẻ mới hay nhất official mv",
+                    filter_key="videos",
+                    lang=lang,
+                    limit=24,
+                )
+                _append_unique(s_items)
+                if not next_token and s_tok:
+                    next_token = s_tok
+                    cont_endpoint = "search"
         elif key == "all":
             # When user has a saved YouTube Cookie (DPAPI Vault / Firefox), auto-load their real YouTube Home feed!
             if has_ck:
@@ -2124,22 +2280,55 @@ class YouTubeOnlineClient:
             if len(items) < 16:
                 try:
                     seed_q = "top trending music videos official" if lang == "en" else "nhạc trẻ thịnh hành official mv"
-                    _append_unique(self.search(seed_q, filter_key="videos", lang=lang, limit=24))
+                    s_items, s_tok = self.search_page(seed_q, filter_key="videos", lang=lang, limit=24)
+                    _append_unique(s_items)
+                    if not next_token and s_tok:
+                        next_token = s_tok
+                        cont_endpoint = "search"
                 except Exception:
                     pass
             if len(items) < 16:
                 try:
                     data = self._innertube_post("browse", {**self._context(lang), "browseId": _MUSIC_HUB_CHANNEL_ID})
                     _append_unique(_extract_items_from_payload(data, limit=20, include_playlists=True, include_channels=False))
+                    if not next_token:
+                        tok = _extract_continuation_token(data)
+                        if tok:
+                            next_token = tok
+                            cont_endpoint = "browse"
                 except Exception:
                     pass
         else:
             chip_query = next((q for k, _vi, _en, q in TOPIC_CHIPS if k == key), "")
             if chip_query:
                 flt = "live" if key == "live" else ("all" if key == "mixes" else "videos")
-                _append_unique(self.search(chip_query, filter_key=flt, lang=lang, limit=30))
+                s_items, s_tok = self.search_page(chip_query, filter_key=flt, lang=lang, limit=30)
+                _append_unique(s_items)
+                if s_tok:
+                    next_token = s_tok
+                    cont_endpoint = "search"
 
-        self._cache_set(cache_key, items)
+        self._cache_set(cache_key, (items, next_token, cont_endpoint))
+        return items, next_token, cont_endpoint
+
+    def fetch_home_feed(
+        self,
+        topic_key: str = "all",
+        *,
+        lang: str = "vi",
+        force_refresh: bool = False,
+        cookies_browser: str = "",
+        cookies_file: str = "",
+        processes: OwnedProcesses | None = None,
+    ) -> list[OnlineVideoItem]:
+        items, _tok, _ep = self.fetch_home_page(
+            topic_key,
+            lang=lang,
+            force_refresh=force_refresh,
+            cookies_browser=cookies_browser,
+            cookies_file=cookies_file,
+            processes=processes,
+        )
         return items
 
     # --- 4. Watch Details + Related + Auto-Mix Radio + Comment Token ---
@@ -2253,15 +2442,21 @@ class YouTubeOnlineClient:
         except Exception:
             return []
 
-    # --- 5. Lazy Comments Loader ---
-    def fetch_comments(self, comment_token: str, *, lang: str = "vi", limit: int = 25) -> list[OnlineComment]:
+    # --- 5. Lazy Comments Loader (with Pagination) ---
+    def fetch_comments_page(
+        self,
+        comment_token: str,
+        *,
+        lang: str = "vi",
+        limit: int = 25,
+    ) -> tuple[list[OnlineComment], str]:
         tok = str(comment_token or "").strip()
         if not tok:
-            return []
-        cache_key = f"comments:{lang}:{tok[:48]}"
+            return [], ""
+        cache_key = f"comments_page:{lang}:{tok[:48]}"
         cached = self._cache_get(cache_key)
         if cached is not None:
-            return list(cached)
+            return list(cached[0]), str(cached[1])
 
         data = self._innertube_post("next", {**self._context(lang), "continuation": tok})
         nodes: list[tuple[str, dict[str, Any]]] = []
@@ -2306,7 +2501,14 @@ class YouTubeOnlineClient:
                 ))
             if len(comments) >= limit:
                 break
-        self._cache_set(cache_key, comments)
+        next_tok = _extract_continuation_token(data, skip_button_tokens=True)
+        if next_tok == tok:
+            next_tok = ""
+        self._cache_set(cache_key, (comments, next_tok))
+        return comments, next_tok
+
+    def fetch_comments(self, comment_token: str, *, lang: str = "vi", limit: int = 25) -> list[OnlineComment]:
+        comments, _next_tok = self.fetch_comments_page(comment_token, lang=lang, limit=limit)
         return comments
 
     # --- 6. Channel View ---
