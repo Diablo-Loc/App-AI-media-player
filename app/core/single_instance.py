@@ -86,15 +86,20 @@ class SingleInstanceBridge(QObject):
                 "paths": [str(p) for p in (paths or []) if str(p or "").strip()],
             }
             encoded = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-            if sock.write(encoded) < 0:
+            if sock.write(encoded) <= 0:
                 return False
-            sock.flush()
-            if sock.bytesToWrite() > 0 and not sock.waitForBytesWritten(max(100, int(timeout_ms))):
-                return False
-            # Wait briefly for lightweight ACK so we know the peer is genuinely alive
-            sock.waitForReadyRead(min(500, max(150, int(timeout_ms))))
+            wait_ms = max(150, int(timeout_ms))
+            # Do NOT call sock.flush() before waitForBytesWritten on Windows QWindowsPipeWriter:
+            # waitForBytesWritten starts & awaits the overlapped pipe write cleanly on its own.
+            sock.waitForBytesWritten(wait_ms)
+            if sock.waitForReadyRead(wait_ms):
+                ack = bytes(sock.readAll())
+                if b"OK" in ack:
+                    sock.disconnectFromServer()
+                    return True
+            still_ok = sock.bytesToWrite() == 0 and sock.state() == QLocalSocket.LocalSocketState.ConnectedState
             sock.disconnectFromServer()
-            return True
+            return still_ok
         except Exception:
             return False
         finally:
@@ -133,12 +138,11 @@ class SingleInstanceBridge(QObject):
                 continue
             try:
                 if client.bytesAvailable() <= 0:
-                    client.waitForReadyRead(250)
+                    client.waitForReadyRead(500)
                 raw = bytes(client.read(_MAX_IPC_PAYLOAD_BYTES))
                 try:
                     client.write(b"OK\n")
-                    client.flush()
-                    client.waitForBytesWritten(150)
+                    client.waitForBytesWritten(300)
                 except Exception:
                     pass
                 paths = self._parse_payload(raw)
