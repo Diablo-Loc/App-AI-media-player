@@ -573,7 +573,10 @@ class StreamQuantizerAndFadeTests(unittest.TestCase):
                 },
                 emit_signal=False,
             )
-            self.assertLessEqual(float(mock_eng.start_or_reconfigure.call_args[0][4]), -5.8)
+            yt_eq_gain = float(mock_eng.start_or_reconfigure.call_args[0][4])
+            # Exact auto-preamp around -6.0 dB (protects clipping without double-subtracting to -12 dB!)
+            self.assertLessEqual(yt_eq_gain, -5.8)
+            self.assertGreaterEqual(yt_eq_gain, -6.5)
         finally:
             yt_ctrl._hifi_engine = None
             yt_ctrl.shutdown()

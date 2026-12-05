@@ -668,13 +668,17 @@ def resolve_profile_gain_db(
         return round(-max(1.5, pad_db) + min(0.0, float(profile.eq_preamp_db)), 3), False
     if profile.youtube_loudness:
         return round(-max(1.0, pad_db) + min(0.0, float(profile.eq_preamp_db)), 3), False
+    unmeasured_pad_db = pad_db
+    if profile.eq_enabled and profile.eq_auto_preamp:
+        # preamp_offset already carries -custom_eq_peak_boost_db(profile); avoid subtracting EQ boost twice!
+        unmeasured_pad_db = max(0.0, round(pad_db - custom_eq_peak_boost_db(profile), 2))
     return compute_mastering_gain_db(
         None,
         target_lufs,
         False,
         exclusive=(profile.output_mode == 'exclusive'),
         youtube_loudness=False,
-        tone_pad_db=pad_db,
+        tone_pad_db=unmeasured_pad_db,
         preamp_offset_db=preamp_offset,
     )
 
