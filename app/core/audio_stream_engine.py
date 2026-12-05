@@ -125,6 +125,8 @@ def quantize_pcm(
 
     if dtype == 'float32':
         arr_f = np.asarray(samples)
+        if not np.isfinite(arr_f).all():
+            arr_f = np.nan_to_num(arr_f, copy=True, nan=0.0, posinf=0.0, neginf=0.0)
         if scratch_f32 is not None and scratch_f32.shape[0] >= n_frames and arr_f.ndim == 2 and arr_f.shape[1] == 2:
             out_f32 = scratch_f32[:n_frames]
             np.clip(arr_f, -1.0, 1.0, out=out_f32)
@@ -137,6 +139,11 @@ def quantize_pcm(
             np.copyto(work, samples)
     else:
         work = np.array(samples, dtype=np.float64, copy=True)
+
+    # Hardware ear-safety guard: neutralize any NaN/±Inf from corrupted media packets to silent 0.0
+    # before scaling/int-cast (prevents full-scale ±2^31 digital blasts; 0 bits touched on clean audio).
+    if not np.isfinite(work).all():
+        np.nan_to_num(work, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
 
     def _apply_scaled_dither(scale: float) -> None:
         np.multiply(work, scale, out=work)
@@ -646,7 +653,9 @@ class AudioStreamEngine:
         ffmpeg = find_tool('ffmpeg')
         cmd = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '2']
         if start_ms > 20:
-            cmd.extend(['-fflags', '+fastseek', '-ss', f'{start_ms / 1000.0:.3f}'])
+            cmd.extend(['-fflags', '+fastseek+discardcorrupt', '-ss', f'{start_ms / 1000.0:.3f}'])
+        else:
+            cmd.extend(['-fflags', '+discardcorrupt'])
         cmd.extend([
             '-i', str(source_path),
             '-map', f'0:a:{int(track)}',
@@ -777,6 +786,8 @@ class AudioStreamEngine:
                 # 6.0 dB/s when attenuating (settles loud uncached songs in ~1s to protect ears)
                 # and 3.5 dB/s when boosting (natural musical swell without zipper noise).
                 n_len = len(pcm)
+                if n_len > 0 and not np.isfinite(pcm).all():
+                    np.nan_to_num(pcm, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
                 if abs(target_gain - current_gain_lin) > 1e-6:
                     slew_db_per_sec = 6.0 if target_gain < current_gain_lin else 3.5
                     max_ratio = 10.0 ** (slew_db_per_sec * (n_len / float(max(8000, out_sr))) / 20.0)
