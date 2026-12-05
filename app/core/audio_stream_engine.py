@@ -785,9 +785,9 @@ class AudioStreamEngine:
                     else:
                         next_gain = max(target_gain, current_gain_lin / max_ratio)
                     if current_gain_lin > 1e-9 and next_gain > 1e-9:
-                        ramp = np.geomspace(current_gain_lin, next_gain, n_len, dtype=np.float64)[:, None]
+                        ramp = np.geomspace(current_gain_lin, next_gain, n_len, endpoint=False, dtype=np.float64)[:, None]
                     else:
-                        ramp = np.linspace(current_gain_lin, next_gain, n_len, dtype=np.float64)[:, None]
+                        ramp = np.linspace(current_gain_lin, next_gain, n_len, endpoint=False, dtype=np.float64)[:, None]
                     pcm *= ramp
                     current_gain_lin = next_gain
                 elif abs(current_gain_lin - 1.0) > 1e-9:

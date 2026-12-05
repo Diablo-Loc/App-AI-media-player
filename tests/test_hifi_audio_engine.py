@@ -487,6 +487,98 @@ class StreamQuantizerAndFadeTests(unittest.TestCase):
             self.assertIn('+fastseek', cmd_seek)
             self.assertLess(cmd_seek.index('+fastseek'), cmd_seek.index('-i'))
 
+        # 5. Coherent FFT proves zero nonlinear harmonic distortion (Pure THD < -240 dB) in 64-bit DSP
+        f_coh = 750.0  # Exact integer bin 512 in 32768 @ 48kHz
+        t_coh = np.arange(48000, dtype=np.float64) / 48000.0
+        sig_coh = np.column_stack([0.5 * np.sin(2 * np.pi * f_coh * t_coh)] * 2)
+        info_coh = {'codec_name': 'flac', 'sample_rate': 48000, 'channels': 2, 'bit_rate': 1000000}
+        af_mh, _ = build_realtime_filter_graph(AudioProfile.recommended(), info_coh, -1.8, 48000)
+        raw_mh = subprocess.run(
+            [FFMPEG, '-nostdin', '-hide_banner', '-loglevel', 'error',
+             '-f', 'f64le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0',
+             '-af', af_mh, '-f', 'f64le', '-ac', '2', 'pipe:1'],
+            input=sig_coh.astype('<f8').tobytes(),
+            capture_output=True,
+            check=True,
+        ).stdout
+        out_mh = np.frombuffer(raw_mh, dtype='<f8').reshape(-1, 2)[8192 : 8192 + 32768, 0]
+        spec_mh = np.abs(np.fft.rfft(out_mh))
+        harm_pow = sum(float(spec_mh[512 * h] ** 2) for h in range(2, 11))
+        pure_thd_db = 10.0 * np.log10(max(1e-64, harm_pow) / float(spec_mh[512] ** 2))
+        self.assertLess(pure_thd_db, -240.0)
+
+        # 6. YouTube Hi-Fi controller enforces mastering headroom (prevents bass-boost digital clipping & CAudioLimiter)
+        from unittest.mock import MagicMock
+        from PySide6.QtWidgets import QApplication, QWidget
+        from core.youtube_online_client import ResolvedStream
+        from core.youtube_online_player import YouTubeOnlinePlaybackController
+
+        _app = QApplication.instance() or QApplication([])
+        surf = QWidget()
+        active_prof = [AudioProfile.recommended()]
+        yt_ctrl = YouTubeOnlinePlaybackController(surf, profile_provider=lambda: active_prof[0])
+        mock_eng = MagicMock()
+        mock_eng.start_or_reconfigure.return_value = {'output_mode': 'shared', 'sample_rate': 48000, 'dtype': 'float32'}
+        yt_ctrl._hifi_engine = mock_eng
+        try:
+            fake_stream = ResolvedStream(
+                video_id='vid12345678',
+                title='Audiophile Test',
+                audio_url='https://example.invalid/audio.webm',
+                audio_codec='opus',
+                audio_sr=48000,
+                http_headers={},
+            )
+            src_info = {'codec_name': 'opus', 'sample_rate': 48000, 'channels': 2, 'bit_rate': 128000}
+
+            # Master Hi-Fi (+1.8 dB sub-bass) -> applies -1.8 dB protective headroom
+            yt_ctrl._execute_hifi_op(
+                1,
+                'start',
+                {
+                    'stream': fake_stream,
+                    'audio_url': fake_stream.audio_url,
+                    'pos_ms': 0,
+                    'profile': AudioProfile.recommended(),
+                    'src_info': src_info,
+                    'volume': 1.0,
+                    'muted': False,
+                    'rate': 1.0,
+                    'pref_dev': '',
+                },
+                emit_signal=False,
+            )
+            self.assertAlmostEqual(float(mock_eng.start_or_reconfigure.call_args[0][4]), -1.8, places=2)
+
+            # Custom +6 dB Bass EQ with Auto-Preamp -> applies -6.0 dB protective headroom (0% clipping!)
+            eq_prof = AudioProfile(
+                normalize=False,
+                eq_enabled=True,
+                eq_auto_preamp=True,
+                eq_bands=(6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            )
+            yt_ctrl._execute_hifi_op(
+                2,
+                'start',
+                {
+                    'stream': fake_stream,
+                    'audio_url': fake_stream.audio_url,
+                    'pos_ms': 0,
+                    'profile': eq_prof,
+                    'src_info': src_info,
+                    'volume': 1.0,
+                    'muted': False,
+                    'rate': 1.0,
+                    'pref_dev': '',
+                },
+                emit_signal=False,
+            )
+            self.assertLessEqual(float(mock_eng.start_or_reconfigure.call_args[0][4]), -5.8)
+        finally:
+            yt_ctrl._hifi_engine = None
+            yt_ctrl.shutdown()
+            surf.deleteLater()
+
 
 class ZeroDiskIntegrationTests(unittest.TestCase):
     def test_zero_mkv_writes_legacy_purge_and_source_readonly(self):
