@@ -1491,6 +1491,9 @@ class AudioEffectsController(QObject):
         self.panel.set_signal_path(src_text, dsp_text, out_text, tooltip=detail_tip)
         if getattr(self, 'settings_studio', None) is not None:
             self.settings_studio.sync_from_controller()
+        stage_cb = getattr(self.window, '_on_audio_signal_path_updated', None)
+        if callable(stage_cb):
+            stage_cb(src_text, dsp_text, out_text, detail_tip)
 
     def shutdown(self):
         if self._closed:

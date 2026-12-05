@@ -318,9 +318,8 @@ class DownloadStudioView(QObject):
         dl["auto_refresh"] = bool(self.auto_refresh_cb.isChecked())
         page.setting_menu.settings = page.full_config
         try:
-            Path(page.settings_file).parent.mkdir(parents=True, exist_ok=True)
-            with open(page.settings_file, "w", encoding="utf-8") as fh:
-                json.dump(page.full_config, fh, indent=4, ensure_ascii=False)
+            from core.atomic_json import write_json_atomic
+            write_json_atomic(page.settings_file, page.full_config, indent=4, ensure_ascii=False)
         except OSError:
             pass
         self._sync_hifi_pill()
@@ -351,9 +350,8 @@ class DownloadStudioView(QObject):
         dl["auto_refresh"] = bool(self.auto_refresh_cb.isChecked())
         menu.settings = page.full_config
         try:
-            Path(page.settings_file).parent.mkdir(parents=True, exist_ok=True)
-            with open(page.settings_file, "w", encoding="utf-8") as fh:
-                json.dump(page.full_config, fh, indent=4, ensure_ascii=False)
+            from core.atomic_json import write_json_atomic
+            write_json_atomic(page.settings_file, page.full_config, indent=4, ensure_ascii=False)
         except OSError as exc:
             self._set_status_style("err")
             page.lbl_status.setText(f"❌ Lỗi lưu cấu hình: {exc}")

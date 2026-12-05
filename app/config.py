@@ -1,7 +1,6 @@
-import json
 import os
-from pathlib import Path
 from paths import storage_dir
+from core.atomic_json import read_json_utf8, write_json_atomic
 
 # Đổi sang app_config.json theo ý bác
 CONFIG_FILE = str(storage_dir() / "app_config.json")
@@ -9,36 +8,20 @@ CONFIG_FILE = str(storage_dir() / "app_config.json")
 class ConfigManager:
     @staticmethod
     def get_config():
-        """Đọc toàn bộ cấu hình hiện có"""
-        if not os.path.exists(CONFIG_FILE):
-            return {}
-        try:
-            with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
-                content = f.read()
-                return json.loads(content) if content else {}
-        except Exception as e:
-            print(f"⚠️ Lỗi đọc config: {e}")
-            return {}
+        """Đọc toàn bộ cấu hình hiện có (UTF-8 an toàn)"""
+        data = read_json_utf8(CONFIG_FILE, default={})
+        return data if isinstance(data, dict) else {}
 
     @staticmethod
     def save_config(new_data):
         """
-        CƠ CHẾ CHỐNG GHI ĐÈ: 
-        Đọc dữ liệu cũ -> Trộn dữ liệu mới -> Ghi lại toàn bộ
+        CƠ CHẾ CHỐNG GHI ĐÈ & CHỐNG HỎNG FILE (ATOMIC UTF-8):
+        Đọc dữ liệu cũ -> Trộn dữ liệu mới -> Ghi nguyên tử
         """
         try:
-            # 1. Lấy dữ liệu đang có trên ổ cứng
             current_data = ConfigManager.get_config()
-            
-            # 2. Trộn (Merge) dữ liệu mới vào dữ liệu cũ
-            # Điều này giúp giữ lại các setting của Sub khi lưu Video và ngược lại
             current_data.update(new_data)
-            
-            # 3. Đảm bảo thư mục tồn tại và ghi file
-            os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
-            with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump(current_data, f, indent=4, ensure_ascii=False)
-                
+            write_json_atomic(CONFIG_FILE, current_data, indent=4, ensure_ascii=False)
         except Exception as e:
             print(f"❌ Lỗi lưu config: {e}")
 
