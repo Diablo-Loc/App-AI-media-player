@@ -145,7 +145,6 @@ class PlaybackBar(QFrame):
     shuffle_clicked = Signal()
     repeat_toggled = Signal(bool)
     repeat_cycle_requested = Signal()
-    playback_rate_changed = Signal(float)
     video_clicked = Signal()
     volume_btn_clicked = Signal()
     reload_clicked = Signal()
@@ -281,18 +280,6 @@ class PlaybackBar(QFrame):
         self.btn_add_playlist = QPushButton()
         self.btn_add_playlist.setEnabled(False)
         self._repeat_mode = "off"
-        self._playback_rate = 1.0
-        self.btn_speed = QPushButton("1x")
-        self.btn_speed.setObjectName("speedPillBtn")
-        self.btn_speed.setFixedSize(40, 26)
-        self.btn_speed.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_speed.setToolTip(tr_pair("Tốc độ phát (0.5x – 2x)", "Playback speed (0.5x – 2x)"))
-        self.btn_speed.setStyleSheet(
-            "QPushButton#speedPillBtn { background: rgba(255,255,255,0.06); color: #C9D5E4; "
-            "border: 1px solid rgba(255,255,255,0.12); border-radius: 13px; "
-            "font-size: 11px; font-weight: 700; padding: 0 4px; }"
-            "QPushButton#speedPillBtn:hover { background: rgba(119,224,190,0.18); color: #FFFFFF; border-color: #77E0BE; }"
-        )
 
         for btn in [
             self.btn_favorite,
@@ -305,7 +292,6 @@ class PlaybackBar(QFrame):
         ]:
             btns_layout.addWidget(btn)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btns_layout.addWidget(self.btn_speed)
         
         btns_layout.setAlignment(Qt.AlignmentFlag.AlignCenter) # Căn giữa các nút
 
@@ -388,7 +374,6 @@ class PlaybackBar(QFrame):
         self.btn_reload.clicked.connect(self.reload_clicked.emit)
         self.btn_shuffle.clicked.connect(self.shuffle_clicked.emit)
         self.btn_repeat.clicked.connect(self.repeat_cycle_requested.emit)
-        self.btn_speed.clicked.connect(self._open_speed_menu)
         self.btn_dynamic_island.clicked.connect(self.dynamic_island_clicked.emit)
         self.btn_favorite.clicked.connect(self.favorite_toggled.emit)
         self.btn_add_playlist.clicked.connect(self._emit_add_to_playlist)
@@ -420,9 +405,6 @@ class PlaybackBar(QFrame):
                        self.btn_next, self.btn_repeat, self.btn_add_playlist):
             if button.width() != transport_side:
                 button.setFixedSize(transport_side, transport_side)
-        speed_w = 34 if compact else 40
-        if hasattr(self, "btn_speed") and self.btn_speed.width() != speed_w:
-            self.btn_speed.setFixedSize(speed_w, 24 if compact else 26)
         play_side = 34 if compact else 40
         if self.btn_play.width() != play_side:
             self.btn_play.setFixedSize(play_side, play_side)
@@ -477,14 +459,20 @@ class PlaybackBar(QFrame):
 
     def update_position(self, ms, time_str):
         if not self.time_slider.isSliderDown():
-            self.time_slider.blockSignals(True)
-            self.time_slider.setValue(ms)
-            self.time_slider.blockSignals(False)
-            self.lbl_current_time.setText(time_str)
+            if self.time_slider.value() != ms:
+                self.time_slider.blockSignals(True)
+                self.time_slider.setValue(ms)
+                self.time_slider.blockSignals(False)
+            if time_str != getattr(self, "_last_time_str", None):
+                self._last_time_str = time_str
+                self.lbl_current_time.setText(time_str)
 
     def update_duration(self, ms, time_str):
-        self.time_slider.setRange(0, ms)
-        self.lbl_total_time.setText(time_str)
+        if self.time_slider.maximum() != ms:
+            self.time_slider.setRange(0, ms)
+        if time_str != getattr(self, "_last_dur_str", None):
+            self._last_dur_str = time_str
+            self.lbl_total_time.setText(time_str)
 
     def set_media_info(self, title, artist="",item_data=None):
         # Code này giờ sẽ chạy tốt vì self.lbl_song_info ĐÃ CÓ
@@ -560,50 +548,9 @@ class PlaybackBar(QFrame):
             tip = tr_pair("Lặp lại: Tắt (bấm để lặp danh sách)", "Repeat: Off (click to repeat playlist)")
         self.btn_repeat.setToolTip(tip)
 
-    def _open_speed_menu(self):
-        menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu { background: #141923; color: #EDF3FA; border: 1px solid rgba(255,255,255,0.14); "
-            "border-radius: 8px; padding: 4px; }"
-            "QMenu::item { padding: 5px 16px; border-radius: 5px; font-size: 12px; }"
-            "QMenu::item:selected { background: rgba(119,224,190,0.22); color: #FFFFFF; }"
-        )
-        for rate in (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0):
-            lbl = f"{rate:g}x" + (f" · {tr_pair('Chuẩn', 'Normal')}" if rate == 1.0 else "")
-            act = menu.addAction(lbl)
-            act.setCheckable(True)
-            act.setChecked(abs(self._playback_rate - rate) < 0.01)
-            act.triggered.connect(lambda _c=False, r=rate: self.playback_rate_changed.emit(r))
-        pos = self.btn_speed.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 6))
-        menu.exec(pos)
-
-    def set_speed_visual(self, rate: float):
-        r = max(0.25, min(4.0, float(rate or 1.0)))
-        self._playback_rate = r
-        self.btn_speed.setText(f"{r:g}x")
-        active = abs(r - 1.0) >= 0.01
-        if active:
-            self.btn_speed.setStyleSheet(
-                "QPushButton#speedPillBtn { background: rgba(119,224,190,0.18); color: #8DE7CA; "
-                "border: 1px solid rgba(119,224,190,0.55); border-radius: 13px; "
-                "font-size: 11px; font-weight: 800; padding: 0 4px; }"
-                "QPushButton#speedPillBtn:hover { background: rgba(119,224,190,0.28); color: #FFFFFF; }"
-            )
-        else:
-            self.btn_speed.setStyleSheet(
-                "QPushButton#speedPillBtn { background: rgba(255,255,255,0.06); color: #C9D5E4; "
-                "border: 1px solid rgba(255,255,255,0.12); border-radius: 13px; "
-                "font-size: 11px; font-weight: 700; padding: 0 4px; }"
-                "QPushButton#speedPillBtn:hover { background: rgba(119,224,190,0.18); color: #FFFFFF; border-color: #77E0BE; }"
-            )
-        self.btn_speed.setToolTip(
-            tr_pair(f"Tốc độ phát: {r:g}x (bấm để đổi)", f"Playback speed: {r:g}x (click to change)")
-        )
-
     def retranslate_ui(self, lang: str | None = None):
         lg = get_language() if lang is None else lang
         self.set_repeat_visual(getattr(self, "_repeat_mode", "off"))
-        self.set_speed_visual(getattr(self, "_playback_rate", 1.0))
         self.btn_info.setToolTip(tr_pair("Thông tin chi tiết bài hát", "Media Information", lg))
 
     def cleanup(self):

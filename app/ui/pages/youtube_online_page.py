@@ -2258,69 +2258,76 @@ class YouTubeOnlinePage(QWidget):
     # =================================================================
 
     def _show_view(self, view_idx: int, *, record_nav: bool = False, nav_state: dict[str, Any] | None = None) -> None:
-        # Auto-collapse left rail to 64px icon-only in Watch View so cinema video + controls breathe freely!
-        user_pref = getattr(self, "_rail_user_pref_collapsed", None)
-        if view_idx == self.VIEW_WATCH:
-            if not getattr(self, "_rail_collapsed", False):
-                self._apply_rail_compact(True)
-        elif view_idx != self.VIEW_FULLSCREEN:
-            want_compact = bool(user_pref) if user_pref is not None else False
-            if getattr(self, "_rail_collapsed", False) != want_compact:
-                self._apply_rail_compact(want_compact)
-
         prev_idx = self.stack.currentIndex()
-        self.stack.setCurrentIndex(view_idx)
-        self.suggest_popup.hide()
-        if self._ultra_lite_mode and prev_idx != view_idx:
-            if prev_idx == self.VIEW_CHANNEL:
-                self._clear_layout(self.channel_grid)
-            elif prev_idx == self.VIEW_PLAYLIST:
-                self._clear_layout(self.pl_list_lay)
-            elif prev_idx == self.VIEW_LIBRARY:
-                self._clear_layout(self.lib_lay)
-            self._thumbs.trim_memory(keep_base=14, keep_rendered=18)
-            if hasattr(self.client, "trim_caches"):
-                self.client.trim_caches(keep_feeds=4, keep_streams=3)
-            trim_process_memory()
-
-        lib_nav_map = {
-            "playlists": "library",
-            "history": "history",
-            "watch_later": "watch_later",
-            "liked": "liked",
-            "subscriptions": "subscriptions",
-        }
-        active_nav = {
-            self.VIEW_HOME: "music" if (self._current_topic == "music" and not self._current_search_query) else "home",
-            self.VIEW_WATCH: "watch",
-            self.VIEW_CHANNEL: "subscriptions",
-            self.VIEW_PLAYLIST: "library",
-            self.VIEW_LIBRARY: lib_nav_map.get(self._active_lib_section, "library"),
-        }.get(view_idx, "home")
-        for k, b in self.nav_buttons.items():
-            checked = k == active_nav
-            b.setChecked(checked)
-            ico_name = self._nav_icon_map.get(k, "house")
-            button_icon(b, ico_name, b.toolTip() or k, color=ACCENT if (k == "watch" or checked) else MUTED, size=17, icon_only=False)
-
-        if record_nav:
-            entry = nav_state or {"view": view_idx}
-            self._nav_history = self._nav_history[: self._nav_index + 1]
-            self._nav_history.append(entry)
-            self._nav_index = len(self._nav_history) - 1
-            self.btn_back.setEnabled(self._nav_index > 0)
-            self.btn_forward.setEnabled(False)
-
-        self._update_mini_bar_visibility()
-        if view_idx not in (self.VIEW_WATCH, self.VIEW_FULLSCREEN):
-            if not self._is_pip_mode:
-                self.hide_floating_overlays()
-        else:
+        prev_updates = self.updatesEnabled()
+        if prev_updates:
+            self.setUpdatesEnabled(False)
+        try:
+            # Collapse left rail atomically (no mid-paint QVideoWidget stretch) when entering Watch View.
+            user_pref = getattr(self, "_rail_user_pref_collapsed", None)
             if view_idx == self.VIEW_WATCH:
-                self._thumbs.trim_memory(keep_base=24, keep_rendered=28)
-                self._sync_stage_frame_geometry()
-                QTimer.singleShot(0, self._sync_stage_frame_geometry)
-            QTimer.singleShot(40, self.sync_floating_overlays)
+                if not getattr(self, "_rail_collapsed", False):
+                    self._apply_rail_compact(True, animate=False)
+            elif view_idx != self.VIEW_FULLSCREEN:
+                want_compact = bool(user_pref) if user_pref is not None else False
+                if getattr(self, "_rail_collapsed", False) != want_compact:
+                    self._apply_rail_compact(want_compact, animate=False)
+
+            self.stack.setCurrentIndex(view_idx)
+            self.suggest_popup.hide()
+            if self._ultra_lite_mode and prev_idx != view_idx:
+                if prev_idx == self.VIEW_CHANNEL:
+                    self._clear_layout(self.channel_grid)
+                elif prev_idx == self.VIEW_PLAYLIST:
+                    self._clear_layout(self.pl_list_lay)
+                elif prev_idx == self.VIEW_LIBRARY:
+                    self._clear_layout(self.lib_lay)
+                self._thumbs.trim_memory(keep_base=14, keep_rendered=18)
+                if hasattr(self.client, "trim_caches"):
+                    self.client.trim_caches(keep_feeds=4, keep_streams=3)
+                trim_process_memory()
+
+            lib_nav_map = {
+                "playlists": "library",
+                "history": "history",
+                "watch_later": "watch_later",
+                "liked": "liked",
+                "subscriptions": "subscriptions",
+            }
+            active_nav = {
+                self.VIEW_HOME: "music" if (self._current_topic == "music" and not self._current_search_query) else "home",
+                self.VIEW_WATCH: "watch",
+                self.VIEW_CHANNEL: "subscriptions",
+                self.VIEW_PLAYLIST: "library",
+                self.VIEW_LIBRARY: lib_nav_map.get(self._active_lib_section, "library"),
+            }.get(view_idx, "home")
+            for k, b in self.nav_buttons.items():
+                checked = k == active_nav
+                b.setChecked(checked)
+                ico_name = self._nav_icon_map.get(k, "house")
+                button_icon(b, ico_name, b.toolTip() or k, color=ACCENT if (k == "watch" or checked) else MUTED, size=17, icon_only=False)
+
+            if record_nav:
+                entry = nav_state or {"view": view_idx}
+                self._nav_history = self._nav_history[: self._nav_index + 1]
+                self._nav_history.append(entry)
+                self._nav_index = len(self._nav_history) - 1
+                self.btn_back.setEnabled(self._nav_index > 0)
+                self.btn_forward.setEnabled(False)
+
+            self._update_mini_bar_visibility()
+            if view_idx not in (self.VIEW_WATCH, self.VIEW_FULLSCREEN):
+                if not self._is_pip_mode:
+                    self.hide_floating_overlays()
+            else:
+                if view_idx == self.VIEW_WATCH:
+                    self._thumbs.trim_memory(keep_base=24, keep_rendered=28)
+                    self._sync_stage_frame_geometry()
+                    QTimer.singleShot(0, self._sync_stage_frame_geometry)
+                QTimer.singleShot(40, self.sync_floating_overlays)
+        finally:
+            if prev_updates:
+                self.setUpdatesEnabled(True)
 
     def _go_back(self) -> None:
         if self._nav_index <= 0:
@@ -2989,16 +2996,24 @@ class YouTubeOnlinePage(QWidget):
         self.combo_quality.setCurrentIndex(q_idx)
         self.combo_quality.blockSignals(False)
 
-        # Populate YouTube CC subtitle tracks
+        # Populate YouTube CC subtitle tracks (smart fallback: saved lang -> vi -> en -> first)
         self.combo_sub_lang.blockSignals(True)
         self.combo_sub_lang.clear()
         for track in stream.subtitles:
             self.combo_sub_lang.addItem(track.label, track)
-        pref_sub_lang = str(self.profile.get_pref("subtitle_lang", "vi") or "vi")
+        pref_sub_lang = str(self.profile.get_pref("subtitle_lang", "vi") or "vi").strip().lower()
         picked_sub_idx = 0
-        for i, trk in enumerate(stream.subtitles):
-            if trk.lang_code == pref_sub_lang or trk.lang_code.startswith(pref_sub_lang + "-"):
-                picked_sub_idx = i
+        matched_lang = False
+        for want_lang in (pref_sub_lang, "vi", "en"):
+            if not want_lang:
+                continue
+            for i, trk in enumerate(stream.subtitles):
+                code = str(trk.lang_code or "").strip().lower()
+                if code == want_lang or code.startswith(want_lang + "-"):
+                    picked_sub_idx = i
+                    matched_lang = True
+                    break
+            if matched_lang:
                 break
         if stream.subtitles:
             self.combo_sub_lang.setCurrentIndex(picked_sub_idx)
@@ -3738,6 +3753,52 @@ class YouTubeOnlinePage(QWidget):
                     return None
         return rect
 
+    def _sync_floating_overlay_owners(self, host_win: QWidget | None = None) -> None:
+        """Bind floating Tool overlays to their host window (GWLP_HWNDPARENT) so clicks never bury subtitles."""
+        if getattr(self, "_shutting_down", False):
+            return
+        target = host_win
+        if target is None:
+            target = self._pip_window if (self._is_pip_mode and self._pip_window is not None) else self.window()
+        if target is None or not target.isWindow():
+            return
+        want_top = bool(self._is_pip_mode and target is self._pip_window)
+        base_flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        if want_top:
+            base_flags |= Qt.WindowType.WindowStaysOnTopHint
+        overlays = (
+            (getattr(self, "yt_sub_layer", None), False),
+            (getattr(self, "lbl_sub_overlay", None), True),
+            (getattr(self, "stage_spinner", None), True),
+            (getattr(self, "stage_hud", None), True),
+        )
+        for ov, click_through in overlays:
+            if ov is None:
+                continue
+            try:
+                cur_has_top = bool(ov.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+                if ov.parentWidget() is target and cur_has_top == want_top:
+                    continue
+                was_visible = ov.isVisible()
+                ov.setParent(target, base_flags)
+                ov.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+                ov.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+                if click_through:
+                    ov.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                else:
+                    ov.setAttribute(
+                        Qt.WidgetAttribute.WA_TransparentForMouseEvents,
+                        bool(getattr(ov, "is_locked", False)),
+                    )
+                if was_visible:
+                    ov.show()
+            except RuntimeError:
+                pass
+
     def _can_show_floating_subtitle(self) -> bool:
         if self._is_pill_mode:
             return False
@@ -3752,10 +3813,36 @@ class YouTubeOnlinePage(QWidget):
             return False
         if win is not None and not win.isActiveWindow():
             active = QApplication.activeWindow()
-            allowed = (win, self.yt_sub_layer, self.lbl_sub_overlay)
+            popup = QApplication.activePopupWidget()
             sub_panel = getattr(win, "subsettings_panel", None)
-            if active is not None and active not in allowed and active is not sub_panel:
+            fx = getattr(win, "audio_effects", None)
+            audio_panel = getattr(fx, "panel", None) if fx is not None else None
+            eq_dialog = getattr(fx, "eq_dialog", None) if fx is not None else None
+            allowed = (win, self.yt_sub_layer, self.lbl_sub_overlay, sub_panel, audio_panel, eq_dialog)
+
+            def _is_owned_by_allowed(widget: QWidget | None) -> bool:
+                cur = widget
+                hops = 0
+                while cur is not None and hops < 12:
+                    if cur in allowed:
+                        return True
+                    cur = cur.parentWidget()
+                    hops += 1
                 return False
+
+            if popup is not None and (_is_owned_by_allowed(popup) or popup.windowType() == Qt.WindowType.Popup):
+                pass
+            elif active is not None:
+                if not (_is_owned_by_allowed(active) or active.windowType() == Qt.WindowType.Popup):
+                    return False
+            else:
+                # Active window is None: hide when user switched away to another OS app (keep offscreen tests active).
+                try:
+                    plat = str(QGuiApplication.platformName() or "").strip().lower()
+                except Exception:
+                    plat = ""
+                if plat != "offscreen" and QApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+                    return False
         return self._stage_global_rect() is not None
 
     def _sync_yt_sub_layer_anchor(self, *, force: bool = False) -> None:
@@ -3770,7 +3857,8 @@ class YouTubeOnlinePage(QWidget):
         self.yt_sub_layer.set_anchor_rect(rect)
         if not self.yt_sub_layer.isHidden():
             self.yt_sub_layer._ensure_within_bounds_global()
-            self.yt_sub_layer.raise_()
+            if QApplication.activePopupWidget() is None:
+                self.yt_sub_layer.raise_()
 
     def _position_cc_overlay(self) -> None:
         rect = self._stage_global_rect()
@@ -3783,7 +3871,8 @@ class YouTubeOnlinePage(QWidget):
         x = rect.left() + max(0, (rect.width() - self.lbl_sub_overlay.width()) // 2)
         y = max(rect.top() + 8, rect.bottom() - self.lbl_sub_overlay.height() - margin)
         self.lbl_sub_overlay.move(int(x), int(y))
-        self.lbl_sub_overlay.raise_()
+        if QApplication.activePopupWidget() is None:
+            self.lbl_sub_overlay.raise_()
 
     def _position_stage_loading_overlay(self) -> None:
         sp = getattr(self, "stage_spinner", None)
@@ -3884,7 +3973,8 @@ class YouTubeOnlinePage(QWidget):
             eff_px = max(14, min(32, int(round(base_px * 0.84))))
 
         layer = self.yt_sub_layer
-        layer.set_mode(sub_mode)
+        if layer.mode != sub_mode:
+            layer.set_mode(sub_mode)
         layer.apply_style(
             font_size=eff_px,
             color=str(cfg.get("font_color", "#FFFF00") or "#FFFF00"),
@@ -4076,6 +4166,12 @@ class YouTubeOnlinePage(QWidget):
 
     def _apply_ai_cues_for_mode(self, _mode: str = "ai_botube") -> None:
         """Load AI cues into BoTube's real SubtitleLayer so 100% of BoTube Subtitle Studio controls display."""
+        self._sync_floating_overlay_owners()
+        if callable(self._sub_style_provider):
+            try:
+                self.apply_subtitle_style(self._sub_style_provider())
+            except Exception:
+                pass
         segments = [
             {
                 "start": int(c.start_ms),
@@ -4193,7 +4289,7 @@ class YouTubeOnlinePage(QWidget):
             self._on_ai_sub_failed(str(err))
 
     def _on_ai_worker_thread_exited(self, worker) -> None:
-        """Reclaim 100% of AI worker refs and trim Windows working-set RAM once child process is reaped."""
+        """Reclaim AI worker refs cleanly once the isolated child OS process has exited."""
         self._retiring_ai_workers.discard(worker)
         if self._ai_worker is worker:
             self._ai_worker = None
@@ -4202,8 +4298,6 @@ class YouTubeOnlinePage(QWidget):
         except RuntimeError:
             pass
         trim_process_memory()
-        if not getattr(self, "_shutting_down", False):
-            QTimer.singleShot(800, trim_process_memory)
 
     @staticmethod
     def _lower_ai_worker_priority(worker) -> None:
@@ -4316,11 +4410,32 @@ class YouTubeOnlinePage(QWidget):
             if self._current_stream is not None:
                 self.status_message.emit(tr_pair("Video này chưa có phụ đề CC — hãy chọn ✨ AI BoTube để tự tạo!", "No YouTube CC — select ✨ BoTube AI to auto-generate!"))
             return
+        def _on_cc_ready(cues: list[OnlineSubtitleCue]) -> None:
+            if cues:
+                self.player.set_subtitles(cues, enabled=True, display_mode="orig_only")
+            else:
+                self.player.set_subtitles([], enabled=False)
+                self.status_message.emit(
+                    tr_pair(
+                        "Không tải được phụ đề CC từ YouTube — hãy thử chọn ✨ AI BoTube.",
+                        "Could not load YouTube CC captions — try ✨ BoTube AI instead.",
+                    )
+                )
+
+        def _on_cc_err(_m: str) -> None:
+            self.player.set_subtitles([], enabled=False)
+            self.status_message.emit(
+                tr_pair(
+                    "Không tải được phụ đề CC từ YouTube — hãy thử chọn ✨ AI BoTube.",
+                    "Could not load YouTube CC captions — try ✨ BoTube AI instead.",
+                )
+            )
+
         self._run_async(
             "subtitle_cc",
             lambda: self.client.fetch_subtitle_cues(trk),
-            on_ok=lambda cues: self.player.set_subtitles(cues, enabled=True, display_mode="orig_only"),
-            on_err=lambda _m: self.player.set_subtitles([], enabled=False),
+            on_ok=_on_cc_ready,
+            on_err=_on_cc_err,
         )
 
     def _on_subtitle_text_changed(self, text: str) -> None:
@@ -4500,6 +4615,7 @@ class YouTubeOnlinePage(QWidget):
             )
         self._pip_window.show()
         self._pip_window.raise_()
+        self._sync_floating_overlay_owners(self._pip_window)
         self.apply_subtitle_style(self._sub_style_cfg)
         button_icon(self.btn_pip_mini, "picture-in-picture-2", tr_pair("Đang ở Mini-Player (bấm để thu về)", "In Mini-Player (click to restore)"), color=ACCENT, size=15)
 
@@ -4515,6 +4631,7 @@ class YouTubeOnlinePage(QWidget):
         self.stage_frame.show()
         self._last_stage_target_h = 0
         self._sync_stage_frame_geometry()
+        self._sync_floating_overlay_owners(self.window())
         self.apply_subtitle_style(self._sub_style_cfg)
         button_icon(self.btn_pip_mini, "picture-in-picture-2", tr_pair("Chế độ Mini-Player nổi", "Floating Mini-Player"), color=TEXT, size=15)
         win = self.window()
@@ -5483,6 +5600,7 @@ class YouTubeOnlinePage(QWidget):
                     pass
             win.installEventFilter(self)
             self._window_filter_host = win
+        self._sync_floating_overlay_owners(win)
         QTimer.singleShot(40, self.sync_floating_overlays)
 
     def hideEvent(self, event) -> None:

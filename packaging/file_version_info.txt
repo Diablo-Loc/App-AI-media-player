@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(6, 2, 0, 0),
-    prodvers=(6, 2, 0, 0),
+    filevers=(6, 2, 1, 0),
+    prodvers=(6, 2, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,11 +17,11 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'BoTube Studio'),
             StringStruct('FileDescription', 'BoTube Hi-Fi Media Player'),
-            StringStruct('FileVersion', '6.2.0.0'),
+            StringStruct('FileVersion', '6.2.1.0'),
             StringStruct('InternalName', 'BoTube'),
             StringStruct('OriginalFilename', 'BoTube.exe'),
             StringStruct('ProductName', 'BoTube'),
-            StringStruct('ProductVersion', '6.2.0.0'),
+            StringStruct('ProductVersion', '6.2.1.0'),
           ]
         )
       ]

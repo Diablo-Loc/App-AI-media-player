@@ -79,7 +79,13 @@ else:
 # =====================================================================
 if sys.stdout is None:
     sys.stdout = io.StringIO()
+if sys.stderr is None:
     sys.stderr = io.StringIO()
+
+# Intercept PyInstaller spawned multiprocessing workers (e.g. YouTube AI worker)
+# BEFORE importing PySide6/MainWindow (~150 MB RAM & ~1.5s spawn savings per AI job).
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
 
 def global_exception_handler(exctype, value, traceback):
     logging.error("Unhandled Exception:", exc_info=(exctype, value, traceback))
@@ -236,7 +242,6 @@ def main():
     sys.exit(app.exec())
 
 if __name__ == "__main__":
-    multiprocessing.freeze_support()
     try:
         TempFileManager.initialize()
     except Exception as e:

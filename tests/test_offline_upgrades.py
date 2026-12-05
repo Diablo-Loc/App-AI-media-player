@@ -169,12 +169,13 @@ class OfflineUpgradesIntegrationTests(unittest.TestCase):
                 w.handle_media_status(QMediaPlayer.MediaStatus.EndOfMedia)
                 mock_next.assert_called_once()
 
-            # 3. Offline playback speed control
+            # 3. Offline playback speed still works programmatically/from Subtitle Settings,
+            # while the redundant 1x pill button is kept off the music PlaybackBar.
+            self.assertFalse(hasattr(bar, "btn_speed"))
             w.change_playback_speed(1.5)
             self.assertAlmostEqual(w._offline_playback_rate, 1.5, places=2)
-            self.assertEqual(bar.btn_speed.text(), "1.5x")
             w.change_playback_speed(1.0)
-            self.assertEqual(bar.btn_speed.text(), "1x")
+            self.assertAlmostEqual(w._offline_playback_rate, 1.0, places=2)
 
             # 4. Spacebar & Offline hotkeys (K/J/L/M/0-9) + text input guards
             w.content_stack.setCurrentIndex(0)
@@ -238,11 +239,31 @@ class OfflineUpgradesIntegrationTests(unittest.TestCase):
                 mock_play.assert_called_once()
                 self.assertEqual(Path(mock_play.call_args.args[0].path).name, "alpha.flac")
 
-            # 7. Settings Studio Cache Card + Toolbar/PlaybackBar 100% EN i18n
+            # 7. Settings Studio Cache Card geometry (zero overlap!) + Toolbar/PlaybackBar 100% EN i18n
             studio = getattr(w.audio_effects, "settings_studio", None)
             self.assertIsNotNone(studio)
             self.assertTrue(hasattr(studio, "cache_card"))
             self.assertTrue(hasattr(studio, "btn_clean_cache"))
+            settings_row = w.sidebar.row_for_page("settings")
+            w.sidebar.setCurrentRow(settings_row)
+            w.handle_sidebar_click(w.sidebar.item(settings_row))
+            w.resize(1280, 800)
+            w.show()
+            pump(60)
+            card_widgets = [
+                studio.cards_layout.itemAt(i).widget()
+                for i in range(studio.cards_layout.count())
+                if studio.cards_layout.itemAt(i).widget() is not None
+                and not studio.cards_layout.itemAt(i).widget().isHidden()
+            ]
+            self.assertGreaterEqual(len(card_widgets), 7)
+            for idx in range(len(card_widgets) - 1):
+                c_cur, c_nxt = card_widgets[idx], card_widgets[idx + 1]
+                self.assertLessEqual(
+                    c_cur.y() + c_cur.height(),
+                    c_nxt.y(),
+                    f"Settings card {idx} overlaps card {idx + 1}: {c_cur.geometry()} vs {c_nxt.geometry()}",
+                )
             set_language("en")
             try:
                 pump(30)
@@ -251,7 +272,6 @@ class OfflineUpgradesIntegrationTests(unittest.TestCase):
                 self.assertEqual(w.combo_lib_type.itemText(0), "All")
                 self.assertEqual(w.combo_lib_sort.itemText(0), "Default")
                 self.assertFalse(_has_vietnamese_diacritics(bar.btn_repeat.toolTip()))
-                self.assertFalse(_has_vietnamese_diacritics(bar.btn_speed.toolTip()))
             finally:
                 set_language("vi")
 

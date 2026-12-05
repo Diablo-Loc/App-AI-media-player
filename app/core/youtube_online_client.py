@@ -517,6 +517,65 @@ def parse_json3_subtitles(raw_text: str) -> list[OnlineSubtitleCue]:
     return cues
 
 
+def parse_xml_subtitles(raw_text: str) -> list[OnlineSubtitleCue]:
+    """Parse YouTube XML timed-text payloads (<timedtext>/srv3 and legacy <transcript>) into sorted cues."""
+    text = str(raw_text or "").strip()
+    if not text or "<" not in text:
+        return []
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return []
+    cues: list[OnlineSubtitleCue] = []
+    # Format A: <timedtext format="3"><body><p t="1234" d="2500"><s>...</s></p></body></timedtext>
+    for p in root.iter("p"):
+        t_raw = p.attrib.get("t")
+        if t_raw is None:
+            continue
+        try:
+            start_ms = max(0, int(round(float(t_raw))))
+            dur_ms = max(250, int(round(float(p.attrib.get("d") or 2500))))
+        except (TypeError, ValueError):
+            continue
+        body = "".join(p.itertext())
+        body = html.unescape(body).replace("\r", "")
+        body = "\n".join(ln.strip() for ln in body.splitlines() if ln.strip())
+        if body:
+            cues.append(OnlineSubtitleCue(start_ms=start_ms, end_ms=start_ms + dur_ms, text=body))
+    # Format B: <transcript><text start="1.23" dur="2.5">...</text></transcript>
+    if not cues:
+        for node in root.iter("text"):
+            s_raw = node.attrib.get("start")
+            if s_raw is None:
+                continue
+            try:
+                start_ms = max(0, int(round(float(s_raw) * 1000.0)))
+                dur_ms = max(250, int(round(float(node.attrib.get("dur") or 2.5) * 1000.0)))
+            except (TypeError, ValueError):
+                continue
+            body = "".join(node.itertext())
+            body = html.unescape(body).replace("\r", "")
+            body = "\n".join(ln.strip() for ln in body.splitlines() if ln.strip())
+            if body:
+                cues.append(OnlineSubtitleCue(start_ms=start_ms, end_ms=start_ms + dur_ms, text=body))
+    cues.sort(key=lambda c: c.start_ms)
+    for i in range(len(cues) - 1):
+        if cues[i].end_ms > cues[i + 1].start_ms:
+            cues[i].end_ms = max(cues[i].start_ms + 200, cues[i + 1].start_ms)
+    return cues
+
+
+def _set_url_query_param(url: str, key: str, value: str | None) -> str:
+    """Safely replace or remove a single query parameter without creating duplicate keys."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    parts = urlsplit(str(url or ""))
+    pairs = [(k, v) for (k, v) in parse_qsl(parts.query, keep_blank_values=True) if k.lower() != key.lower()]
+    if value is not None:
+        pairs.append((key, value))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs), parts.fragment))
+
+
 def parse_vtt_subtitles(raw_text: str) -> list[OnlineSubtitleCue]:
     """Parse WebVTT / SRT subtitle text into clean sorted cues."""
     if not raw_text:
@@ -3139,13 +3198,12 @@ class YouTubeOnlineClient:
                     if not lc:
                         continue
                     base_url = str(ct["baseUrl"])
-                    sep = "&" if "?" in base_url else "?"
                     name = _extract_text(ct.get("name")) or lc
                     is_asr = str(ct.get("kind") or "").lower() == "asr"
                     target_map = auto_map if is_asr else subs_map
                     target_map.setdefault(lc, []).append({
                         "ext": "json3",
-                        "url": f"{base_url}{sep}fmt=json3",
+                        "url": _set_url_query_param(base_url, "fmt", "json3"),
                         "name": name,
                     })
 
@@ -3474,14 +3532,47 @@ class YouTubeOnlineClient:
         cached = self._cache_get(cache_key, ttl=900.0)
         if cached is not None:
             return list(cached)
-        resp = self._get_session().get(track.url, timeout=10.0)
-        resp.raise_for_status()
-        text = resp.text
-        if track.ext == "json3" or text.lstrip().startswith("{"):
-            cues = parse_json3_subtitles(text)
-        else:
-            cues = parse_vtt_subtitles(text)
-        self._cache_set(cache_key, cues)
+
+        def _parse_any(payload_text: str, ext_hint: str) -> list[OnlineSubtitleCue]:
+            stripped = str(payload_text or "").lstrip()
+            if not stripped:
+                return []
+            if ext_hint == "json3" or stripped.startswith("{"):
+                parsed = parse_json3_subtitles(stripped)
+                if parsed:
+                    return parsed
+            if stripped.startswith("<"):
+                parsed = parse_xml_subtitles(stripped)
+                if parsed:
+                    return parsed
+            return parse_vtt_subtitles(stripped)
+
+        attempts: list[tuple[str, str]] = [(track.url, str(track.ext or ""))]
+        if "timedtext" in track.url.lower() or "fmt=" in track.url.lower():
+            vtt_url = _set_url_query_param(track.url, "fmt", "vtt")
+            srv3_url = _set_url_query_param(track.url, "fmt", "srv3")
+            if vtt_url != track.url:
+                attempts.append((vtt_url, "vtt"))
+            if srv3_url != track.url:
+                attempts.append((srv3_url, "srv3"))
+
+        cues: list[OnlineSubtitleCue] = []
+        last_err: Exception | None = None
+        sess = self._get_session()
+        for url_try, ext_hint in attempts:
+            try:
+                resp = sess.get(url_try, timeout=10.0)
+                resp.raise_for_status()
+                cues = _parse_any(resp.text, ext_hint)
+                if cues:
+                    break
+            except Exception as err:
+                last_err = err
+                continue
+        if not cues and last_err is not None:
+            raise last_err
+        if cues:
+            self._cache_set(cache_key, cues)
         return cues
 
     # --- 10. Verify Read-Only Browser / Cookie Account Connection ---
@@ -3616,15 +3707,21 @@ class YouTubeOnlineClient:
 # MEMORY TRIM & ISOLATED YOUTUBE AI WORKER (ZERO-LEAK SUBPROCESS REAP)
 # =====================================================================
 
-def trim_process_memory() -> None:
-    """Release Python cyclic garbage and ask Windows to reclaim idle working-set pages."""
+def trim_process_memory(*, aggressive: bool = False) -> None:
+    """Release Python cyclic garbage safely without evicting live video/WASAPI pages.
+
+    Note: AI child processes already exit via ``os._exit()``, returning 100% of
+    PyTorch/Whisper/NLLB RAM & VRAM to Windows automatically. Calling
+    ``EmptyWorkingSet`` on the active media-player process forces hard page faults
+    on live Qt6 video & WASAPI audio buffers and causes playback freezes/glitches,
+    so working-set eviction is strictly opt-in (``aggressive=True``) only.
+    """
     import gc as _gc
     try:
         _gc.collect()
-        _gc.collect()
     except Exception:
         pass
-    if os.name == "nt":
+    if aggressive and os.name == "nt":
         try:
             import ctypes as _ct
             k32 = _ct.windll.kernel32
@@ -3633,17 +3730,6 @@ def trim_process_memory() -> None:
             k32.SetProcessWorkingSetSize.argtypes = [_ct.c_void_p, _ct.c_size_t, _ct.c_size_t]
             k32.SetProcessWorkingSetSize.restype = _ct.c_bool
             k32.SetProcessWorkingSetSize(handle, _ct.c_size_t(-1), _ct.c_size_t(-1))
-        except Exception:
-            pass
-        try:
-            import ctypes as _ct
-            k32 = _ct.windll.kernel32
-            k32.GetCurrentProcess.restype = _ct.c_void_p
-            handle = k32.GetCurrentProcess()
-            psapi = _ct.windll.psapi
-            psapi.EmptyWorkingSet.argtypes = [_ct.c_void_p]
-            psapi.EmptyWorkingSet.restype = _ct.c_bool
-            psapi.EmptyWorkingSet(handle)
         except Exception:
             pass
 
@@ -3677,24 +3763,51 @@ def _kill_process_tree(pid: int | None) -> None:
         pass
 
 
+def _extract_subtitle_line_text(val: Any) -> str:
+    """Safely extract text from a SubtitleLine dataclass, dict, or plain string."""
+    if val is None:
+        return ""
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, dict):
+        return str(val.get("text") or "").strip()
+    return str(getattr(val, "text", "") or "").strip()
+
+
 def _compact_ai_segments_for_ipc(raw_segments: Any) -> list[dict[str, Any]]:
-    """Convert pipeline Subtitle/dict segments to pure Python primitives inside child before IPC."""
+    """Convert pipeline Subtitle (top/middle/bottom) or dict segments to pure Python primitives before IPC."""
     compact: list[dict[str, Any]] = []
     for seg in (raw_segments or ()):
         if isinstance(seg, dict):
-            start_v = seg.get("start", 0)
-            end_v = seg.get("end", 0)
-            orig = str(seg.get("orig") or seg.get("text") or "").strip()
-            en = str(seg.get("en") or "").strip()
-            vi = str(seg.get("vi") or "").strip()
-            phon = str(seg.get("phonetic") or "").strip()
+            raw_s_ms = seg.get("start_ms")
+            raw_e_ms = seg.get("end_ms")
+            start_v = (float(raw_s_ms) / 1000.0) if raw_s_ms is not None else seg.get("start", 0)
+            end_v = (float(raw_e_ms) / 1000.0) if raw_e_ms is not None else seg.get("end", 0)
+            orig = (
+                str(seg.get("orig") or seg.get("text") or seg.get("jp") or "").strip()
+                or _extract_subtitle_line_text(seg.get("top"))
+            )
+            en = str(seg.get("en") or "").strip() or _extract_subtitle_line_text(seg.get("middle"))
+            vi = str(seg.get("vi") or "").strip() or _extract_subtitle_line_text(seg.get("bottom"))
+            phon = str(seg.get("phonetic") or seg.get("romaji") or "").strip()
         else:
-            start_v = getattr(seg, "start", 0)
-            end_v = getattr(seg, "end", 0)
-            orig = str(getattr(seg, "orig", "") or getattr(seg, "text", "") or "").strip()
-            en = str(getattr(seg, "en", "") or "").strip()
-            vi = str(getattr(seg, "vi", "") or "").strip()
-            phon = str(getattr(seg, "phonetic", "") or "").strip()
+            raw_s_ms = getattr(seg, "start_ms", None)
+            raw_e_ms = getattr(seg, "end_ms", None)
+            start_v = (float(raw_s_ms) / 1000.0) if raw_s_ms is not None else getattr(seg, "start", 0)
+            end_v = (float(raw_e_ms) / 1000.0) if raw_e_ms is not None else getattr(seg, "end", 0)
+            orig = (
+                _extract_subtitle_line_text(getattr(seg, "top", None))
+                or str(getattr(seg, "orig", "") or getattr(seg, "text", "") or "").strip()
+            )
+            en = (
+                str(getattr(seg, "en", "") or "").strip()
+                or _extract_subtitle_line_text(getattr(seg, "middle", None))
+            )
+            vi = (
+                str(getattr(seg, "vi", "") or "").strip()
+                or _extract_subtitle_line_text(getattr(seg, "bottom", None))
+            )
+            phon = str(getattr(seg, "phonetic", "") or getattr(seg, "romaji", "") or "").strip()
         try:
             s_num = float(start_v)
             e_num = float(end_v)
@@ -3727,6 +3840,26 @@ def _yt_ai_process_wrapper(
 
     exit_code = 0
     try:
+        import sys as _sys
+        # Immediately drop child CPU priority so live 1080p/4K video & WASAPI audio stay silky smooth!
+        if os.name == "nt":
+            try:
+                import ctypes as _ct
+                _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+                _k32 = _ct.windll.kernel32
+                _k32.SetPriorityClass(_k32.GetCurrentProcess(), _BELOW_NORMAL_PRIORITY_CLASS)
+            except Exception:
+                pass
+        # Ensure frozen EXE child process resolves app_resources/libs and bin/ identically to parent
+        if getattr(_sys, "frozen", False):
+            _app_root = os.path.dirname(os.path.abspath(_sys.executable))
+            _libs_dir = os.path.join(_app_root, "app_resources", "libs")
+            if os.path.isdir(_libs_dir) and _libs_dir not in _sys.path:
+                _sys.path.insert(0, _libs_dir)
+            _bin_dir = os.path.join(_app_root, "bin")
+            if os.path.isdir(_bin_dir) and _bin_dir not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = _bin_dir + os.pathsep + os.environ.get("PATH", "")
+
         os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
         os.environ.setdefault("OMP_NUM_THREADS", "1")
         os.environ.setdefault("MKL_NUM_THREADS", "1")

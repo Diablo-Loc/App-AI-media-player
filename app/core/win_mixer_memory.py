@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 from typing import Protocol
 import uuid
 
@@ -329,6 +330,7 @@ class WindowsMixerMemory:
         self._lock = threading.Lock()
         self._saved_devices: dict[str, dict[str, object]] = self._load()
         self._restored_devices: set[str] = set()
+        self._last_probe_mono: float = 0.0
 
     def _load(self) -> dict[str, dict[str, object]]:
         if not self.path.is_file():
@@ -368,10 +370,14 @@ class WindowsMixerMemory:
                     return True
         return False
 
-    def restore_if_reset(self) -> int:
+    def restore_if_reset(self, *, min_interval_sec: float = 0.0) -> int:
         """Restore saved Windows Volume Mixer level ONLY if Windows reset BoTube's session to 100% unmuted."""
         if not self._enabled or not self.has_pending_restore():
             return 0
+        now = time.monotonic()
+        if min_interval_sec > 0.0 and (now - self._last_probe_mono) < float(min_interval_sec):
+            return 0
+        self._last_probe_mono = now
         sessions = self._backend.read_process_sessions(self._pid)
         if not sessions:
             return 0

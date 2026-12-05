@@ -13,10 +13,16 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 # ================================================================
 # 🔥 FIX NVIDIA DLL (LAZY: gọi khi cần)
 # ================================================================
-def fix_nvidia_dlls():
+def _resolve_app_root() -> str:
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
     current_file_path = os.path.abspath(__file__)
     current_dir = os.path.dirname(current_file_path)
-    app_root = os.path.dirname(os.path.dirname(current_dir))
+    return os.path.dirname(os.path.dirname(current_dir))
+
+
+def fix_nvidia_dlls():
+    app_root = _resolve_app_root()
     portable_libs = os.path.join(app_root, "app_resources", "libs")
     
     # Kích hoạt ghim thư mục DLL hệ thống cho Windows
@@ -155,9 +161,7 @@ def run_ai_pipeline(
     output_dir.mkdir(parents=True, exist_ok=True)
     song_title_raw = input_path.stem
 
-    current_file_path = os.path.abspath(__file__)
-    current_dir = os.path.dirname(current_file_path)
-    app_root = os.path.dirname(os.path.dirname(current_dir))
+    app_root = _resolve_app_root()
     local_model_path = os.path.join(app_root, "app_resources", "whisper_models", saved_model)
     fallback_model_path = os.path.join(app_root, "app_resources", "whisper_models", "medium")
 
@@ -286,9 +290,11 @@ def run_ai_pipeline(
                     detected_lang = lrc_res.get("language") or "en"
                     used_fast_lyrics = True
                     vinfo = lrc_res.get("verification") or {}
+                    onset_val = vinfo.get("onset_diff")
+                    onset_txt = f"{onset_val}s" if onset_val is not None else "n/a"
                     print(
                         f"⚡ Fast-Path (LRCLIB dual-verified): khớp chuẩn {len(final_segments)} câu "
-                        f"({detected_lang}, onset_diff={vinfo.get('onset_diff')}s, "
+                        f"({detected_lang}, onset_diff={onset_txt}, "
                         f"voiced={vinfo.get('voiced_ratio')}), bỏ qua Whisper ASR!"
                     )
                     # Căn mốc kết thúc câu chuẩn từng từ bằng Forced Alignment trên CUDA (~2-3s, không decode)

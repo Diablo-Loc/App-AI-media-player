@@ -218,6 +218,10 @@ class SingleInstanceAndHiFiStageTests(unittest.TestCase):
             self.assertEqual(stage.pill_source.text(), "FLAC 96 kHz")
             self.assertEqual(stage.pill_dsp.text(), "64-bit · Hi-Fi")
             self.assertEqual(stage.pill_output.text(), "Exclusive 96 kHz")
+            for pill in (stage.pill_source, stage.pill_dsp, stage.pill_output):
+                qss = pill.styleSheet()
+                self.assertNotIn("}}", qss)
+                self.assertEqual(qss.count("{"), qss.count("}"))
 
             # English translation leaves zero Vietnamese on Hi-Fi stage
             set_language("en", persist=False)

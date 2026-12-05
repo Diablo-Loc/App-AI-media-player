@@ -346,18 +346,12 @@ class SettingsStudioView(QObject):
         self._in_scroll_sync = True
         try:
             vp = self.scroll.viewport()
-            cards = [
-                c
-                for c in (
-                    getattr(self, 'appearance_card', None),
-                    getattr(self, 'workspace_card', None),
-                    getattr(self, 'audio_card', None),
-                    getattr(self, 'asr_card', None),
-                    getattr(self, 'translation_card', None),
-                    getattr(self, 'update_card', None),
-                )
-                if c is not None
-            ]
+            cards = []
+            for idx in range(self.cards_layout.count()):
+                item = self.cards_layout.itemAt(idx)
+                w = item.widget() if item is not None else None
+                if w is not None and not w.isHidden():
+                    cards.append(w)
 
             def _layout_at(target_vp_w: int, target_vp_h: int) -> None:
                 col_w = min(880, max(340, target_vp_w - 8))
@@ -1131,6 +1125,7 @@ class SettingsStudioView(QObject):
         self.lbl_cache_status.show()
         self.lbl_cache_status.style().unpolish(self.lbl_cache_status)
         self.lbl_cache_status.style().polish(self.lbl_cache_status)
+        self._sync_scroll_geometry()
 
     def _on_clean_cache_clicked(self) -> None:
         from core.cache_manager import cleanup_safe_cache, format_bytes_human

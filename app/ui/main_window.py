@@ -82,10 +82,14 @@ class InternalMediaPlayer(QObject):
         
     def refresh_audio_output(self):
         device = QMediaDevices.defaultAudioOutput()
+        if device.isNull():
+            return
         print("🔊 Switching audio device:", device.description())
         volume = self.audio_output.volume()
+        muted = self.audio_output.isMuted()
         self.audio_output.setDevice(device)
         self.audio_output.setVolume(volume)
+        self.audio_output.setMuted(muted)
     
 class MainWindow(QMainWindow):
     def __init__(self, subtitle_manager, job_manager, media_library, media_player=None):
@@ -426,7 +430,8 @@ class MainWindow(QMainWindow):
         tmr = getattr(self, "_win_mixer_timer", None)
         if mem is None or tmr is None or not mem.has_pending_restore():
             return
-        self._win_mixer_retry_left = 10
+        # Bounded retry window (~2.5s total) — never poll Windows Core Audio COM continuously during playback.
+        self._win_mixer_retry_left = 5
         if not tmr.isActive():
             tmr.start(250)
 
@@ -435,17 +440,19 @@ class MainWindow(QMainWindow):
         tmr = getattr(self, "_win_mixer_timer", None)
         if mem is None:
             return
-        mem.restore_if_reset()
+        mem.restore_if_reset(min_interval_sec=0.4)
         if mem.has_pending_restore() and self._win_mixer_retry_left > 0 and tmr is not None:
             self._win_mixer_retry_left -= 1
-            tmr.start(550)
+            tmr.start(500)
 
     def _on_playback_position_for_mixer(self, pos_ms: int, *_args):
-        if int(pos_ms or 0) <= 0:
+        # Only probe during the brief bounded start window; 0 COM calls in steady-state playback!
+        if int(pos_ms or 0) <= 0 or getattr(self, "_win_mixer_retry_left", 0) <= 0:
             return
         mem = getattr(self, "_win_mixer_memory", None)
         if mem is not None and mem.has_pending_restore():
-            mem.restore_if_reset()
+            self._win_mixer_retry_left = max(0, int(self._win_mixer_retry_left) - 1)
+            mem.restore_if_reset(min_interval_sec=0.5)
 
     def _on_offline_playback_state_for_mixer(self, state):
         mem = getattr(self, "_win_mixer_memory", None)
@@ -1543,7 +1550,6 @@ class MainWindow(QMainWindow):
         self.foryou_page.repeat_toggled.connect(self._on_foryou_repeat_toggled)
         self.playback_bar.shuffle_clicked.connect(self.toggle_global_shuffle)
         self.playback_bar.repeat_cycle_requested.connect(self.cycle_repeat_mode)
-        self.playback_bar.playback_rate_changed.connect(self.change_playback_speed)
         self.playback_bar.favorite_toggled.connect(self.toggle_current_favorite)
         self.playback_bar.add_to_playlist_clicked.connect(self.open_current_add_to_playlist_menu)
         player.durationChanged.connect(self._apply_pending_resume_seek)
@@ -3172,6 +3178,10 @@ class MainWindow(QMainWindow):
         self.subsettings_panel.show()
         self.subsettings_panel.raise_()
         self.subsettings_panel.activateWindow()
+        if self._is_on_youtube_online_tab():
+            yt = getattr(self, "youtube_online_page", None)
+            if yt is not None and not getattr(yt, "_shutting_down", False):
+                QTimer.singleShot(30, yt.sync_floating_overlays)
     
     def set_app_controller(self, controller):
         # 1. Gắn Controller & Signal
@@ -3500,6 +3510,9 @@ class MainWindow(QMainWindow):
         full_data = self.load_full_config()
         full_data['appearance'] = self.config
         write_json_atomic(self.settings_file, full_data, indent=4, ensure_ascii=False)
+        yt = getattr(self, "youtube_online_page", None)
+        if yt is not None and not getattr(yt, "_shutting_down", False) and hasattr(yt, "apply_subtitle_style"):
+            yt.apply_subtitle_style(dict(getattr(self, "config", {}) or {}))
             
     def update_media_grid(self, media_items):
         if not media_items:
@@ -4104,87 +4117,95 @@ class MainWindow(QMainWindow):
             if hasattr(sub, 'set_anchor_rect'): sub.set_anchor_rect(None)
 
         # ===============================================================
-        # BƯỚC 1 & 2: LOGIC UI
+        # BƯỚC 1 & 2: LOGIC UI (khóa repaint nguyên tử khi vào/ra YouTube để chống chớp/nhảy khung)
         # ===============================================================
-        # 1. Chuyển trang
-        self.content_stack.setCurrentIndex(index)
-
-        # 👉 GHI NHỚ TRANG HIỆN TẠI (CỰC KỲ QUAN TRỌNG)
-        if index == 1:
-            self.current_page = 'for_you'
-        else:
-            self.current_page = 'normal'
-
-        # 2. Xử lý Ẩn/Hiện Toolbar và Playback Bar
-        is_foryou = (index == 1)
-        if is_foryou:
-            if not self.isMaximized():
-                self._normal_geometry = self.geometry()
-                self._normal_window_state = self.windowState()
-            self.top_toolbar_container.hide()
-            self.showMaximized()
-            if hasattr(self, 'sidebar_container'):
-                if index == 7:
-                    self.sidebar_container.hide()
-                else:
-                    self.sidebar_container.show()
-            if hasattr(self, 'grid_main_page') and self.grid_main_page.layout() is not None:
-                if index == 7:
-                    self.grid_main_page.layout().setContentsMargins(0, 0, 0, 0)
-                else:
-                    self.grid_main_page.layout().setContentsMargins(20, 18, 20, 16)
-            if hasattr(self, 'playback_bar'):
-                if index == 7 or getattr(self, "_workspace_mode", "both") == "online":
-                    self.playback_bar.hide()
-                else:
-                    self.playback_bar.show()
-            if hasattr(self, 'ai_progress_bar') and self.ai_progress_bar._state != 'idle':
-                self.ai_progress_bar.show()
-        else:
-            if self._normal_geometry is not None:
-                self.setWindowState(self._normal_window_state)
-                self.setGeometry(self._normal_geometry)
-            # Chỉ hiện thanh mở thư mục & tìm kiếm chung tại Trang chủ (0) và Thư viện (2)
-            if index in (0, 2):
-                self.top_toolbar_container.show()
+        atomic_yt_switch = (index == 7 or prev_index == 7)
+        if atomic_yt_switch:
+            self.setUpdatesEnabled(False)
+        try:
+            # 👉 GHI NHỚ TRANG HIỆN TẠI (CỰC KỲ QUAN TRỌNG)
+            if index == 1:
+                self.current_page = 'for_you'
             else:
+                self.current_page = 'normal'
+
+            # 1. Xử lý Ẩn/Hiện Toolbar, Sidebar, Margin và Playback Bar TRƯỚC khi đổi stack
+            # để trang YouTube hiện ra ngay ở kích thước thật cuối cùng (0 khung nhảy/chụp).
+            is_foryou = (index == 1)
+            if is_foryou:
+                if not self.isMaximized():
+                    self._normal_geometry = self.geometry()
+                    self._normal_window_state = self.windowState()
                 self.top_toolbar_container.hide()
-            if hasattr(self, 'sidebar_container'):
-                if index == 7:
-                    self.sidebar_container.hide()
+                self.showMaximized()
+                if hasattr(self, 'sidebar_container'):
+                    if index == 7:
+                        self.sidebar_container.hide()
+                    else:
+                        self.sidebar_container.show()
+                if hasattr(self, 'grid_main_page') and self.grid_main_page.layout() is not None:
+                    if index == 7:
+                        self.grid_main_page.layout().setContentsMargins(0, 0, 0, 0)
+                    else:
+                        self.grid_main_page.layout().setContentsMargins(20, 18, 20, 16)
+                if hasattr(self, 'playback_bar'):
+                    if index == 7 or getattr(self, "_workspace_mode", "both") == "online":
+                        self.playback_bar.hide()
+                    else:
+                        self.playback_bar.show()
+                if hasattr(self, 'ai_progress_bar') and self.ai_progress_bar._state != 'idle':
+                    self.ai_progress_bar.show()
+            else:
+                if self._normal_geometry is not None:
+                    self.setWindowState(self._normal_window_state)
+                    self.setGeometry(self._normal_geometry)
+                # Chỉ hiện thanh mở thư mục & tìm kiếm chung tại Trang chủ (0) và Thư viện (2)
+                if index in (0, 2):
+                    self.top_toolbar_container.show()
                 else:
-                    self.sidebar_container.show()
-            if hasattr(self, 'grid_main_page') and self.grid_main_page.layout() is not None:
-                if index == 7:
-                    self.grid_main_page.layout().setContentsMargins(0, 0, 0, 0)
-                else:
-                    self.grid_main_page.layout().setContentsMargins(20, 18, 20, 16)
-            if hasattr(self, 'playback_bar'):
-                if index == 7 or getattr(self, "_workspace_mode", "both") == "online":
-                    self.playback_bar.hide()
-                else:
-                    self.playback_bar.show()
-            if hasattr(self, 'ai_progress_bar') and self.ai_progress_bar._state != 'idle':
-                self.ai_progress_bar.show()
+                    self.top_toolbar_container.hide()
+                if hasattr(self, 'sidebar_container'):
+                    if index == 7:
+                        self.sidebar_container.hide()
+                    else:
+                        self.sidebar_container.show()
+                if hasattr(self, 'grid_main_page') and self.grid_main_page.layout() is not None:
+                    if index == 7:
+                        self.grid_main_page.layout().setContentsMargins(0, 0, 0, 0)
+                    else:
+                        self.grid_main_page.layout().setContentsMargins(20, 18, 20, 16)
+                if hasattr(self, 'playback_bar'):
+                    if index == 7 or getattr(self, "_workspace_mode", "both") == "online":
+                        self.playback_bar.hide()
+                    else:
+                        self.playback_bar.show()
+                if hasattr(self, 'ai_progress_bar') and self.ai_progress_bar._state != 'idle':
+                    self.ai_progress_bar.show()
 
-        # ===============================================================
-        # BƯỚC 3: ĐIỀU HƯỚNG
-        # ===============================================================
-        if hasattr(self, 'content_ctrl'):
-            if index == 0: self.content_ctrl.switch_to_home()
-            elif index == 1: self.content_ctrl.switch_to_foryou()
-            elif index == 2: self.content_ctrl.switch_to_library()
-            elif index == 3: self.content_ctrl.switch_to_download()
-            elif index == 4: self.content_ctrl.switch_to_settings()
-            elif index == 5: self.content_ctrl.switch_to_collections()
-            elif index == 6: self.content_ctrl.switch_to_history()
-            elif index == 7: self.content_ctrl.switch_to_youtube_online()
+            # 2. Chuyển trang
+            self.content_stack.setCurrentIndex(index)
 
-        # 4. Cập nhật vị trí video & sub
-        if index == 1:
-            self.manage_video_state("normal")            
-        else:
-            self.manage_video_state("mini")
+            # ===============================================================
+            # BƯỚC 3: ĐIỀU HƯỚNG
+            # ===============================================================
+            if hasattr(self, 'content_ctrl'):
+                if index == 0: self.content_ctrl.switch_to_home()
+                elif index == 1: self.content_ctrl.switch_to_foryou()
+                elif index == 2: self.content_ctrl.switch_to_library()
+                elif index == 3: self.content_ctrl.switch_to_download()
+                elif index == 4: self.content_ctrl.switch_to_settings()
+                elif index == 5: self.content_ctrl.switch_to_collections()
+                elif index == 6: self.content_ctrl.switch_to_history()
+                elif index == 7: self.content_ctrl.switch_to_youtube_online()
+
+            # 4. Cập nhật vị trí video & sub
+            if index == 1:
+                self.manage_video_state("normal")
+            else:
+                self.manage_video_state("mini")
+        finally:
+            if atomic_yt_switch:
+                self.setUpdatesEnabled(True)
             
     
     def sync_to_foryou(self, media_item):
@@ -4688,9 +4709,12 @@ class MainWindow(QMainWindow):
 
         print("🎧 Audio Output Changed")
 
-        # đổi output của Qt
+        # đổi output của Qt (Offline + YouTube Online Direct/Lite)
         if hasattr(self.media_player, "refresh_audio_output"):
             self.media_player.refresh_audio_output()
+        yt = getattr(self, "youtube_online_page", None)
+        if yt is not None and hasattr(getattr(yt, "player", None), "refresh_audio_output"):
+            yt.player.refresh_audio_output()
 
         # Chỉ khởi động lại WASAPI loopback nếu thực sự đang bật capture PCM
         # (không gọi RestartEngine vì sẽ nhân bản delegate SMTC trên HWND).

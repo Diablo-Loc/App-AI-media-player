@@ -569,6 +569,39 @@ class YouTubeOnlinePlaybackController(QObject):
             else:
                 logger.warning("Online Hi-Fi op (%s) failed: %s", kind, err)
 
+    def _sync_qt_player_audio_output(self, attach: bool) -> None:
+        """Detach Qt Shared WASAPI sink when Hi-Fi engine or direct-dual audio player owns sound."""
+        try:
+            current = self._qt_player.audioOutput()
+            if attach:
+                if current is not self._qt_audio:
+                    self._qt_player.setAudioOutput(self._qt_audio)
+            else:
+                if current is not None:
+                    self._qt_player.setAudioOutput(None)
+        except Exception:
+            pass
+
+    def refresh_audio_output(self) -> None:
+        """Follow Windows default audio device hotplug cleanly for Qt Shared/Direct outputs."""
+        try:
+            device = QMediaDevices.defaultAudioOutput()
+        except Exception:
+            return
+        if device.isNull():
+            return
+        for out in (getattr(self, "_qt_audio", None), getattr(self, "_qt_direct_audio_out", None)):
+            if out is None:
+                continue
+            try:
+                vol = out.volume()
+                muted = out.isMuted()
+                out.setDevice(device)
+                out.setVolume(vol)
+                out.setMuted(muted)
+            except Exception:
+                pass
+
     def _on_hifi_op_completed(self, gen: int, status: dict, stream_obj: ResolvedStream | None, err_str: str) -> None:
         if gen != self._op_gen or self._stream is None:
             return
@@ -579,6 +612,7 @@ class YouTubeOnlinePlaybackController(QObject):
                 fallback_url = stream_obj.progressive_url or stream_obj.audio_url
                 if fallback_url:
                     self._using_hifi = False
+                    self._sync_qt_player_audio_output(True)
                     self._qt_audio.setMuted(self._muted)
                     self._qt_audio.setVolume(self._volume)
                     if not self._qt_player.source().isValid():
@@ -736,6 +770,7 @@ class YouTubeOnlinePlaybackController(QObject):
         pos_ms = max(0, int(start_ms))
         self._last_pos_ms = pos_ms
         self._eof_emitted = False
+        self._error_recovery_stream = None
         self._seek_settle_until = time.monotonic() + 2.0
         self._buf_since_mono = 0.0
         self._hifi_profile_dirty = False
@@ -782,6 +817,7 @@ class YouTubeOnlinePlaybackController(QObject):
                     self.error_occurred.emit("Không tìm thấy luồng âm thanh khả dụng.")
                     return
                 self._using_hifi = False
+                self._sync_qt_player_audio_output(True)
                 self._qt_audio.setMuted(self._muted)
                 self._qt_audio.setVolume(self._volume)
                 self._qt_player.setSource(QUrl(fallback_url))
@@ -798,7 +834,8 @@ class YouTubeOnlinePlaybackController(QObject):
             if v_info and v_info.get("url"):
                 self._active_quality = q_label
                 if hifi_ok:
-                    # Dual-stream mode: Video via QtMultimedia (muted) + Hi-Fi Audio via 64-bit WASAPI!
+                    # Dual-stream mode: detach Qt audio sink so Video player never holds a competing Shared WASAPI IAudioClient3!
+                    self._sync_qt_player_audio_output(False)
                     self._qt_audio.setMuted(True)
                     self._qt_player.setSource(QUrl(str(v_info["url"])))
                     self._set_qt_rate_if_needed(self._qt_player, self._playback_rate)
@@ -823,6 +860,7 @@ class YouTubeOnlinePlaybackController(QObject):
                     self._using_hifi = False
                     if prefer_single_prog and (is_muxed or stream.progressive_url):
                         prog_url = v_url if is_muxed else str(stream.progressive_url)
+                        self._sync_qt_player_audio_output(True)
                         self._qt_audio.setMuted(self._muted)
                         self._qt_audio.setVolume(self._volume)
                         self._qt_player.setSource(QUrl(prog_url))
@@ -839,6 +877,7 @@ class YouTubeOnlinePlaybackController(QObject):
                         # Native dual Qt streams: prefer M4A (MP4 sidx) for ~0.28s lockstep seeking with MP4 video!
                         direct_audio_url = stream.audio_m4a_url or stream.audio_url
                         self._using_direct_dual = True
+                        self._sync_qt_player_audio_output(False)
                         self._qt_audio.setMuted(True)
                         self._qt_player.setSource(QUrl(v_url))
                         self._set_qt_rate_if_needed(self._qt_player, self._playback_rate)
@@ -855,6 +894,7 @@ class YouTubeOnlinePlaybackController(QObject):
                             f"Ultra-Lite · {q_label}" if self._ultra_lite else f"Direct Audio · {q_label} · Lite"
                         )
                     else:
+                        self._sync_qt_player_audio_output(True)
                         self._qt_audio.setMuted(self._muted)
                         self._qt_audio.setVolume(self._volume)
                         self._qt_player.setSource(QUrl(v_url))
@@ -1293,6 +1333,10 @@ class YouTubeOnlinePlaybackController(QObject):
     def _on_clock_tick(self) -> None:
         if not self._is_playing or self._is_paused:
             return
+        if self._stream is not None and getattr(self, "_error_recovery_stream", None) is self._stream:
+            # Mid-recovery after -10054/ResourceError: keep buffering spinner and never re-play the dead socket!
+            self._emit_buffering_state(True)
+            return
         now_m = time.monotonic()
         pos_ms = self.position_ms()
         dur_ms = self.duration_ms()
@@ -1507,13 +1551,50 @@ class YouTubeOnlinePlaybackController(QObject):
                 self.state_changed.emit(False)
                 self.track_ended.emit()
 
+    def _trigger_stream_recovery_once(self, source_label: str, error_string: str) -> None:
+        """Stop dead Qt demuxer immediately on -10054/ResourceError and request one clean in-place stream refresh."""
+        stream = self._stream
+        if stream is None:
+            return
+        if getattr(self, "_error_recovery_stream", None) is stream:
+            # Already recovering this broken stream — silence subsequent corrupt-packet demuxer spam!
+            return
+        self._error_recovery_stream = stream
+        self._last_pos_ms = max(self._last_pos_ms, self.position_ms())
+        # Immediately stop & detach broken Qt demuxer(s) so FFmpeg closes the dead TCP socket right away
+        try:
+            if self._qt_player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
+                self._qt_player.stop()
+            if self._qt_player.source().isValid():
+                self._qt_player.setSource(QUrl())
+        except Exception:
+            pass
+        da_pl = getattr(self, "_qt_direct_audio_player", None)
+        if da_pl is not None:
+            try:
+                if da_pl.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
+                    da_pl.stop()
+                if da_pl.source().isValid():
+                    da_pl.setSource(QUrl())
+            except Exception:
+                pass
+        self._emit_buffering_state(True)
+        logger.warning(
+            "Online %s ResourceError (%s) at %dms -> stopping dead demuxer & requesting stream refresh",
+            source_label,
+            error_string,
+            self._last_pos_ms,
+        )
+        self.stream_recovery_needed.emit(stream.video_id)
+
     def _on_direct_audio_error(self, error, error_string: str) -> None:
-        if self._using_direct_dual and error_string:
+        if not (self._using_direct_dual and error_string):
+            return
+        if self._stream is not None and error == QMediaPlayer.Error.ResourceError:
+            self._trigger_stream_recovery_once("Direct Audio", error_string)
+        else:
             logger.warning("Online Direct Audio error (%s)", error_string)
-            if self._stream is not None and error == QMediaPlayer.Error.ResourceError:
-                self.stream_recovery_needed.emit(self._stream.video_id)
-            else:
-                self.error_occurred.emit(error_string)
+            self.error_occurred.emit(error_string)
 
     def _on_qt_media_status(self, status) -> None:
         if (
@@ -1559,16 +1640,15 @@ class YouTubeOnlinePlaybackController(QObject):
             self.track_ended.emit()
 
     def _on_qt_error(self, error, error_string: str) -> None:
+        if self._stream is not None and error == QMediaPlayer.Error.ResourceError:
+            if (self._using_hifi or self._using_direct_dual) and not self._audio_only:
+                self._trigger_stream_recovery_once("video", error_string)
+                return
+            if not self._using_hifi and not self._using_direct_dual:
+                self._trigger_stream_recovery_once("stream", error_string)
+                return
         if not self._using_hifi and not self._using_direct_dual and error_string:
             self.error_occurred.emit(error_string)
-        elif (
-            (self._using_hifi or self._using_direct_dual)
-            and not self._audio_only
-            and self._stream is not None
-            and error == QMediaPlayer.Error.ResourceError
-        ):
-            logger.warning("Online video ResourceError (%s) -> requesting automatic stream refresh", error_string)
-            self.stream_recovery_needed.emit(self._stream.video_id)
 
     def stop(self, release_exclusive: bool = True, *, sync: bool = False) -> None:
         self._clock_timer.stop()

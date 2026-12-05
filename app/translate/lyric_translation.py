@@ -97,6 +97,7 @@ def lyric_translation_system_prompt(song_title: str = "", has_reference: bool = 
         parts.append("Nếu có phần THAM CHIẾU ĐÃ XÁC MINH, mỗi dòng chỉ áp dụng cho đúng ID tương ứng và có thể dùng để sửa lỗi nhận diện của câu đó.")
     parts.extend([
         "Dịch đầy đủ từng câu sang tiếng Anh và tiếng Việt, đúng nghĩa, tự nhiên, mượt và có chất lyric.",
+        "Cột English translation luôn phải viết bằng tiếng Anh (không chép nguyên văn chữ Hàn/Nhật/Trung khi lời gốc không phải tiếng Anh).",
         "Không bịa thêm nội dung không có căn cứ từ lời máy, ngữ cảnh hoặc tham chiếu cùng ID.",
         "Trả đúng một dòng cho mỗi câu theo dạng: ID===English translation===Vietnamese translation. Giữ nguyên ID và không thêm giải thích hay markdown.",
     ])

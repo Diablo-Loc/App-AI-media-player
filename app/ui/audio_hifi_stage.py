@@ -332,7 +332,7 @@ class AudioHiFiStage(QWidget):
         lbl.setStyleSheet(
             f"QLabel {{ color: {fg}; background: {bg}; border: 1px solid {border}; "
             "border-radius: 12px; padding: 5px 12px; font-family: 'Segoe UI', Consolas, sans-serif; "
-            "font-size: 12px; font-weight: 600; }}"
+            "font-size: 12px; font-weight: 600; }"
         )
         lbl.hide()
         return lbl

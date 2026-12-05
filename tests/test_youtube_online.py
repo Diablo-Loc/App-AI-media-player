@@ -992,20 +992,85 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
 
     def test_ai_ipc_compaction_worker_factory_and_memory_trim(self):
         from types import SimpleNamespace
+        from subtitle.model import Subtitle, SubtitleLine
         from core.youtube_online_client import (
+            OnlineSubtitleTrack,
+            YouTubeOnlineClient,
             _compact_ai_segments_for_ipc,
             create_youtube_ai_worker,
+            load_cached_ai_subtitles,
+            parse_xml_subtitles,
+            save_cached_ai_subtitles,
+            serialize_ai_segments_to_cues,
             trim_process_memory,
         )
 
-        # Compact segments contain only pure Python primitives (no Subtitle/numpy objects leaking to main process)
+        # Compact segments handle BOTH real Subtitle(top/middle/bottom) from run_ai_pipeline AND legacy dicts/objects
+        real_sub = Subtitle(
+            start=12.5,
+            end=15.75,
+            top=SubtitleLine(text="夜に駆ける", lang="ja", style="JP"),
+            middle=SubtitleLine(text="Racing into the night", lang="en", style="EN"),
+            bottom=SubtitleLine(text="Chạy vào màn đêm", lang="vi", style="VI"),
+        )
         fake_obj = SimpleNamespace(start=1.25, end=3.5, orig="Hello", en="Hello", vi="Xin chào", phonetic="")
-        compacted = _compact_ai_segments_for_ipc([fake_obj, {"start": 4.0, "end": 6.0, "text": "World"}])
-        self.assertEqual(len(compacted), 2)
+        compacted = _compact_ai_segments_for_ipc([fake_obj, {"start": 4.0, "end": 6.0, "text": "World"}, real_sub])
+        self.assertEqual(len(compacted), 3)
         self.assertEqual(compacted[0]["orig"], "Hello")
         self.assertEqual(compacted[0]["vi"], "Xin chào")
         self.assertIs(type(compacted[0]["start"]), float)
         self.assertEqual(compacted[1]["orig"], "World")
+        self.assertEqual(compacted[2]["start"], 12.5)
+        self.assertEqual(compacted[2]["end"], 15.75)
+        self.assertEqual(compacted[2]["orig"], "夜に駆ける")
+        self.assertEqual(compacted[2]["en"], "Racing into the night")
+        self.assertEqual(compacted[2]["vi"], "Chạy vào màn đêm")
+
+        # End-to-end Subtitle -> IPC compact -> serialize -> disk cache save/load roundtrip preserves exact ms & translations
+        cues = serialize_ai_segments_to_cues([compacted[2]])
+        self.assertEqual(len(cues), 1)
+        self.assertEqual(cues[0].start_ms, 12500)
+        self.assertEqual(cues[0].end_ms, 15750)
+        with tempfile.TemporaryDirectory() as td:
+            with patch("core.youtube_online_client.online_ai_sub_cache_dir", return_value=Path(td)):
+                save_cached_ai_subtitles("dQw4w9WgXcQ", cues, title="Test Song")
+                reloaded = load_cached_ai_subtitles("dQw4w9WgXcQ")
+                self.assertEqual(len(reloaded), 1)
+                self.assertEqual(reloaded[0].start_ms, 12500)
+                self.assertEqual(reloaded[0].end_ms, 15750)
+                self.assertEqual(reloaded[0].orig, "夜に駆ける")
+                self.assertEqual(reloaded[0].en, "Racing into the night")
+                self.assertEqual(reloaded[0].vi, "Chạy vào màn đêm")
+
+        # XML srv3 & legacy transcript CC parsers + json3 -> vtt fallback in fetch_subtitle_cues
+        srv3_xml = '<timedtext format="3"><body><p t="1500" d="2200"><s>Hello </s><s>YouTube</s></p></body></timedtext>'
+        cues_srv3 = parse_xml_subtitles(srv3_xml)
+        self.assertEqual(len(cues_srv3), 1)
+        self.assertEqual(cues_srv3[0].start_ms, 1500)
+        self.assertEqual(cues_srv3[0].text, "Hello YouTube")
+
+        legacy_xml = '<transcript><text start="2.5" dur="3.0">Xin ch&amp;agrave;o</text></transcript>'
+        cues_leg = parse_xml_subtitles(legacy_xml)
+        self.assertEqual(len(cues_leg), 1)
+        self.assertEqual(cues_leg[0].start_ms, 2500)
+
+        client = YouTubeOnlineClient()
+        seen_urls = []
+        class _FakeResp:
+            def __init__(self, txt): self.text = txt
+            def raise_for_status(self): pass
+        class _FakeSess:
+            def get(self, url, timeout=10.0):
+                seen_urls.append(url)
+                if "fmt=json3" in url:
+                    return _FakeResp("")
+                return _FakeResp("WEBVTT\n\n00:00:01.000 --> 00:00:03.500\nFallback VTT line\n")
+        with patch.object(client, "_get_session", return_value=_FakeSess()):
+            trk = OnlineSubtitleTrack(lang_code="vi", label="Tiếng Việt", url="https://www.youtube.com/api/timedtext?v=abc&fmt=json3", ext="json3")
+            cc_cues = client.fetch_subtitle_cues(trk)
+            self.assertEqual(len(cc_cues), 1)
+            self.assertEqual(cc_cues[0].text, "Fallback VTT line")
+            self.assertTrue(any("fmt=vtt" in u for u in seen_urls))
 
         # Both skip_translate=False and skip_translate=True return isolated reap-safe workers
         w_full = create_youtube_ai_worker("yt_test1", "in.opus", "out", skip_translate=False)
@@ -1015,8 +1080,18 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
         self.assertTrue(hasattr(w_full, "_cleanup_process"))
         self.assertTrue(hasattr(w_only, "_cleanup_process"))
 
-        # trim_process_memory is safe on Windows
+        # trim_process_memory is safe on Windows and never evicts live video/WASAPI pages by default
         trim_process_memory()
+
+        # Frozen EXE root resolution for local Whisper models & NVIDIA DLLs
+        import sys as _sys
+        from ai import pipeline as ai_pipeline_mod
+        with patch.object(_sys, "frozen", True, create=True), \
+             patch.object(_sys, "executable", r"C:\Program Files\BoTube\BoTube.exe"):
+            self.assertEqual(ai_pipeline_mod._resolve_app_root(), r"C:\Program Files\BoTube")
+        with patch.object(_sys, "frozen", False, create=True):
+            dev_root = Path(ai_pipeline_mod._resolve_app_root()).resolve()
+            self.assertTrue((dev_root / "app" / "ai" / "pipeline.py").is_file())
 
     def test_smtc_media_keys_zero_vol_persistence_stage_sizing_and_settings_sync(self):
         import weakref
@@ -2237,6 +2312,104 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
         iss_src = (repo_root / "packaging" / "BoTube_Setup.iss").read_text(encoding="utf-8")
         self.assertIn('AppUserModelID: "BoTube.MediaPlayer.1"', iss_src)
         self.assertTrue((repo_root / "packaging" / "file_version_info.txt").is_file())
+
+    def test_youtube_subtitle_overlay_ownership_live_mode_sync_and_demux_recovery_debounce(self):
+        from PySide6.QtMultimedia import QMediaPlayer
+        from PySide6.QtWidgets import QApplication
+        from subtitle.mode import SubtitleMode
+        from translate.lyric_translation import lyric_translation_system_prompt
+
+        # 1. Translation prompt explicitly keeps column 2 in English even on mixed-language songs
+        prompt = lyric_translation_system_prompt("BTS - I NEED U", has_reference=True)
+        self.assertIn("English translation luôn phải viết bằng tiếng Anh", prompt)
+        self.assertLess(len(prompt), 1300)
+
+        # 2. Live YouTube floating subtitle ownership, popup immunity, mode sync & -10054 recovery debounce
+        with tempfile.TemporaryDirectory(prefix="botube-yt-sub-sync-") as yt_store_td, \
+             patch("core.youtube_online_client.storage_dir", return_value=Path(yt_store_td)), \
+             patch("ui.main_window.storage_dir", return_value=Path(yt_store_td)), \
+             isolated_window() as (window, _tmp):
+            window.resize(1280, 800)
+            window.show()
+            window.handle_sidebar_click(window.sidebar.item(6))
+            pump(60)
+            yt = window.youtube_online_page
+            yt._show_view(yt.VIEW_WATCH, record_nav=False)
+            pump(40)
+
+            # Floating overlays must be OS-owned by MainWindow so clicks NEVER bury subtitles
+            self.assertIs(yt.yt_sub_layer.parentWidget(), window)
+            self.assertIs(yt.lbl_sub_overlay.parentWidget(), window)
+            self.assertIs(yt.stage_spinner.parentWidget(), window)
+            self.assertIs(yt.stage_hud.parentWidget(), window)
+
+            # Load sample Korean/English/Vietnamese AI cues and position inside cue #0
+            yt._ai_cues = [
+                OnlineSubtitleCue(
+                    start_ms=1000,
+                    end_ms=5000,
+                    text="떨어진 날",
+                    orig="떨어진 날",
+                    en="The day I fell",
+                    vi="Ngày tôi rơi xuống",
+                )
+            ]
+            yt._ai_cues_vid = "jjskoRh8GTE"
+            idx_ai = yt.combo_sub_mode.findData("ai_botube")
+            yt.combo_sub_mode.blockSignals(True)
+            yt.combo_sub_mode.setCurrentIndex(idx_ai)
+            yt.combo_sub_mode.blockSignals(False)
+            yt.player._last_pos_ms = 2500
+            with patch.object(yt.player, "position_ms", return_value=2500):
+                yt._apply_ai_cues_for_mode("ai_botube")
+                pump(30)
+                self.assertTrue(yt._can_show_floating_subtitle())
+
+                # Opening Subtitle Settings or a child QComboBox popup must NEVER hide YouTube subtitles!
+                window.toggle_subsettings_panel()
+                pump(30)
+                with patch.object(window, "isActiveWindow", return_value=False), \
+                     patch.object(QApplication, "activeWindow", return_value=window.subsettings_panel.combo_mode), \
+                     patch.object(QApplication, "activePopupWidget", return_value=window.subsettings_panel):
+                    self.assertTrue(yt._can_show_floating_subtitle())
+
+                # Live SubtitleMode changes must sync IMMEDIATELY onto yt_sub_layer text
+                window._update_mode(SubtitleMode.VI)
+                self.assertEqual(yt.yt_sub_layer.mode, SubtitleMode.VI)
+                self.assertEqual(yt.yt_sub_layer.text().strip(), "Ngày tôi rơi xuống")
+                self.assertFalse(yt.yt_sub_layer.isHidden())
+
+                window._update_mode(SubtitleMode.JP_VI)
+                self.assertEqual(yt.yt_sub_layer.mode, SubtitleMode.JP_VI)
+                self.assertIn("떨어진 날", yt.yt_sub_layer.text())
+                self.assertIn("Ngày tôi rơi xuống", yt.yt_sub_layer.text())
+
+                window._update_mode(SubtitleMode.EN_VI)
+                self.assertEqual(yt.yt_sub_layer.mode, SubtitleMode.EN_VI)
+                self.assertIn("The day I fell", yt.yt_sub_layer.text())
+                self.assertIn("Ngày tôi rơi xuống", yt.yt_sub_layer.text())
+
+                window._update_mode(SubtitleMode.OFF)
+                self.assertEqual(yt.yt_sub_layer.mode, SubtitleMode.OFF)
+                self.assertTrue(yt.yt_sub_layer.isHidden())
+                window.subsettings_panel.hide()
+
+            # 3. Repeated -10054 ResourceError floods from dead Qt demuxer must trigger recovery EXACTLY ONCE
+            fake_stream = ResolvedStream(video_id="jjskoRh8GTE", title="I NEED U")
+            yt.player._stream = fake_stream
+            yt.player._using_direct_dual = True
+            yt.player._using_hifi = False
+            yt.player._audio_only = False
+            yt.player._error_recovery_stream = None
+            recovered_vids: list[str] = []
+            yt.player.stream_recovery_needed.connect(recovered_vids.append)
+            try:
+                for _ in range(15):
+                    yt.player._on_qt_error(QMediaPlayer.Error.ResourceError, "Demuxing failed")
+                    yt.player._on_direct_audio_error(QMediaPlayer.Error.ResourceError, "Demuxing failed")
+            finally:
+                yt.player.stream_recovery_needed.disconnect(recovered_vids.append)
+            self.assertEqual(recovered_vids, ["jjskoRh8GTE"])
 
 
 if __name__ == "__main__":
