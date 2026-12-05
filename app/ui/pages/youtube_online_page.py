@@ -48,6 +48,7 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QGuiApplication,
+    QIcon,
     QImage,
     QLinearGradient,
     QPainter,
@@ -131,2931 +132,33 @@ logger = logging.getLogger(__name__)
 
 _RE_DESC_TS = re.compile(r"\b(\d{1,2}:\d{2}(?::\d{2})?)\b")
 
-# Strictly 2-ID scoped selectors (`#youtubeOnlineRoot #...`) beat `QWidget#applicationShell QPushButton/QLabel`
-# (specificity 202 vs 102) without ever modifying global design_system.py!
-YOUTUBE_PAGE_STYLE = """
-QWidget#youtubeOnlineRoot {
-    background: #0A0B0E;
-    color: #F4F5F7;
-    font-family: 'Segoe UI Variable', 'Segoe UI', 'Malgun Gothic', 'Meiryo UI', 'Microsoft YaHei UI', sans-serif;
-}
-QWidget#youtubeOnlineRoot QWidget#ytFullscreenPage {
-    background: #000000;
-}
-QWidget#youtubeOnlineRoot QScrollArea {
-    background: transparent;
-    border: none;
-}
-QWidget#youtubeOnlineRoot QWidget#ytScrollHost {
-    background: transparent;
-}
-QWidget#youtubeOnlineRoot QScrollBar:vertical {
-    background: transparent;
-    width: 7px;
-    margin: 4px 1px;
-}
-QWidget#youtubeOnlineRoot QScrollBar::handle:vertical {
-    background: rgba(255, 255, 255, 0.14);
-    min-height: 32px;
-    border-radius: 3px;
-}
-QWidget#youtubeOnlineRoot QScrollBar::handle:vertical:hover {
-    background: rgba(255, 255, 255, 0.28);
-}
-QWidget#youtubeOnlineRoot QScrollBar::add-line:vertical,
-QWidget#youtubeOnlineRoot QScrollBar::sub-line:vertical {
-    height: 0px;
-}
-QWidget#youtubeOnlineRoot QScrollBar::add-page:vertical,
-QWidget#youtubeOnlineRoot QScrollBar::sub-page:vertical {
-    background: transparent;
-}
 
-/* ---- Left Navigation Rail (Collapsible Enterprise Desktop Rail) ---- */
-QWidget#youtubeOnlineRoot QFrame#ytSubNav {
-    background: #0E1015;
-    border-right: 1px solid rgba(255, 255, 255, 0.06);
-}
-QWidget#youtubeOnlineRoot QLabel#ytRailSection {
-    color: #6E7585;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.9px;
-    padding: 8px 12px 2px 12px;
-    background: transparent;
-    border: none;
-}
-QWidget#youtubeOnlineRoot QFrame#ytRailDivider {
-    background: rgba(255, 255, 255, 0.06);
-    border: none;
-    max-height: 1px;
-    min-height: 1px;
-}
-QWidget#youtubeOnlineRoot QLabel#ytBrandText {
-    color: #F7F8FA;
-    font-size: 17px;
-    font-weight: 800;
-    letter-spacing: -0.3px;
-    background: transparent;
-    border: none;
-}
-QWidget#youtubeOnlineRoot QLabel#ytHifiPill {
-    background: rgba(54, 211, 153, 0.14);
-    color: #6CE6BE;
-    border: 1px solid rgba(54, 211, 153, 0.34);
-    border-radius: 5px;
-    font-size: 9px;
-    font-weight: 800;
-    letter-spacing: 0.5px;
-    padding: 0 5px;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytBackAppBtn {
-    background: rgba(255, 255, 255, 0.04);
-    color: #C7CCD6;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 9px;
-    padding: 0 11px;
-    font-size: 12.5px;
-    font-weight: 600;
-    text-align: left;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytBackAppBtn:hover {
-    background: rgba(255, 255, 255, 0.09);
-    color: #FFFFFF;
-    border-color: rgba(255, 255, 255, 0.16);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytNavTab {
-    background: transparent;
-    color: #A0A6B5;
-    border: none;
-    border-radius: 10px;
-    padding: 0 12px;
-    font-size: 13.5px;
-    font-weight: 600;
-    text-align: left;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytNavTab:hover {
-    background: rgba(255, 255, 255, 0.055);
-    color: #F4F5F7;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytNavTab:checked {
-    background: #1B1F29;
-    color: #FFFFFF;
-    font-weight: 700;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytNavTabWatch {
-    background: rgba(54, 211, 153, 0.08);
-    color: #77E0BE;
-    border: 1px solid rgba(54, 211, 153, 0.22);
-    border-radius: 10px;
-    padding: 0 12px;
-    font-size: 13px;
-    font-weight: 700;
-    text-align: left;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytNavTabWatch:hover {
-    background: rgba(54, 211, 153, 0.15);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytNavTabWatch:checked {
-    background: rgba(54, 211, 153, 0.20);
-    color: #A7F3DC;
-    border-color: rgba(119, 224, 190, 0.45);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytAccountBtn {
-    background: #14171F;
-    color: #E2E5EC;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
-    padding: 0 11px;
-    font-size: 12.5px;
-    font-weight: 600;
-    text-align: left;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytAccountBtn:hover {
-    background: #1C202B;
-    border-color: rgba(255, 255, 255, 0.18);
-    color: #FFFFFF;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytAccountBtn[connected="true"] {
-    background: rgba(20, 50, 41, 0.58);
-    color: #8CF0CF;
-    border: 1px solid rgba(74, 186, 148, 0.36);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytAccountBtn[connected="true"]:hover {
-    background: rgba(26, 66, 54, 0.78);
-    border-color: rgba(119, 224, 190, 0.62);
-}
-
-/* ---- Single Clean Top Command Bar ---- */
-QWidget#youtubeOnlineRoot QFrame#ytTopBar {
-    background: #0C0D12;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-QWidget#youtubeOnlineRoot QFrame#ytSearchShell {
-    background: #15171F;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 20px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytSearchShell[focused="true"] {
-    background: #181B24;
-    border: 1px solid rgba(119, 224, 190, 0.65);
-}
-QWidget#youtubeOnlineRoot QLineEdit#ytSearchInput {
-    background: transparent;
-    color: #F4F5F7;
-    border: none;
-    padding: 0 6px 0 14px;
-    font-size: 13.5px;
-    selection-background-color: #2A5B4D;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytSearchBtn {
-    background: rgba(255, 255, 255, 0.05);
-    border: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.07);
-    border-top-right-radius: 19px;
-    border-bottom-right-radius: 19px;
-    border-top-left-radius: 0px;
-    border-bottom-left-radius: 0px;
-    padding: 0;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytSearchBtn:hover {
-    background: rgba(255, 255, 255, 0.11);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytIconBtn {
-    background: transparent;
-    border: none;
-    border-radius: 9px;
-    padding: 4px;
-    color: #E2E5EC;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytIconBtn:hover {
-    background: rgba(255, 255, 255, 0.08);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytIconBtn:pressed {
-    background: rgba(255, 255, 255, 0.13);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytIconBtn:disabled {
-    color: #464C5B;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytToolBtn {
-    background: transparent;
-    color: #C7CCD6;
-    border: 1px solid transparent;
-    border-radius: 9px;
-    padding: 0 11px;
-    font-size: 12.5px;
-    font-weight: 600;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytToolBtn:hover {
-    background: rgba(255, 255, 255, 0.07);
-    color: #FFFFFF;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytAudioToggle {
-    background: #161922;
-    color: #D9DDE6;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 9px;
-    padding: 0 12px;
-    font-size: 12.5px;
-    font-weight: 600;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytAudioToggle:hover {
-    background: #1F232F;
-    border-color: rgba(255, 255, 255, 0.18);
-    color: #FFFFFF;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytAudioToggle:checked {
-    background: rgba(20, 56, 46, 0.82);
-    color: #84F0CD;
-    border: 1px solid rgba(74, 186, 148, 0.48);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytLiteToggle {
-    background: transparent;
-    color: #9DA4B4;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 9px;
-    padding: 0 11px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytLiteToggle:hover {
-    background: rgba(255, 255, 255, 0.06);
-    color: #F4F5F7;
-    border-color: rgba(255, 255, 255, 0.16);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytLiteToggle:checked {
-    background: rgba(245, 185, 66, 0.14);
-    color: #F7CA65;
-    border: 1px solid rgba(245, 185, 66, 0.45);
-    font-weight: 700;
-}
-
-/* ---- Topic Chips (YouTube 2026 Soft-Square Monochrome Contrast) ---- */
-QWidget#youtubeOnlineRoot QPushButton#ytChipBtn {
-    background: #171A22;
-    color: #CFD4DF;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 9px;
-    padding: 0 14px;
-    font-size: 12.5px;
-    font-weight: 600;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytChipBtn:hover {
-    background: #232734;
-    color: #FFFFFF;
-    border-color: rgba(255, 255, 255, 0.14);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytChipBtn:checked {
-    background: #F4F5F7;
-    color: #0A0B0E;
-    border: 1px solid #F4F5F7;
-    font-weight: 700;
-}
-
-/* ---- Borderless Hero-First Home Video Cards ---- */
-QWidget#youtubeOnlineRoot QFrame#ytCard {
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 14px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytCard:hover {
-    background: rgba(255, 255, 255, 0.042);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytThumbOverlayBtn {
-    background: rgba(10, 11, 14, 214);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 8px;
-    padding: 0;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytThumbOverlayBtn:hover {
-    background: rgba(24, 28, 38, 242);
-    border-color: rgba(119, 224, 190, 0.72);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytCardChannel {
-    background: transparent;
-    border: none;
-    color: #9DA3B2;
-    font-size: 12.5px;
-    font-weight: 500;
-    text-align: left;
-    padding: 0;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytCardChannel:hover {
-    color: #F4F5F7;
-}
-
-/* ---- Watch Stage, Cinema Transport & Restrained Action Controls ---- */
-QWidget#youtubeOnlineRoot QFrame#ytStageFrame {
-    background: #040507;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 14px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytWatchControls {
-    background: #101218;
-    border: 1px solid rgba(255, 255, 255, 0.065);
-    border-radius: 12px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytWatchControlsFS {
-    background: rgba(10, 11, 16, 232);
-    border: 1px solid rgba(255, 255, 255, 0.11);
-    border-radius: 14px;
-    margin: 0 24px 16px 24px;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytPlayCircle {
-    background: #F4F5F7;
-    color: #0A0B0E;
-    border: none;
-    border-radius: 19px;
-    padding: 0;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytPlayCircle:hover {
-    background: #FFFFFF;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytPlayCircle:pressed {
-    background: #D7DCE5;
-}
-QWidget#youtubeOnlineRoot QLabel#ytAudioBadge {
-    background: rgba(255, 255, 255, 0.045);
-    color: #8DE7CA;
-    border: 1px solid rgba(119, 224, 190, 0.24);
-    border-radius: 10px;
-    padding: 0 10px;
-    font-size: 11px;
-    font-weight: 600;
-}
-QWidget#youtubeOnlineRoot QLabel#ytAudioBadge[lite="true"] {
-    background: rgba(245, 185, 66, 0.10);
-    color: #F7CA65;
-    border: 1px solid rgba(245, 185, 66, 0.30);
-}
-QWidget#youtubeOnlineRoot QLabel#ytErrorBadge {
-    background: rgba(74, 21, 28, 0.85);
-    color: #FCA5A5;
-    border: 1px solid rgba(248, 113, 113, 0.42);
-    border-radius: 10px;
-    padding: 0 10px;
-    font-size: 11px;
-    font-weight: 700;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytSubscribeBtn {
-    background: #F4F5F7;
-    color: #0A0B0E;
-    border: none;
-    border-radius: 16px;
-    padding: 0 16px;
-    font-size: 12.5px;
-    font-weight: 700;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytSubscribeBtn:hover {
-    background: #E2E5EC;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytSubscribeBtn:checked {
-    background: #1B1E28;
-    color: #CFD4DF;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytSubscribeBtn:checked:hover {
-    background: #242836;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytActionPill {
-    background: #161922;
-    color: #DCE1EA;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 10px;
-    padding: 0 11px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytActionPill:hover {
-    background: #202432;
-    border-color: rgba(255, 255, 255, 0.15);
-    color: #FFFFFF;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytActionPill:checked {
-    background: rgba(68, 26, 40, 0.72);
-    color: #FF8FA8;
-    border: 1px solid rgba(255, 107, 139, 0.40);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytActionPill:disabled {
-    background: #111319;
-    color: #535A6B;
-    border: 1px solid rgba(255, 255, 255, 0.04);
-}
-QWidget#youtubeOnlineRoot QPushButton#ytDownloadPill {
-    background: rgba(20, 52, 43, 0.65);
-    color: #8BF0CE;
-    border: 1px solid rgba(119, 224, 190, 0.34);
-    border-radius: 10px;
-    padding: 0 12px;
-    font-size: 12px;
-    font-weight: 700;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytDownloadPill:hover {
-    background: rgba(27, 68, 56, 0.88);
-    border-color: rgba(119, 224, 190, 0.62);
-    color: #B6F7E2;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytPrimaryPill {
-    background: #F4F5F7;
-    color: #0A0B0E;
-    border: none;
-    border-radius: 10px;
-    padding: 0 14px;
-    font-size: 12.5px;
-    font-weight: 700;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytPrimaryPill:hover {
-    background: #77E0BE;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytWatchChanBtn {
-    background: transparent;
-    border: none;
-    color: #F4F5F7;
-    font-size: 14px;
-    font-weight: 700;
-    text-align: left;
-    padding: 0;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytWatchChanBtn:hover {
-    color: #77E0BE;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytDescToggle {
-    background: transparent;
-    border: none;
-    color: #8DE7CA;
-    font-size: 12px;
-    font-weight: 600;
-    text-align: left;
-    padding: 2px 0;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytDescToggle:hover {
-    color: #B6F7E2;
-}
-
-/* ---- Clean Borderless Right Rail, Subtle Panels & Rows ---- */
-QWidget#youtubeOnlineRoot QFrame#ytPanel {
-    background: #11131A;
-    border: 1px solid rgba(255, 255, 255, 0.055);
-    border-radius: 12px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytRightRail {
-    background: transparent;
-    border: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.065);
-    border-radius: 0px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytRightSegWrap {
-    background: #11131A;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 10px;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytRightSegBtn {
-    background: transparent;
-    color: #8E95A6;
-    border: none;
-    border-radius: 7px;
-    padding: 0 12px;
-    font-size: 12.5px;
-    font-weight: 600;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytRightSegBtn:hover {
-    color: #F4F5F7;
-}
-QWidget#youtubeOnlineRoot QPushButton#ytRightSegBtn:checked {
-    background: #202430;
-    color: #FFFFFF;
-    font-weight: 700;
-}
-QWidget#youtubeOnlineRoot QFrame#ytCommentCard {
-    background: #101218;
-    border: 1px solid rgba(255, 255, 255, 0.055);
-    border-radius: 11px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytRelRow {
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 11px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytRelRow:hover {
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-}
-QWidget#youtubeOnlineRoot QFrame#ytRelRowActive {
-    background: rgba(25, 58, 49, 0.56);
-    border: 1px solid rgba(74, 186, 148, 0.42);
-    border-left: 3px solid #77E0BE;
-    border-radius: 11px;
-}
-QWidget#youtubeOnlineRoot QFrame#ytMiniBar {
-    background: #11131A;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-QWidget#youtubeOnlineRoot QLabel#ytBufferingPill {
-    background: rgba(12, 14, 19, 228);
-    color: #77E0BE;
-    border: 1px solid rgba(74, 186, 148, 0.4);
-    border-radius: 10px;
-    padding: 0 12px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QWidget#youtubeOnlineRoot QFrame#ytAiProgressBar {
-    background: rgba(18, 37, 35, 0.85);
-    border: 1px solid rgba(74, 186, 148, 0.34);
-    border-radius: 10px;
-}
-QWidget#youtubeOnlineRoot QLabel#ytSubOverlay {
-    background: rgba(8, 10, 14, 226);
-    color: #FFFFFF;
-    border: none;
-    border-radius: 10px;
-    padding: 8px 18px;
-    font-size: 16px;
-    font-weight: 700;
-    margin-bottom: 14px;
-}
-QWidget#youtubeOnlineRoot QLabel#ytSubOverlayFS {
-    background: rgba(8, 10, 14, 230);
-    color: #FFFFFF;
-    border: none;
-    border-radius: 12px;
-    padding: 12px 26px 15px 26px;
-    font-size: 24px;
-    font-weight: 700;
-    margin-bottom: 24px;
-}
-
-/* ---- Compact Combos (with custom Lucide vector chevron) & Sliders ---- */
-QWidget#youtubeOnlineRoot QComboBox#ytCombo {
-    background: #161922;
-    color: #ECEEF3;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-    padding: 4px 24px 4px 10px;
-    font-size: 12px;
-    font-weight: 600;
-    min-height: 24px;
-}
-QWidget#youtubeOnlineRoot QComboBox#ytCombo:hover {
-    border-color: rgba(255, 255, 255, 0.18);
-    background: #1E222E;
-}
-QWidget#youtubeOnlineRoot QComboBox#ytCombo::drop-down {
-    border: none;
-    width: 22px;
-}
-QWidget#youtubeOnlineRoot QComboBox#ytCombo::down-arrow {
-    image: none;
-    width: 0px;
-    height: 0px;
-}
-QWidget#youtubeOnlineRoot QComboBox#ytCombo QAbstractItemView {
-    background: #151822;
-    color: #F4F5F7;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 8px;
-    padding: 4px;
-    selection-background-color: #214C40;
-    outline: none;
-}
-QWidget#youtubeOnlineRoot QSlider#ytSeekSlider::groove:horizontal {
-    height: 4px;
-    background: rgba(255, 255, 255, 0.16);
-    border-radius: 2px;
-}
-QWidget#youtubeOnlineRoot QSlider#ytSeekSlider::sub-page:horizontal {
-    background: #FF2D3A;
-    border-radius: 2px;
-}
-QWidget#youtubeOnlineRoot QSlider#ytSeekSlider::handle:horizontal {
-    background: #FFFFFF;
-    width: 12px;
-    height: 12px;
-    margin: -4px 0;
-    border-radius: 6px;
-}
-QWidget#youtubeOnlineRoot QSlider#ytSeekSlider::handle:horizontal:hover {
-    background: #FF5964;
-    width: 14px;
-    height: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
-}
-QWidget#youtubeOnlineRoot QSlider#ytVolSlider::groove:horizontal {
-    height: 4px;
-    background: rgba(255, 255, 255, 0.16);
-    border-radius: 2px;
-}
-QWidget#youtubeOnlineRoot QSlider#ytVolSlider::sub-page:horizontal {
-    background: #F4F5F7;
-    border-radius: 2px;
-}
-QWidget#youtubeOnlineRoot QSlider#ytVolSlider::handle:horizontal {
-    background: #FFFFFF;
-    width: 11px;
-    height: 11px;
-    margin: -4px 0;
-    border-radius: 5px;
-}
-QWidget#youtubeOnlineRoot QListWidget#ytSuggestPopup {
-    background: #151720;
-    color: #F4F5F7;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 12px;
-    padding: 6px;
-    outline: none;
-    font-size: 13px;
-}
-QWidget#youtubeOnlineRoot QListWidget#ytSuggestPopup::item {
-    padding: 8px 12px;
-    border-radius: 8px;
-}
-QWidget#youtubeOnlineRoot QListWidget#ytSuggestPopup::item:hover,
-QWidget#youtubeOnlineRoot QListWidget#ytSuggestPopup::item:selected {
-    background: rgba(255, 255, 255, 0.08);
-    color: #FFFFFF;
-}
-"""
-
-ACCOUNT_DIALOG_STYLE = """
-QDialog#ytAccountDialog {
-    background: #0B0C10;
-    color: #F4F5F7;
-    font-family: 'Segoe UI Variable', 'Segoe UI', 'Malgun Gothic', 'Meiryo UI', 'Microsoft YaHei UI', sans-serif;
-}
-QDialog#ytAccountDialog QScrollArea {
-    background: transparent;
-    border: none;
-}
-QDialog#ytAccountDialog QScrollBar:vertical {
-    background: transparent;
-    width: 7px;
-    margin: 2px 0;
-}
-QDialog#ytAccountDialog QScrollBar::handle:vertical {
-    background: rgba(255, 255, 255, 0.16);
-    border-radius: 3px;
-    min-height: 28px;
-}
-QDialog#ytAccountDialog QScrollBar::handle:vertical:hover {
-    background: rgba(255, 255, 255, 0.30);
-}
-QDialog#ytAccountDialog QScrollBar::add-line:vertical,
-QDialog#ytAccountDialog QScrollBar::sub-line:vertical {
-    height: 0px;
-}
-QDialog#ytAccountDialog QWidget#ytAccScrollBody {
-    background: transparent;
-    border: none;
-}
-QDialog#ytAccountDialog QLabel {
-    background: transparent;
-    border: none;
-    color: #F4F5F7;
-}
-QDialog#ytAccountDialog QFrame#ytGuideCard {
-    background: #12161E;
-    border: 1px solid rgba(119, 224, 190, 0.24);
-    border-radius: 12px;
-}
-QDialog#ytAccountDialog QFrame#ytAccCard {
-    background: #12141C;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 12px;
-}
-QDialog#ytAccountDialog QCheckBox {
-    color: #DCE3EE;
-    font-size: 12.5px;
-    spacing: 9px;
-    padding: 2px 0;
-    background: transparent;
-}
-QDialog#ytAccountDialog QCheckBox:disabled {
-    color: #5C6475;
-}
-QDialog#ytAccountDialog QCheckBox::indicator {
-    width: 17px;
-    height: 17px;
-    border-radius: 5px;
-    border: 1.5px solid rgba(255, 255, 255, 0.24);
-    background: #0E1016;
-}
-QDialog#ytAccountDialog QCheckBox::indicator:hover {
-    border-color: #77E0BE;
-}
-QDialog#ytAccountDialog QCheckBox::indicator:checked {
-    background: #77E0BE;
-    border: 1.5px solid #77E0BE;
-}
-QDialog#ytAccountDialog QCheckBox::indicator:disabled {
-    background: #141720;
-    border-color: rgba(255, 255, 255, 0.08);
-}
-QDialog#ytAccountDialog QLineEdit {
-    background: #0F1117;
-    color: #F4F5F7;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 9px;
-    padding: 6px 12px;
-    min-height: 24px;
-    font-size: 12.5px;
-}
-QDialog#ytAccountDialog QLineEdit:focus {
-    border-color: #77E0BE;
-}
-QDialog#ytAccountDialog QLineEdit[vaultActive="true"] {
-    background: rgba(16, 46, 38, 0.72);
-    color: #93F2D3;
-    border: 1px solid rgba(74, 186, 148, 0.52);
-    font-weight: 600;
-}
-QDialog#ytAccountDialog QPushButton#ytVaultMigrateBtn {
-    background: rgba(22, 58, 48, 0.78);
-    color: #9AF3D6;
-    border: 1px solid rgba(74, 186, 148, 0.48);
-    border-radius: 9px;
-    padding: 6px 14px;
-    font-size: 12.5px;
-    font-weight: 700;
-}
-QDialog#ytAccountDialog QPushButton#ytVaultMigrateBtn:hover {
-    background: rgba(29, 76, 62, 0.92);
-    border-color: #77E0BE;
-}
-QDialog#ytAccountDialog QComboBox {
-    background: #0F1117;
-    color: #F4F5F7;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 9px;
-    padding: 6px 28px 6px 12px;
-    min-height: 24px;
-    font-size: 12.5px;
-}
-QDialog#ytAccountDialog QComboBox::drop-down {
-    border: none;
-    width: 24px;
-}
-QDialog#ytAccountDialog QComboBox::down-arrow {
-    image: none;
-    width: 0px;
-    height: 0px;
-}
-QDialog#ytAccountDialog QComboBox QAbstractItemView {
-    background: #161821;
-    color: #F4F5F7;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    selection-background-color: #214C40;
-}
-QDialog#ytAccountDialog QPushButton {
-    background: #1C1F29;
-    color: #EBEDF2;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 9px;
-    padding: 6px 14px;
-    min-height: 24px;
-    font-size: 12.5px;
-    font-weight: 600;
-}
-QDialog#ytAccountDialog QPushButton:hover {
-    background: #252936;
-    border-color: rgba(255, 255, 255, 0.18);
-    color: #FFFFFF;
-}
-QDialog#ytAccountDialog QPushButton#ytDlgPrimary {
-    background: #77E0BE;
-    color: #0A0B0E;
-    border: none;
-    border-radius: 9px;
-    padding: 7px 16px;
-    font-size: 12.5px;
-    font-weight: 700;
-}
-QDialog#ytAccountDialog QPushButton#ytDlgPrimary:hover {
-    background: #98EED3;
-}
-QDialog#ytAccountDialog QPushButton#ytDlgPrimary:disabled {
-    background: #21242E;
-    color: #676D7E;
-}
-"""
-
-
-# =====================================================================
-# ASYNC WORKERS & BOUNDED THUMBNAIL CACHE (WITH CIRCULAR AVATARS)
-# =====================================================================
-
-class _TaskWorker(QThread):
-    """Generic cancellable background worker with generation guard and process ownership."""
-
-    finished_ok = Signal(int, object)
-    failed = Signal(int, str)
-
-    def __init__(self, generation: int, fn: Callable[..., Any], *, pass_processes: bool = False, parent: QObject | None = None):
-        super().__init__(parent)
-        self.generation = int(generation)
-        self._fn = fn
-        self._pass_processes = bool(pass_processes)
-        self.processes = OwnedProcesses()
-
-    def run(self) -> None:
-        try:
-            res = self._fn(self.processes) if self._pass_processes else self._fn()
-            if not self.isInterruptionRequested():
-                self.finished_ok.emit(self.generation, res)
-        except Exception as err:
-            if not self.isInterruptionRequested():
-                self.failed.emit(self.generation, str(err))
-        finally:
-            self.processes.stop()
-            self.processes.wait()
-
-    def cancel(self) -> None:
-        self.requestInterruption()
-        self.processes.stop()
-
-
-class _ThumbDecodeSignals(QObject):
-    decoded = Signal(int, str, object, object)  # (gen, url, base_qimage, dict[(w, h, r) -> rounded_qimage])
-
-
-class _ThumbDecodeRunnable(QRunnable):
-    """Off-thread JPEG/WebP decoder & rounded-corner QImage renderer (0ms GUI thread decode stutter!)."""
-
-    def __init__(
-        self,
-        gen: int,
-        url: str,
-        raw: bytes,
-        specs: set[tuple[int, int, int]],
-        max_width: int,
-        signals: _ThumbDecodeSignals,
-    ):
-        super().__init__()
-        self.setAutoDelete(True)
-        self._gen = int(gen)
-        self._url = url
-        self._raw = raw
-        self._specs = list(specs)
-        self._max_width = int(max_width)
-        self._signals = signals
-
-    @staticmethod
-    def _render_rounded_image(src: QImage, w: int, h: int, radius: int) -> QImage | None:
-        if src.isNull() or w <= 0 or h <= 0:
-            return None
-        scaled = src.scaled(
-            w,
-            h,
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        x = max(0, (scaled.width() - w) // 2)
-        y = max(0, (scaled.height() - h) // 2)
-        cropped = scaled.copy(x, y, min(w, scaled.width()), min(h, scaled.height()))
-        out = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
-        out.fill(0)
-        painter = QPainter(out)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        path = QPainterPath()
-        r = min(radius, w // 2, h // 2)
-        path.addRoundedRect(0, 0, w, h, r, r)
-        painter.setClipPath(path)
-        painter.drawImage(0, 0, cropped)
-        painter.end()
-        return out
-
-    def run(self) -> None:
-        try:
-            img = QImage()
-            if not img.loadFromData(self._raw):
-                self._signals.decoded.emit(self._gen, self._url, None, {})
-                return
-            if img.width() > self._max_width:
-                img = img.scaledToWidth(self._max_width, Qt.TransformationMode.SmoothTransformation)
-            rendered: dict[tuple[int, int, int], QImage] = {}
-            for w, h, r in self._specs:
-                ri = self._render_rounded_image(img, w, h, r)
-                if ri is not None:
-                    rendered[(w, h, r)] = ri
-            self._signals.decoded.emit(self._gen, self._url, img, rendered)
-        except Exception:
-            try:
-                self._signals.decoded.emit(self._gen, self._url, None, {})
-            except RuntimeError:
-                pass
-
-
-class _OnlineThumbnailLoader(QObject):
-    """RAM-bounded async HTTP + off-thread QImage thumbnail/avatar loader (silky smooth on weak PCs!)."""
-
-    MAX_CACHE = 76
-    MAX_RENDERED = 92
-    MAX_DECODE_WIDTH = 440
-
-    def __init__(self, parent: QObject | None = None):
-        super().__init__(parent)
-        self._nam = QNetworkAccessManager(self)
-        self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(2)
-        self._decode_signals = _ThumbDecodeSignals(self)
-        self._decode_signals.decoded.connect(self._on_decoded)
-        self._gen = 1
-        self._closed = False
-        self._cache: OrderedDict[str, QImage] = OrderedDict()
-        self._rendered: OrderedDict[tuple[str, int, int, int], QPixmap] = OrderedDict()
-        self._pending: dict[str, list[tuple[weakref.ref, QSize, int, Callable[[QPixmap], None] | None]]] = {}
-        self._decoding_targets: dict[str, list[tuple[weakref.ref, QSize, int, Callable[[QPixmap], None] | None]]] = {}
-        self._active_replies: set[QNetworkReply] = set()
-
-    def load(
-        self,
-        url: str,
-        target_label: QLabel,
-        target_size: QSize,
-        *,
-        radius: int = 8,
-        on_loaded: Callable[[QPixmap], None] | None = None,
-    ) -> None:
-        if self._closed:
-            return
-        u = str(url or "").strip()
-        if not u:
-            return
-        rkey = (u, target_size.width(), target_size.height(), radius)
-        if rkey in self._rendered:
-            out = self._rendered[rkey]
-            self._rendered.move_to_end(rkey)
-            target_label.setPixmap(out)
-            if on_loaded is not None:
-                try:
-                    on_loaded(out)
-                except Exception:
-                    pass
-            return
-        if u in self._cache:
-            img = self._cache[u]
-            self._cache.move_to_end(u)
-            out = self._apply_and_cache(u, target_label, img, target_size, radius)
-            if out is not None and on_loaded is not None:
-                try:
-                    on_loaded(out)
-                except Exception:
-                    pass
-            return
-        ref = weakref.ref(target_label)
-        if u in self._decoding_targets:
-            self._decoding_targets[u].append((ref, target_size, radius, on_loaded))
-            return
-        if u in self._pending:
-            self._pending[u].append((ref, target_size, radius, on_loaded))
-            return
-        self._pending[u] = [(ref, target_size, radius, on_loaded)]
-        req = QNetworkRequest(QUrl(u))
-        req.setRawHeader(b"User-Agent", b"Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-        reply = self._nam.get(req)
-        self._active_replies.add(reply)
-        reply.finished.connect(lambda r=reply, key=u: self._on_finished(r, key))
-
-    def _on_finished(self, reply: QNetworkReply, url: str) -> None:
-        self._active_replies.discard(reply)
-        targets = self._pending.pop(url, [])
-        try:
-            if self._closed:
-                return
-            if reply.error() == QNetworkReply.NetworkError.NoError:
-                raw = bytes(reply.readAll())
-                # Drop targets whose labels were already deleted (e.g., user switched tab/view)
-                live_targets = [t for t in targets if t[0]() is not None]
-                if not live_targets or not raw:
-                    return
-                specs = {(sz.width(), sz.height(), rad) for _ref, sz, rad, _cb in live_targets}
-                self._decoding_targets[url] = live_targets
-                task = _ThumbDecodeRunnable(
-                    self._gen,
-                    url,
-                    raw,
-                    specs,
-                    self.MAX_DECODE_WIDTH,
-                    self._decode_signals,
-                )
-                self._pool.start(task)
-        finally:
-            reply.deleteLater()
-
-    def _on_decoded(self, gen: int, url: str, base_img: Any, rendered_map: Any) -> None:
-        targets = self._decoding_targets.pop(url, [])
-        if self._closed or gen != self._gen or base_img is None or not isinstance(base_img, QImage) or base_img.isNull():
-            return
-        self._cache[url] = base_img
-        self._cache.move_to_end(url)
-        while len(self._cache) > self.MAX_CACHE:
-            self._cache.popitem(last=False)
-
-        pre_map = rendered_map if isinstance(rendered_map, dict) else {}
-        for ref, sz, rad, cb in targets:
-            lbl = ref()
-            if lbl is None:
-                continue
-            try:
-                spec = (sz.width(), sz.height(), rad)
-                rkey = (url, sz.width(), sz.height(), rad)
-                pre_img = pre_map.get(spec)
-                if isinstance(pre_img, QImage) and not pre_img.isNull():
-                    out = QPixmap.fromImage(pre_img)
-                    self._rendered[rkey] = out
-                    self._rendered.move_to_end(rkey)
-                    while len(self._rendered) > self.MAX_RENDERED:
-                        self._rendered.popitem(last=False)
-                    lbl.setPixmap(out)
-                else:
-                    out = self._apply_and_cache(url, lbl, base_img, sz, rad)
-                if out is not None and cb is not None:
-                    cb(out)
-            except RuntimeError:
-                pass
-
-    def _apply_and_cache(
-        self, url: str, label: QLabel, img_or_pix: QImage | QPixmap, target_size: QSize, radius: int
-    ) -> QPixmap | None:
-        rkey = (url, target_size.width(), target_size.height(), radius)
-        cached = self._rendered.get(rkey)
-        if cached is not None:
-            self._rendered.move_to_end(rkey)
-            label.setPixmap(cached)
-            return cached
-        if isinstance(img_or_pix, QImage):
-            ri = _ThumbDecodeRunnable._render_rounded_image(
-                img_or_pix, target_size.width(), target_size.height(), radius
-            )
-            out = QPixmap.fromImage(ri) if (ri is not None and not ri.isNull()) else None
-        else:
-            out = self._render_rounded(img_or_pix, target_size, radius)
-        if out is not None:
-            self._rendered[rkey] = out
-            self._rendered.move_to_end(rkey)
-            while len(self._rendered) > self.MAX_RENDERED:
-                self._rendered.popitem(last=False)
-            label.setPixmap(out)
-        return out
-
-    @staticmethod
-    def _render_rounded(pix: QPixmap, target_size: QSize, radius: int) -> QPixmap | None:
-        if pix.isNull() or target_size.width() <= 0 or target_size.height() <= 0:
-            return None
-        scaled = pix.scaled(
-            target_size,
-            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        x = max(0, (scaled.width() - target_size.width()) // 2)
-        y = max(0, (scaled.height() - target_size.height()) // 2)
-        cropped = scaled.copy(x, y, min(target_size.width(), scaled.width()), min(target_size.height(), scaled.height()))
-
-        out = QPixmap(target_size)
-        out.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(out)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        path = QPainterPath()
-        r = min(radius, target_size.width() // 2, target_size.height() // 2)
-        path.addRoundedRect(0, 0, target_size.width(), target_size.height(), r, r)
-        painter.setClipPath(path)
-        painter.drawPixmap(0, 0, cropped)
-        painter.end()
-        return out
-
-    def set_ultra_lite(self, enabled: bool) -> None:
-        """Tighten thumbnail decode resolution & LRU budgets dramatically for older/low-RAM PCs."""
-        if bool(enabled):
-            self.MAX_DECODE_WIDTH = 224
-            self.MAX_CACHE = 24
-            self.MAX_RENDERED = 28
-            self.trim_memory(keep_base=14, keep_rendered=18)
-        else:
-            self.MAX_DECODE_WIDTH = 440
-            self.MAX_CACHE = 76
-            self.MAX_RENDERED = 92
-
-    def trim_memory(self, *, keep_base: int = 24, keep_rendered: int = 28) -> None:
-        """Trim cached thumbnails/pixmaps when entering Watch view or leaving YouTube tab."""
-        while len(self._rendered) > keep_rendered:
-            self._rendered.popitem(last=False)
-        while len(self._cache) > keep_base:
-            self._cache.popitem(last=False)
-
-    def shutdown(self) -> None:
-        self._closed = True
-        self._gen += 1
-        for reply in list(self._active_replies):
-            try:
-                reply.abort()
-                reply.deleteLater()
-            except Exception:
-                pass
-        self._active_replies.clear()
-        self._pending.clear()
-        self._decoding_targets.clear()
-        try:
-            self._pool.clear()
-            self._pool.waitForDone(500)
-        except Exception:
-            pass
-        self._rendered.clear()
-        self._cache.clear()
-
-
-# =====================================================================
-# CUSTOM INTERACTIVE WIDGETS (CHEVRON COMBO, ANIMATED SEEK BAR, FLUID CARD)
-# =====================================================================
-
-class _CleanComboBox(QComboBox):
-    """QComboBox with crisp Lucide vector chevron-down indicator (zero blank/broken OS arrows)."""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self._hovered = False
-
-    def enterEvent(self, event) -> None:
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        col = "#F4F5F7" if self._hovered else "#8E95A6"
-        pm = icon("chevron-down", col).pixmap(QSize(13, 13))
-        x = self.width() - 19
-        y = (self.height() - 13) // 2
-        p.drawPixmap(x, y, pm)
-        p.end()
-
-
-class _CleanCheckBox(QCheckBox):
-    """Dark-theme QCheckBox with crisp antialiased vector checkmark inside checked indicator."""
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        if not self.isChecked():
-            return
-        opt = QStyleOptionButton()
-        self.initStyleOption(opt)
-        r = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
-        if not r.isValid() or r.width() < 8:
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pen = QPen(QColor("#0A0B0E" if self.isEnabled() else "#5C6475"), 2.1)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(pen)
-        cx = float(r.x())
-        cy = float(r.y())
-        rw = float(r.width())
-        rh = float(r.height())
-        path = QPainterPath()
-        path.moveTo(cx + rw * 0.24, cy + rh * 0.52)
-        path.lineTo(cx + rw * 0.44, cy + rh * 0.72)
-        path.lineTo(cx + rw * 0.78, cy + rh * 0.30)
-        p.drawPath(path)
-        p.end()
-
-
-class _ClickSeekSlider(QSlider):
-    """Cinema-grade YouTube scrub bar with smooth hover expansion, chapter ticks & floating time bubble."""
-
-    drag_preview = Signal(int)
-    seek_requested = Signal(int)
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(Qt.Orientation.Horizontal, parent)
-        self.setObjectName("ytSeekSlider")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMouseTracking(True)
-        self.setFixedHeight(22)
-        self._chapters: list[OnlineChapter] = []
-        self._dragging = False
-        self._hovered = False
-        self._hover_x = -1.0
-        self._hover_t = 0.0
-        self._ultra_lite = False
-        self._bubble: QLabel | None = None
-        self._last_painted_px = -999.0
-
-        self._hover_anim = QVariantAnimation(self)
-        self._hover_anim.setDuration(140)
-        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._hover_anim.valueChanged.connect(self._on_hover_anim_val)
-
-    def set_ultra_lite(self, enabled: bool) -> None:
-        self._ultra_lite = bool(enabled)
-        if self._ultra_lite and self._hover_anim.state() == QVariantAnimation.State.Running:
-            self._hover_anim.stop()
-            self._hover_t = 1.0 if (self._hovered or self._dragging) else 0.0
-            self.update()
-
-    def _on_hover_anim_val(self, val: Any) -> None:
-        self._hover_t = float(val or 0.0)
-        self.update()
-
-    def _animate_hover(self, active: bool) -> None:
-        target = 1.0 if active else 0.0
-        if self._ultra_lite:
-            self._hover_anim.stop()
-            self._hover_t = target
-            self.update()
-            return
-        self._hover_anim.stop()
-        self._hover_anim.setStartValue(self._hover_t)
-        self._hover_anim.setEndValue(target)
-        self._hover_anim.start()
-
-    def _ensure_bubble(self) -> QLabel:
-        if self._bubble is None:
-            b = QLabel(None)
-            b.setWindowFlags(
-                Qt.WindowType.ToolTip
-                | Qt.WindowType.FramelessWindowHint
-                | Qt.WindowType.WindowDoesNotAcceptFocus
-            )
-            b.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            b.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-            b.setStyleSheet(
-                "QLabel { background: #141720; color: #F4F5F7; "
-                "border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 7px; "
-                "padding: 3px 9px; font-family: 'Segoe UI', Consolas, sans-serif; "
-                "font-size: 11.5px; font-weight: 700; }"
-            )
-            b.hide()
-            self._bubble = b
-        return self._bubble
-
-    def _hide_bubble(self) -> None:
-        if self._bubble is not None:
-            self._bubble.hide()
-
-    def _update_bubble(self, x: float, val_ms: int) -> None:
-        if self.maximum() <= 0 or not self.isVisible():
-            self._hide_bubble()
-            return
-        sec = max(0.0, val_ms / 1000.0)
-        tip = format_seconds_mmss(sec)
-        for ch in self._chapters:
-            if sec >= ch.start_sec and (ch.end_sec <= 0 or sec < ch.end_sec):
-                ch_name = ch.title if len(ch.title) <= 30 else (ch.title[:29].rstrip() + "…")
-                tip = f"{tip}  ·  {ch_name}"
-                break
-        if self._ultra_lite:
-            self.setToolTip(tip)
-            return
-        b = self._ensure_bubble()
-        b.setText(tip)
-        b.adjustSize()
-        cx = max(6.0, min(float(self.width() - 6), float(x)))
-        gp = self.mapToGlobal(QPoint(int(round(cx)), 0))
-        bx = gp.x() - b.width() // 2
-        by = gp.y() - b.height() - 6
-        scr = self.screen()
-        if scr is not None:
-            geo = scr.availableGeometry()
-            bx = max(geo.left() + 6, min(geo.right() - b.width() - 6, bx))
-            by = max(geo.top() + 6, by)
-        b.move(bx, by)
-        if not b.isVisible():
-            b.show()
-
-    def set_chapters(self, chapters: list[OnlineChapter]) -> None:
-        self._chapters = list(chapters or [])
-        self.update()
-
-    def _value_at_x(self, x: float) -> int:
-        w = max(1, self.width())
-        ratio = max(0.0, min(1.0, float(x) / float(w)))
-        return int(round(self.minimum() + ratio * (self.maximum() - self.minimum())))
-
-    def enterEvent(self, event) -> None:
-        self._hovered = True
-        self._animate_hover(True)
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        self._hovered = False
-        self._hover_x = -1.0
-        if not self._dragging:
-            self._animate_hover(False)
-            self._hide_bubble()
-        super().leaveEvent(event)
-
-    def hideEvent(self, event) -> None:
-        self._hide_bubble()
-        super().hideEvent(event)
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.maximum() > 0:
-            self._dragging = True
-            self._hover_x = float(event.position().x())
-            val = self._value_at_x(self._hover_x)
-            self.setValue(val)
-            self._animate_hover(True)
-            self._update_bubble(self._hover_x, val)
-            self.drag_preview.emit(val)
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        if self.maximum() > 0:
-            self._hover_x = float(event.position().x())
-            val_ms = self._value_at_x(self._hover_x)
-            if self._dragging and (event.buttons() & Qt.MouseButton.LeftButton):
-                self.setValue(val_ms)
-                self._update_bubble(self._hover_x, val_ms)
-                self.drag_preview.emit(val_ms)
-                self.update()
-                event.accept()
-                return
-            self._update_bubble(self._hover_x, val_ms)
-            self.update()
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:
-        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
-            self._dragging = False
-            self._hover_x = float(event.position().x())
-            val = self._value_at_x(self._hover_x)
-            self.setValue(val)
-            if not self._hovered:
-                self._animate_hover(False)
-                self._hide_bubble()
-            self.seek_requested.emit(val)
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        w = float(self.width())
-        h = float(self.height())
-        if w <= 4.0:
-            p.end()
-            return
-
-        t = max(0.0, min(1.0, self._hover_t))
-        groove_h = 3.5 + 2.5 * t
-        pad = 7.0
-        track_w = max(1.0, w - 2.0 * pad)
-        cy = h * 0.5
-        gy = cy - groove_h * 0.5
-        rad = groove_h * 0.5
-
-        # 1. Base track
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(255, 255, 255, 38))
-        p.drawRoundedRect(QRectF(pad, gy, track_w, groove_h), rad, rad)
-
-        # 2. Hover ghost fill up to cursor
-        if self._hovered and self._hover_x >= pad and self.maximum() > 0:
-            hx = max(pad, min(pad + track_w, self._hover_x))
-            p.setBrush(QColor(255, 255, 255, 58))
-            p.drawRoundedRect(QRectF(pad, gy, hx - pad, groove_h), rad, rad)
-
-        # 3. Played fill
-        rng = max(1, self.maximum() - self.minimum())
-        ratio = max(0.0, min(1.0, float(self.value() - self.minimum()) / float(rng))) if self.maximum() > self.minimum() else 0.0
-        fill_w = track_w * ratio
-        if fill_w > 0.5:
-            grad = QLinearGradient(pad, 0.0, pad + max(1.0, fill_w), 0.0)
-            grad.setColorAt(0.0, QColor("#FF2D3A"))
-            grad.setColorAt(1.0, QColor("#FF5864"))
-            p.setBrush(QBrush(grad))
-            p.drawRoundedRect(QRectF(pad, gy, fill_w, groove_h), rad, rad)
-
-        # 4. Chapter notches
-        if self._chapters and self.maximum() > 0:
-            p.setBrush(QColor("#0A0B0E"))
-            dur_s = self.maximum() / 1000.0
-            for ch in self._chapters:
-                if 1.0 < ch.start_sec < (dur_s - 1.0):
-                    cx = pad + track_w * (ch.start_sec / dur_s)
-                    p.drawRect(QRectF(cx - 1.0, gy - 0.5, 2.0, groove_h + 1.0))
-
-        # 5. Smooth animated circular thumb with subtle halo on hover/drag
-        thumb_x = pad + fill_w
-        if t > 0.04 or self._dragging:
-            halo_r = 10.0 * t
-            p.setBrush(QColor(255, 45, 58, int(60 * t)))
-            p.drawEllipse(QPointF(thumb_x, cy), halo_r, halo_r)
-        thumb_r = 4.5 + 2.2 * t if (ratio > 0.0 or t > 0.05) else 0.0
-        if thumb_r > 0.5:
-            p.setBrush(QColor("#FFFFFF"))
-            p.drawEllipse(QPointF(thumb_x, cy), thumb_r, thumb_r)
-        p.end()
-
-    def set_playback_value(self, pos_ms: int) -> None:
-        """Update playback position while skipping redundant sub-pixel repaints to protect video FPS."""
-        val = max(self.minimum(), min(self.maximum(), int(pos_ms))) if self.maximum() > self.minimum() else 0
-        rng = max(1, self.maximum() - self.minimum())
-        track_w = max(1.0, float(self.width()) - 14.0)
-        new_px = (float(val - self.minimum()) / float(rng)) * track_w
-        if abs(new_px - self._last_painted_px) < 0.5 and val > self.minimum() and val < self.maximum():
-            return
-        self._last_painted_px = new_px
-        self.blockSignals(True)
-        self.setValue(val)
-        self.blockSignals(False)
-
-    def cleanup(self) -> None:
-        if self._hover_anim.state() == QVariantAnimation.State.Running:
-            self._hover_anim.stop()
-        if self._bubble is not None:
-            try:
-                self._bubble.hide()
-                self._bubble.deleteLater()
-            except RuntimeError:
-                pass
-            self._bubble = None
-
-
-class _StageSpinnerOverlay(QWidget):
-    """YouTube-style smooth centered circular loading spinner floating crisply over GPU video."""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedSize(68, 68)
-        self._angle = 0.0
-        self._ultra_lite = False
-        self._timer = QTimer(self)
-        self._timer.setInterval(16)
-        self._timer.timeout.connect(self._tick)
-
-    def set_ultra_lite(self, enabled: bool) -> None:
-        self._ultra_lite = bool(enabled)
-        self._timer.setInterval(90 if self._ultra_lite else 16)
-
-    def _tick(self) -> None:
-        step = 30.0 if self._ultra_lite else 6.8
-        self._angle = (self._angle + step) % 360.0
-        self.update()
-
-    def start_spinning(self) -> None:
-        if not self._timer.isActive():
-            self._timer.start()
-        if not self.isVisible():
-            self.show()
-        self.raise_()
-
-    def stop_spinning(self) -> None:
-        if self._timer.isActive():
-            self._timer.stop()
-        if self.isVisible():
-            self.hide()
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        # Subtle obsidian circular glass backing
-        p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
-        p.setBrush(QColor(10, 12, 18, 178))
-        p.drawEllipse(QRectF(3.0, 3.0, 62.0, 62.0))
-        # Faint circular track
-        arc_rect = QRectF(17.0, 17.0, 34.0, 34.0)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(255, 255, 255, 42), 3.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawEllipse(arc_rect)
-        # Smooth rotating bright YouTube-style arc
-        pen = QPen(QColor("#F4F6FA"), 3.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        p.setPen(pen)
-        start_16 = int(round((90.0 - self._angle) * 16.0))
-        span_16 = -int(round(240.0 * 16.0))
-        p.drawArc(arc_rect, start_16, span_16)
-        p.end()
-
-    def cleanup(self) -> None:
-        self._timer.stop()
-        self.hide()
-        self.deleteLater()
-
-
-def _elide_two_lines(text: str, max_chars_per_line: int = 38) -> str:
-    clean = " ".join(str(text or "").split())
-    limit = max(24, max_chars_per_line * 2)
-    if len(clean) <= limit:
-        return clean
-    return clean[: limit - 1].rstrip() + "…"
-
-
-_AVATAR_PALETTES: tuple[tuple[str, str], ...] = (
-    ("#1B322C", "#7AE5C4"),
-    ("#25233E", "#B6A8FF"),
-    ("#352719", "#F7C57A"),
-    ("#1B2D3E", "#87CEFF"),
-    ("#381F2D", "#FF9BB8"),
-    ("#213022", "#9EE493"),
-    ("#332320", "#FFA88C"),
-    ("#232B38", "#C2D0E6"),
+# Re-exported cohesive widgets, styles, and floating windows (100% backward-compatible imports)
+from ui.pages.yt_widgets import (  # noqa: E402
+    YOUTUBE_PAGE_STYLE,
+    _AVATAR_PALETTES,
+    _AmbientAudioStage,
+    _CleanCheckBox,
+    _CleanComboBox,
+    _ClickSeekSlider,
+    _CompactRelatedRow,
+    _OnlineThumbnailLoader,
+    _OnlineVideoCard,
+    _StageHudOverlay,
+    _StageSpinnerOverlay,
+    _TaskWorker,
+    _ThumbDecodeRunnable,
+    _ThumbDecodeSignals,
+    _ThumbProgressStrip,
+    _avatar_palette,
+    _elide_two_lines,
 )
-
-
-def _avatar_palette(seed: str) -> tuple[str, str]:
-    s = str(seed or "Y").strip()
-    h = 0
-    for ch in s:
-        h = (h * 33 + ord(ch)) & 0xFFFFFFFF
-    return _AVATAR_PALETTES[h % len(_AVATAR_PALETTES)]
-
-
-class _AmbientAudioStage(QWidget):
-    """Spotify / Apple Music style Audio-Only Hi-Fi cover stage with dynamic artwork ambient glow."""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self._accent = QColor("#1D4E42")
-        self._accent2 = QColor("#182942")
-        self._ultra_lite = False
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(32, 24, 32, 24)
-        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.setSpacing(14)
-
-        self.lbl_audio_art = QLabel()
-        self.lbl_audio_art.setFixedSize(356, 200)
-        self.lbl_audio_art.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_audio_art.setStyleSheet(
-            "background: #141720; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 14px;"
-        )
-
-        self.lbl_audio_title = QLabel("")
-        self.lbl_audio_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_audio_title.setWordWrap(True)
-        self.lbl_audio_title.setMaximumWidth(640)
-        self.lbl_audio_title.setStyleSheet(
-            "color: #F7F8FA; font-size: 20px; font-weight: 800; letter-spacing: -0.2px; "
-            "background: transparent; border: none;"
-        )
-
-        self.lbl_audio_artist = QLabel("")
-        self.lbl_audio_artist.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_audio_artist.setStyleSheet(
-            "color: #88ECD0; font-size: 14px; font-weight: 600; background: transparent; border: none;"
-        )
-
-        self.lbl_audio_subpill = QLabel("HI-FI 64-BIT · WASAPI · AUDIO ONLY")
-        self.lbl_audio_subpill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_audio_subpill.setStyleSheet(
-            "background: rgba(10, 11, 14, 155); color: #B8C0D0; "
-            "border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 11px; "
-            "padding: 3px 12px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.7px;"
-        )
-
-        lay.addWidget(self.lbl_audio_art, alignment=Qt.AlignmentFlag.AlignHCenter)
-        lay.addSpacing(2)
-        lay.addWidget(self.lbl_audio_title, alignment=Qt.AlignmentFlag.AlignHCenter)
-        lay.addWidget(self.lbl_audio_artist, alignment=Qt.AlignmentFlag.AlignHCenter)
-        lay.addWidget(self.lbl_audio_subpill, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-    def set_ultra_lite(self, enabled: bool) -> None:
-        self._ultra_lite = bool(enabled)
-        self.update()
-
-    def set_mode_badge(self, text: str) -> None:
-        self.lbl_audio_subpill.setText(str(text or "HI-FI 64-BIT · WASAPI · AUDIO ONLY"))
-
-    def set_ambient_from_pixmap(self, pix: QPixmap | None) -> None:
-        if self._ultra_lite:
-            return
-        if pix is None or pix.isNull():
-            self._accent = QColor("#1D4E42")
-            self._accent2 = QColor("#182942")
-            self.update()
-            return
-        try:
-            small = pix.toImage().scaled(16, 16, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
-            r_sum = g_sum = b_sum = cnt = 0
-            for y in range(2, 14):
-                for x in range(2, 14):
-                    c = small.pixelColor(x, y)
-                    r_sum += c.red()
-                    g_sum += c.green()
-                    b_sum += c.blue()
-                    cnt += 1
-            if cnt > 0:
-                avg = QColor(r_sum // cnt, g_sum // cnt, b_sum // cnt)
-                h, s, v, _ = avg.getHsv()
-                h = max(0, h)
-                s = max(90, min(195, s + 40))
-                v = max(85, min(145, v))
-                self._accent = QColor.fromHsv(h, s, v)
-                self._accent2 = QColor.fromHsv((h + 28) % 360, max(70, s - 30), max(55, v - 35))
-                self.update()
-        except Exception:
-            pass
-
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        rect = self.rect()
-        if self._ultra_lite:
-            # Ultra-Lite Old-PC Mode: crisp zero-overhead solid dark stage (zero radial gradient blending!)
-            p.fillRect(rect, QColor("#0B0D12"))
-            p.end()
-            return
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        # Deep obsidian base
-        base = QLinearGradient(0, 0, rect.width(), rect.height())
-        base.setColorAt(0.0, QColor("#0B0D12"))
-        base.setColorAt(1.0, QColor("#08090D"))
-        p.fillRect(rect, base)
-
-        # Primary ambient artwork glow centered behind album art
-        cx = rect.width() * 0.5
-        cy = rect.height() * 0.38
-        rad1 = max(rect.width(), rect.height()) * 0.58
-        g1 = QRadialGradient(cx, cy, rad1)
-        c1 = QColor(self._accent)
-        c1.setAlpha(122)
-        c1_mid = QColor(self._accent)
-        c1_mid.setAlpha(44)
-        g1.setColorAt(0.0, c1)
-        g1.setColorAt(0.48, c1_mid)
-        g1.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.fillRect(rect, g1)
-
-        # Secondary subtle offset bloom for depth
-        g2 = QRadialGradient(rect.width() * 0.78, rect.height() * 0.72, rad1 * 0.65)
-        c2 = QColor(self._accent2)
-        c2.setAlpha(72)
-        g2.setColorAt(0.0, c2)
-        g2.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.fillRect(rect, g2)
-        p.end()
-
-
-class _OnlineVideoCard(QFrame):
-    """Borderless, hero-first 16:9 YouTube Desktop card with hover quick-actions & colorful avatars."""
-
-    clicked = Signal(object)
-    channel_clicked = Signal(str, str)
-    queue_clicked = Signal(object)
-    download_clicked = Signal(object)
-
-    def __init__(
-        self,
-        item: OnlineVideoItem,
-        thumb_loader: _OnlineThumbnailLoader,
-        *,
-        card_width: int = 324,
-        parent: QWidget | None = None,
-    ):
-        super().__init__(parent)
-        self.item = item
-        self.setObjectName("ytCard")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        cw = max(280, int(card_width))
-        tw = cw - 12
-        th = max(152, int(round(tw * 9.0 / 16.0)))
-        self.setFixedWidth(cw)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(6, 6, 6, 10)
-        root.setSpacing(10)
-
-        # 16:9 Hero Thumbnail container with crisp overlaid duration/LIVE badge & hover quick actions
-        thumb_wrap = QWidget()
-        thumb_wrap.setFixedSize(tw, th)
-        thumb_wrap.setStyleSheet("background: #12141B; border-radius: 12px;")
-        t_grid = QGridLayout(thumb_wrap)
-        t_grid.setContentsMargins(0, 0, 0, 0)
-
-        self.lbl_thumb = QLabel()
-        self.lbl_thumb.setFixedSize(tw, th)
-        self.lbl_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_thumb.setStyleSheet(
-            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #151822, stop:1 #0F1118); "
-            "border-radius: 12px; color: #5E6678; font-weight: 700;"
-        )
-        if item.item_type == "channel":
-            self.lbl_thumb.setText("CHANNEL")
-        elif item.item_type == "playlist":
-            self.lbl_thumb.setText("PLAYLIST")
-        else:
-            self.lbl_thumb.setPixmap(icon("play", "#2E3444").pixmap(QSize(26, 26)))
-        t_grid.addWidget(self.lbl_thumb, 0, 0)
-
-        # Hover-only subtle centered play indicator (instant crisp feedback on card hover!)
-        self._hover_play: QLabel | None = None
-        if item.item_type == "video":
-            hp = QLabel()
-            hp.setFixedSize(44, 44)
-            hp.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            hp.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            hp.setStyleSheet(
-                "background: rgba(10, 11, 14, 188); "
-                "border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 22px;"
-            )
-            hp.setPixmap(icon("play", "#FFFFFF").pixmap(QSize(18, 18)))
-            hp.hide()
-            self._hover_play = hp
-            t_grid.addWidget(hp, 0, 0, Qt.AlignmentFlag.AlignCenter)
-
-        # Hover-only top-right quick action pills (clean at rest, instant access on hover!)
-        self._hover_actions: QWidget | None = None
-        if item.item_type == "video":
-            act_wrap = QWidget()
-            act_wrap.setStyleSheet("background: transparent;")
-            al = QHBoxLayout(act_wrap)
-            al.setContentsMargins(0, 8, 8, 0)
-            al.setSpacing(5)
-
-            btn_q = QPushButton()
-            btn_q.setObjectName("ytThumbOverlayBtn")
-            btn_q.setFixedSize(30, 30)
-            btn_q.setCursor(Qt.CursorShape.PointingHandCursor)
-            button_icon(btn_q, "plus", tr_pair("Thêm vào hàng đợi", "Add to queue"), color=TEXT, size=15)
-            btn_q.clicked.connect(lambda: self.queue_clicked.emit(self.item))
-            al.addWidget(btn_q)
-
-            btn_dl = QPushButton()
-            btn_dl.setObjectName("ytThumbOverlayBtn")
-            btn_dl.setFixedSize(30, 30)
-            btn_dl.setCursor(Qt.CursorShape.PointingHandCursor)
-            button_icon(btn_dl, "download", tr_pair("Tải về BoTube", "Download to BoTube"), color=ACCENT, size=15)
-            btn_dl.clicked.connect(lambda: self.download_clicked.emit(self.item))
-            al.addWidget(btn_dl)
-
-            act_wrap.hide()
-            self._hover_actions = act_wrap
-            t_grid.addWidget(act_wrap, 0, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-
-        badge_text = ""
-        if item.is_live:
-            badge_text = "LIVE"
-        elif item.item_type == "playlist":
-            badge_text = item.video_count_text or "Playlist"
-        elif item.item_type == "channel":
-            badge_text = tr_pair("Kênh", "Channel")
-        elif item.duration_text:
-            badge_text = item.duration_text
-
-        if badge_text:
-            badge = QLabel(badge_text)
-            if item.is_live:
-                badge.setStyleSheet(
-                    "background: #E11D48; color: #FFFFFF; border-radius: 5px; "
-                    "padding: 2px 7px; font-size: 10.5px; font-weight: 800; margin: 7px;"
-                )
-            elif item.item_type == "playlist":
-                badge.setStyleSheet(
-                    "background: rgba(10, 11, 14, 224); color: #7CE8C5; border: 1px solid rgba(119, 224, 190, 0.35); "
-                    "border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700; margin: 7px;"
-                )
-            else:
-                badge.setStyleSheet(
-                    "background: rgba(8, 9, 12, 222); color: #F4F5F7; "
-                    "border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 700; margin: 7px;"
-                )
-            t_grid.addWidget(badge, 0, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-
-        root.addWidget(thumb_wrap)
-
-        # Info Row: Crisp 36px Circular Channel Avatar + Larger 14px Title & Clean Metadata
-        info_row = QHBoxLayout()
-        info_row.setContentsMargins(2, 0, 2, 0)
-        info_row.setSpacing(11)
-
-        avatar_lbl = QLabel()
-        avatar_lbl.setFixedSize(36, 36)
-        avatar_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        initials = (item.channel_name or item.title or "Y").strip()[:1].upper()
-        av_bg, av_fg = _avatar_palette(item.channel_name or item.title)
-        avatar_lbl.setText(initials)
-        avatar_lbl.setStyleSheet(
-            f"background: {av_bg}; color: {av_fg}; border-radius: 18px; font-size: 13px; font-weight: 800;"
-        )
-        if item.channel_avatar:
-            thumb_loader.load(item.channel_avatar, avatar_lbl, QSize(36, 36), radius=18)
-        info_row.addWidget(avatar_lbl, 0, Qt.AlignmentFlag.AlignTop)
-
-        text_col = QVBoxLayout()
-        text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(3)
-
-        chars_per_line = max(26, (tw - 54) // 7)
-        lbl_title = QLabel(_elide_two_lines(item.title, chars_per_line))
-        lbl_title.setWordWrap(True)
-        lbl_title.setFixedHeight(44)
-        lbl_title.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        lbl_title.setStyleSheet("color: #F4F5F7; font-size: 14px; font-weight: 700;")
-        lbl_title.setToolTip(item.title)
-        text_col.addWidget(lbl_title)
-
-        ch_name = item.channel_name or ("YouTube" if item.item_type != "channel" else item.title)
-        ch_btn = QPushButton(ch_name[:32] + ("…" if len(ch_name) > 32 else ""))
-        ch_btn.setObjectName("ytCardChannel")
-        ch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        ch_btn.setToolTip(ch_name)
-        ch_btn.clicked.connect(lambda: self.channel_clicked.emit(item.channel_id, ch_name))
-        text_col.addWidget(ch_btn)
-
-        stats_parts = [p for p in (item.views_text, item.published_text) if p]
-        stats_str = " · ".join(stats_parts) if stats_parts else ("Playlist" if item.item_type == "playlist" else "")
-        lbl_stats = QLabel(stats_str)
-        lbl_stats.setStyleSheet("color: #727989; font-size: 12px;")
-        text_col.addWidget(lbl_stats)
-
-        info_row.addLayout(text_col, 1)
-        root.addLayout(info_row)
-
-        if item.thumbnail_url:
-            thumb_loader.load(item.thumbnail_url, self.lbl_thumb, QSize(tw, th), radius=12)
-
-    def enterEvent(self, event) -> None:
-        if self._hover_actions is not None:
-            self._hover_actions.show()
-        if self._hover_play is not None:
-            self._hover_play.show()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        if self._hover_actions is not None:
-            self._hover_actions.hide()
-        if self._hover_play is not None:
-            self._hover_play.hide()
-        super().leaveEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.item)
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-
-class _CompactRelatedRow(QFrame):
-    """Spacious, unclipped YouTube Watch right-column Up Next / Queue row."""
-
-    clicked = Signal(object)
-
-    THUMB_SIZE = QSize(134, 75)
-    QUEUE_THUMB_SIZE = QSize(112, 63)
-
-    def __init__(
-        self,
-        item: OnlineVideoItem,
-        thumb_loader: _OnlineThumbnailLoader,
-        *,
-        is_active: bool = False,
-        index_num: int | None = None,
-        parent: QWidget | None = None,
-    ):
-        super().__init__(parent)
-        self.item = item
-        self.setObjectName("ytRelRowActive" if is_active else "ytRelRow")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        thumb_sz = self.QUEUE_THUMB_SIZE if index_num is not None else self.THUMB_SIZE
-        self.setFixedHeight(88 if index_num is not None else 94)
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-
-        row = QHBoxLayout(self)
-        row.setContentsMargins(7, 6, 8, 6)
-        row.setSpacing(9)
-
-        if index_num is not None:
-            lbl_idx = QLabel()
-            lbl_idx.setFixedWidth(18)
-            lbl_idx.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            if is_active:
-                lbl_idx.setPixmap(icon("play", ACCENT).pixmap(QSize(13, 13)))
-            else:
-                lbl_idx.setText(str(index_num))
-                lbl_idx.setStyleSheet("color: #727989; font-size: 11.5px; font-weight: 700;")
-            row.addWidget(lbl_idx)
-
-        thumb_wrap = QWidget()
-        thumb_wrap.setFixedSize(thumb_sz)
-        thumb_wrap.setStyleSheet("background: #0D0F14; border-radius: 8px;")
-        t_grid = QGridLayout(thumb_wrap)
-        t_grid.setContentsMargins(0, 0, 0, 0)
-
-        lbl_thumb = QLabel()
-        lbl_thumb.setFixedSize(thumb_sz)
-        lbl_thumb.setStyleSheet("background: #141720; border-radius: 8px;")
-        t_grid.addWidget(lbl_thumb, 0, 0)
-
-        if item.duration_text:
-            dur = QLabel(item.duration_text)
-            dur.setStyleSheet(
-                "background: rgba(8, 9, 12, 224); color: #F4F5F7; border-radius: 5px; "
-                "padding: 1px 5px; font-size: 10px; font-weight: 700; margin: 4px;"
-            )
-            t_grid.addWidget(dur, 0, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-
-        row.addWidget(thumb_wrap)
-
-        col = QVBoxLayout()
-        col.setContentsMargins(0, 1, 0, 1)
-        col.setSpacing(2)
-
-        lbl_t = QLabel(_elide_two_lines(item.title, 24 if index_num is not None else 27))
-        lbl_t.setWordWrap(True)
-        lbl_t.setMaximumHeight(42)
-        lbl_t.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        lbl_t.setStyleSheet(f"color: {'#A7F3DC' if is_active else '#F2F4F8'}; font-size: 12.5px; font-weight: 600;")
-        lbl_t.setToolTip(item.title)
-        col.addWidget(lbl_t)
-
-        lbl_ch = QLabel((item.channel_name or "YouTube")[:26])
-        lbl_ch.setStyleSheet("color: #9DA3B2; font-size: 11.5px;")
-        col.addWidget(lbl_ch)
-
-        stats = " · ".join(p for p in (item.views_text, item.published_text) if p)
-        if stats:
-            max_s = 26 if index_num is not None else 32
-            lbl_v = QLabel(stats[:max_s] + ("…" if len(stats) > max_s else ""))
-            lbl_v.setStyleSheet("color: #6E7585; font-size: 11px;")
-            col.addWidget(lbl_v)
-        col.addStretch(1)
-        row.addLayout(col, 1)
-
-        if item.thumbnail_url:
-            thumb_loader.load(item.thumbnail_url, lbl_thumb, thumb_sz, radius=8)
-
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.item)
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-
-# =====================================================================
-# STREAMLINED ACCOUNT & PLAYLIST SYNC DIALOG (1-CLICK VERIFICATION)
-# =====================================================================
-
-class _YouTubeAccountDialog(QDialog):
-    """Clean, commercial YouTube Account Connection & Playlist Import dialog."""
-
-    playlist_import_requested = Signal(str, str)  # (url_or_special, title_hint)
-
-    def __init__(
-        self,
-        profile: YouTubeOnlineProfileStore,
-        client: YouTubeOnlineClient | None = None,
-        parent: QWidget | None = None,
-    ):
-        super().__init__(parent)
-        self.setObjectName("ytAccountDialog")
-        self.profile = profile
-        self.client = client or YouTubeOnlineClient(profile_store=profile)
-        self._verify_worker: _TaskWorker | None = None
-        self._vault_active: bool = False
-
-        self.setWindowTitle(tr_pair("Tài khoản YouTube & Đồng bộ", "YouTube Account & Sync"))
-        self.setStyleSheet(ACCOUNT_DIALOG_STYLE)
-        self.setMinimumSize(700, 560)
-        scr = QGuiApplication.primaryScreen()
-        max_h = (scr.availableGeometry().height() - 60) if scr is not None else 760
-        self.resize(740, min(760, max(580, max_h)))
-
-        outer_root = QVBoxLayout(self)
-        outer_root.setContentsMargins(20, 16, 20, 16)
-        outer_root.setSpacing(12)
-
-        hdr = QLabel(tr_pair("Kết nối Tài khoản YouTube & Cài đặt AI", "Connect YouTube Account & AI Settings"))
-        hdr.setStyleSheet("font-size: 18px; font-weight: 700; color: #F4F8FD;")
-        outer_root.addWidget(hdr)
-
-        # Scrollable cards body so controls NEVER get vertically squished or clipped at any DPI!
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        body = QWidget()
-        body.setObjectName("ytAccScrollBody")
-        root = QVBoxLayout(body)
-        root.setContentsMargins(0, 0, 6, 4)
-        root.setSpacing(12)
-
-        # GUIDE CARD RIGHT AT THE TOP: Collapsible compact 1-line header + quick copy buttons (zero wall-of-text!)
-        guide_card = QFrame()
-        guide_card.setObjectName("ytGuideCard")
-        gl = QVBoxLayout(guide_card)
-        gl.setContentsMargins(14, 10, 14, 10)
-        gl.setSpacing(8)
-        g_hdr = QHBoxLayout()
-        g_hdr.setSpacing(8)
-        g_ico = QLabel()
-        g_ico.setFixedSize(16, 16)
-        g_ico.setPixmap(icon("shield-check", ACCENT).pixmap(QSize(16, 16)))
-        lbl_g_title = QLabel(
-            tr_pair(
-                "Hướng dẫn Cookie an toàn (30 giây · Chỉ đọc · Mã hóa DPAPI)",
-                "Safe Cookie Guide (30s · Read-only · Windows DPAPI Vault)",
-            )
-        )
-        lbl_g_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #8DE7CA;")
-        self._guide_expanded = False
-        self.btn_toggle_guide = QPushButton(tr_pair("Chi tiết ▾", "Details ▾"))
-        self.btn_toggle_guide.setFixedHeight(28)
-        self.btn_toggle_guide.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle_guide.clicked.connect(self._toggle_guide_details)
-        g_hdr.addWidget(g_ico)
-        g_hdr.addWidget(lbl_g_title, 1)
-        g_hdr.addWidget(self.btn_toggle_guide)
-        gl.addLayout(g_hdr)
-
-        ext_name = "Get cookies.txt LOCALLY"
-        ext_url = "https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc"
-        self.lbl_g_body = QLabel(
-            tr_pair(
-                "• <b>Cách 1 (Nhanh nhất):</b> Đăng nhập YouTube trên <b>Firefox</b> → chọn <i>Firefox</i> ở mục 1 bên dưới → bấm <b>Kiểm tra &amp; Kết nối</b>.<br>"
-                "• <b>Cách 2 (Dùng Chrome / Edge / Cốc Cốc — không bị lỗi khóa):</b><br>"
-                f"&nbsp;&nbsp;1. Cài đúng tiện ích mã nguồn mở <b>“{ext_name}”</b> tại "
-                f'<a href="{ext_url}" style="color:#77E0BE;text-decoration:underline;">Chrome Web Store</a>.<br>'
-                "&nbsp;&nbsp;2. Mở <b>youtube.com</b> (đã đăng nhập) → bấm biểu tượng tiện ích → bấm <b>Export</b> tải tệp <code>cookies.txt</code>.<br>"
-                "&nbsp;&nbsp;3. Bấm <b>Chọn file</b> ở mục 1 bên dưới → BoTube tự <b>mã hóa kín (Windows DPAPI)</b> vào Két riêng &amp; <b>tự xóa tệp gốc trong Downloads</b> → bấm <b>Kiểm tra &amp; Kết nối</b>.<br>"
-                "<span style='color:#93B8AE;'>Mẹo giữ phiên 6+ tháng: đăng nhập YouTube ở <b>Cửa sổ Ẩn danh</b> → Export → đóng cửa sổ Ẩn danh (không bấm Đăng xuất). Cookie chỉ mã hóa cục bộ theo tài khoản Windows của bạn.</span>",
-                "• <b>Method 1 (Fastest):</b> Sign in to YouTube in <b>Firefox</b> → pick <i>Firefox</i> below → click <b>Test &amp; Connect</b>.<br>"
-                "• <b>Method 2 (Chrome / Edge / Brave — never locked):</b><br>"
-                f"&nbsp;&nbsp;1. Install the open-source extension <b>“{ext_name}”</b> from "
-                f'<a href="{ext_url}" style="color:#77E0BE;text-decoration:underline;">Chrome Web Store</a>.<br>'
-                "&nbsp;&nbsp;2. Open signed-in <b>youtube.com</b> → click the extension → <b>Export</b> to save <code>cookies.txt</code>.<br>"
-                "&nbsp;&nbsp;3. Click <b>Browse</b> below → BoTube automatically <b>encrypts it with Windows DPAPI</b> into its private Vault &amp; <b>shreds the Downloads copy</b> → click <b>Test &amp; Connect</b>.<br>"
-                "<span style='color:#93B8AE;'>6+ Month Tip: sign in to YouTube inside an <b>Incognito window</b> → Export → close window (without clicking Sign out). Vault is encrypted locally for your Windows user only.</span>",
-            )
-        )
-        self.lbl_g_body.setTextFormat(Qt.TextFormat.RichText)
-        self.lbl_g_body.setWordWrap(True)
-        self.lbl_g_body.setOpenExternalLinks(True)
-        self.lbl_g_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        self.lbl_g_body.setStyleSheet("color: #CDD3DF; font-size: 12px; line-height: 1.48; padding: 2px 0;")
-        self.lbl_g_body.hide()
-        gl.addWidget(self.lbl_g_body)
-
-        g_btns = QHBoxLayout()
-        g_btns.setSpacing(8)
-        copy_name_lbl = tr_pair("Copy tên tiện ích", "Copy Extension Name")
-        self.btn_copy_ext_name = QPushButton(copy_name_lbl)
-        self.btn_copy_ext_name.setFixedHeight(32)
-        self.btn_copy_ext_name.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_copy_ext_name, "clipboard", copy_name_lbl, color=TEXT, size=14, icon_only=False)
-        self.btn_copy_ext_name.clicked.connect(lambda: self._copy_guide_text(ext_name, self.btn_copy_ext_name, copy_name_lbl))
-
-        copy_link_lbl = tr_pair("Copy link cài", "Copy Store Link")
-        self.btn_copy_ext_link = QPushButton(copy_link_lbl)
-        self.btn_copy_ext_link.setFixedHeight(32)
-        self.btn_copy_ext_link.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_copy_ext_link, "link-2", copy_link_lbl, color=TEXT, size=14, icon_only=False)
-        self.btn_copy_ext_link.clicked.connect(lambda: self._copy_guide_text(ext_url, self.btn_copy_ext_link, copy_link_lbl))
-
-        open_store_lbl = tr_pair("Mở Chrome Web Store", "Open Chrome Web Store")
-        self.btn_open_ext_store = QPushButton(open_store_lbl)
-        self.btn_open_ext_store.setFixedHeight(32)
-        self.btn_open_ext_store.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_open_ext_store, "external-link", open_store_lbl, color=ACCENT, size=14, icon_only=False)
-        self.btn_open_ext_store.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(ext_url)))
-
-        g_btns.addWidget(self.btn_copy_ext_name)
-        g_btns.addWidget(self.btn_copy_ext_link)
-        g_btns.addWidget(self.btn_open_ext_store)
-        g_btns.addStretch(1)
-        gl.addLayout(g_btns)
-        root.addWidget(guide_card)
-
-        # CARD 1: 1-Click Browser / Cookie Account Connect + Instant Liked / Watch Later
-        card_acc = QFrame()
-        card_acc.setObjectName("ytAccCard")
-        al = QVBoxLayout(card_acc)
-        al.setContentsMargins(16, 14, 16, 14)
-        al.setSpacing(10)
-
-        lbl_acc = QLabel(tr_pair("1. Kết nối phiên YouTube sẵn có (1-Click)", "1. Connect Existing YouTube Session (1-Click)"))
-        lbl_acc.setStyleSheet("font-size: 13px; font-weight: 700; color: #8DE7CA;")
-        al.addWidget(lbl_acc)
-
-        br_row = QHBoxLayout()
-        br_row.setSpacing(8)
-        self.combo_browser = _CleanComboBox()
-        self.combo_browser.setFixedHeight(36)
-        self.combo_browser.setMinimumWidth(0)
-        self.combo_browser.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.combo_browser.setProperty("_i18n_safe_combo", True)
-        for val, vi_l, en_l in (
-            ("", "Không dùng (Chỉ dùng Hồ sơ cục bộ BoTube)", "None (Local BoTube Profile only)"),
-            ("firefox", "Firefox (Khuyên dùng — không bị khóa)", "Firefox (Recommended — never locked)"),
-            ("edge", "Microsoft Edge", "Microsoft Edge"),
-            ("chrome", "Google Chrome", "Google Chrome"),
-            ("brave", "Brave", "Brave"),
-        ):
-            self.combo_browser.addItem(tr_pair(vi_l, en_l), val)
-        cur_br = str(profile.get_pref("cookies_browser", "") or "")
-        idx_br = self.combo_browser.findData(cur_br)
-        if idx_br >= 0:
-            self.combo_browser.setCurrentIndex(idx_br)
-
-        self.btn_verify = QPushButton(tr_pair("Kiểm tra && Kết nối", "Test && Connect"))
-        self.btn_verify.setObjectName("ytDlgPrimary")
-        self.btn_verify.setFixedHeight(36)
-        self.btn_verify.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_verify.clicked.connect(self._on_verify_connection)
-        br_row.addWidget(self.combo_browser, 1)
-        br_row.addWidget(self.btn_verify)
-        al.addLayout(br_row)
-
-        cf_row = QHBoxLayout()
-        cf_row.setSpacing(8)
-        raw_cf = str(profile.get_pref("cookies_file", "") or "").strip()
-        self.txt_cookie_file = QLineEdit()
-        self.txt_cookie_file.setFixedHeight(36)
-        self.txt_cookie_file.setPlaceholderText(
-            tr_pair("Chọn tệp cookies.txt để mã hóa vào Két BoTube (DPAPI)...", "Select cookies.txt to encrypt into BoTube Vault (DPAPI)...")
-        )
-        btn_cf = QPushButton(tr_pair("Chọn file", "Browse"))
-        btn_cf.setFixedHeight(36)
-        btn_cf.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_cf.clicked.connect(self._browse_cookie_file)
-        btn_cf_clr = QPushButton(tr_pair("Xóa", "Clear"))
-        btn_cf_clr.setFixedHeight(36)
-        btn_cf_clr.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_cf_clr.clicked.connect(self._clear_cookie_file)
-        cf_row.addWidget(self.txt_cookie_file, 1)
-        cf_row.addWidget(btn_cf)
-        cf_row.addWidget(btn_cf_clr)
-        al.addLayout(cf_row)
-
-        # 1-Click Long-Lived Incognito Sign-In + Auto-Import from Downloads (zero manual folder hunting!)
-        easy_row = QHBoxLayout()
-        easy_row.setSpacing(8)
-        incog_lbl = tr_pair("Mở YouTube Ẩn danh (Giữ phiên lâu dài)", "Open Incognito Sign-In (Long-Lived)")
-        self.btn_open_incognito = QPushButton(incog_lbl)
-        self.btn_open_incognito.setFixedHeight(34)
-        self.btn_open_incognito.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_open_incognito, "external-link", incog_lbl, color=ACCENT, size=14, icon_only=False)
-        self.btn_open_incognito.clicked.connect(self._on_open_incognito_signin)
-
-        auto_dl_lbl = tr_pair("Tự nạp cookies.txt từ Downloads", "Auto-Import from Downloads")
-        self.btn_auto_import_dl = QPushButton(auto_dl_lbl)
-        self.btn_auto_import_dl.setFixedHeight(34)
-        self.btn_auto_import_dl.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_auto_import_dl, "shield-check", auto_dl_lbl, color=ACCENT, size=14, icon_only=False)
-        self.btn_auto_import_dl.clicked.connect(self._on_auto_import_downloads_cookie)
-
-        easy_row.addWidget(self.btn_open_incognito, 1)
-        easy_row.addWidget(self.btn_auto_import_dl, 1)
-        al.addLayout(easy_row)
-
-        self.chk_auto_wipe_source = _CleanCheckBox(
-            tr_pair(
-                "Tự động xóa an toàn tệp cookies.txt gốc (Downloads) ngay sau khi mã hóa vào Két BoTube",
-                "Automatically shred original cookies.txt (Downloads) right after encrypting into Vault",
-            )
-        )
-        self.chk_auto_wipe_source.setChecked(bool(profile.get_pref("cookie_auto_wipe_source", True)))
-        al.addWidget(self.chk_auto_wipe_source)
-
-        self.btn_migrate_vault = QPushButton(
-            tr_pair(
-                "Mã hóa tệp cookies.txt này vào Két kín (Windows DPAPI) && xóa bản gốc",
-                "Encrypt This cookies.txt into Private Vault (Windows DPAPI) && Wipe Original",
-            )
-        )
-        self.btn_migrate_vault.setObjectName("ytVaultMigrateBtn")
-        self.btn_migrate_vault.setFixedHeight(36)
-        self.btn_migrate_vault.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_migrate_vault, "shield-check", "DPAPI Vault", color=ACCENT, size=15, icon_only=False)
-        self.btn_migrate_vault.clicked.connect(self._on_migrate_existing_cookie_file)
-        al.addWidget(self.btn_migrate_vault)
-
-        if raw_cf == COOKIE_VAULT_SENTINEL and has_cookie_vault():
-            self._apply_vault_ui_state(active=True)
-        else:
-            initial_txt = "" if raw_cf == COOKIE_VAULT_SENTINEL else raw_cf
-            self._apply_vault_ui_state(active=False, plain_path=initial_txt)
-        self.txt_cookie_file.textChanged.connect(self._refresh_migrate_button_visibility)
-
-        self.lbl_verify_status = QLabel("")
-        self.lbl_verify_status.setWordWrap(True)
-        self.lbl_verify_status.setStyleSheet("color: #9DA3B2; font-size: 12px; padding: 4px 0;")
-        self.lbl_verify_status.hide()
-        al.addWidget(self.lbl_verify_status)
-
-        quick_row = QHBoxLayout()
-        quick_row.setSpacing(8)
-        btn_liked = QPushButton(tr_pair("Mở Video đã thích trên YouTube", "Open YouTube Liked Videos"))
-        btn_liked.setFixedHeight(36)
-        btn_liked.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(btn_liked, "heart", "Liked Videos", color="#FF6B8B", size=15, icon_only=False)
-        btn_liked.clicked.connect(lambda: self._open_special_playlist(":ytfav", tr_pair("Video đã thích (YouTube)", "Liked Videos (YouTube)")))
-        btn_wl = QPushButton(tr_pair("Mở Xem sau (Watch Later)", "Open Watch Later"))
-        btn_wl.setFixedHeight(36)
-        btn_wl.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(btn_wl, "clock", "Watch Later", color=TEXT, size=15, icon_only=False)
-        btn_wl.clicked.connect(lambda: self._open_special_playlist(":ytwatchlater", tr_pair("Xem sau (YouTube)", "Watch Later (YouTube)")))
-        quick_row.addWidget(btn_liked, 1)
-        quick_row.addWidget(btn_wl, 1)
-        al.addLayout(quick_row)
-        root.addWidget(card_acc)
-
-        # CARD 2: Instant Playlist URL Import (Works even WITHOUT cookies for Public/Unlisted!)
-        card_pl = QFrame()
-        card_pl.setObjectName("ytAccCard")
-        pl_lay = QVBoxLayout(card_pl)
-        pl_lay.setContentsMargins(16, 14, 16, 14)
-        pl_lay.setSpacing(8)
-        lbl_pl = QLabel(tr_pair("2. Nghe ngay bất kỳ Playlist YouTube / YouTube Music nào", "2. Play Any YouTube / YouTube Music Playlist"))
-        lbl_pl.setStyleSheet("font-size: 13px; font-weight: 700; color: #EDF3FA;")
-        pl_lay.addWidget(lbl_pl)
-
-        pl_row = QHBoxLayout()
-        pl_row.setSpacing(8)
-        self.txt_pl_url = QLineEdit()
-        self.txt_pl_url.setFixedHeight(36)
-        self.txt_pl_url.setPlaceholderText("https://www.youtube.com/playlist?list=...")
-        btn_imp_pl = QPushButton(tr_pair("Mở Playlist", "Open Playlist"))
-        btn_imp_pl.setObjectName("ytDlgPrimary")
-        btn_imp_pl.setFixedHeight(36)
-        btn_imp_pl.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_imp_pl.clicked.connect(self._on_import_playlist)
-        pl_row.addWidget(self.txt_pl_url, 1)
-        pl_row.addWidget(btn_imp_pl)
-        pl_lay.addLayout(pl_row)
-        root.addWidget(card_pl)
-
-        # CARD 3: Local BoTube Profile, YouTube AI Whisper & Translation Toggles + Takeout CSV
-        card_loc = QFrame()
-        card_loc.setObjectName("ytAccCard")
-        loc_outer = QVBoxLayout(card_loc)
-        loc_outer.setContentsMargins(16, 14, 16, 14)
-        loc_outer.setSpacing(10)
-
-        lbl_ai_hdr = QLabel(tr_pair("3. Phụ đề AI Whisper & Hồ sơ YouTube BoTube", "3. YouTube Whisper AI Subtitles & Local Profile"))
-        lbl_ai_hdr.setStyleSheet("font-size: 13px; font-weight: 700; color: #EDF3FA;")
-        loc_outer.addWidget(lbl_ai_hdr)
-
-        ai_ok_sys, _ai_reason = is_bo_ai_subtitle_available(None)
-        self.chk_allow_ai_sub = _CleanCheckBox(
-            tr_pair(
-                "Bật AI Whisper tạo phụ đề trên tab YouTube (bỏ chọn để tắt AI Whisper)",
-                "Enable Whisper AI subtitles on YouTube (uncheck to disable Whisper AI)",
-            )
-        )
-        self.chk_allow_ai_translate = _CleanCheckBox(
-            tr_pair(
-                "Tự động dịch AI (Song ngữ / Việt) — bỏ chọn để chỉ chạy Whisper lời gốc",
-                "Enable AI Translation (Bilingual) — uncheck for original Whisper lyrics only",
-            )
-        )
-        if ai_ok_sys:
-            allow_sub = bool(profile.get_pref("allow_ai_sub", True))
-            self.chk_allow_ai_sub.setChecked(allow_sub)
-            self.chk_allow_ai_translate.setChecked(bool(profile.get_pref("allow_ai_translate", True)))
-            self.chk_allow_ai_translate.setEnabled(allow_sub)
-            self.chk_allow_ai_sub.toggled.connect(self.chk_allow_ai_translate.setEnabled)
-        else:
-            self.chk_allow_ai_sub.setChecked(False)
-            self.chk_allow_ai_sub.setEnabled(False)
-            self.chk_allow_ai_translate.setChecked(False)
-            self.chk_allow_ai_translate.setEnabled(False)
-            tip = tr_pair(
-                "Máy chưa cài gói tài nguyên AI (Whisper) hoặc đã tắt trong Cài đặt BoTube.",
-                "Whisper AI resources are not installed or AI is disabled in BoTube Settings.",
-            )
-            self.chk_allow_ai_sub.setToolTip(tip)
-            self.chk_allow_ai_translate.setToolTip(tip)
-        loc_outer.addWidget(self.chk_allow_ai_sub)
-        loc_outer.addWidget(self.chk_allow_ai_translate)
-
-        self.chk_ultra_lite = _CleanCheckBox(
-            tr_pair(
-                "Chế độ Siêu nhẹ (Máy yếu / Đời cũ) — bỏ DSP, H.264 720p, tắt hiệu ứng, tối ưu RAM/CPU",
-                "Ultra-Lite Mode (Older / Low-End PCs) — bypass DSP, H.264 720p, no animations, min RAM/CPU",
-            )
-        )
-        self.chk_ultra_lite.setChecked(bool(profile.get_pref("ultra_lite_mode", False)))
-        loc_outer.addWidget(self.chk_ultra_lite)
-
-        self.chk_audio_passthrough = _CleanCheckBox(
-            tr_pair(
-                "Âm thanh YouTube truyền thẳng — không qua bộ lọc DSP/WASAPI (siêu nhẹ cho máy yếu)",
-                "Direct YouTube Audio — bypass app DSP/WASAPI filter (ultra-light for weak PCs)",
-            )
-        )
-        self.chk_audio_passthrough.setChecked(bool(profile.get_pref("audio_passthrough", False)))
-        loc_outer.addWidget(self.chk_audio_passthrough)
-
-        ll = QHBoxLayout()
-        ll.setSpacing(10)
-        subs_n = len(profile.list_subscriptions())
-        likes_n = len(profile.list_liked())
-        wl_n = len(profile.list_watch_later())
-        pls_n = len(profile.list_playlists())
-        lbl_loc = QLabel(
-            tr_pair(
-                f"Hồ sơ cục bộ: {subs_n} kênh · {pls_n} playlist · {wl_n} xem sau · {likes_n} đã thích",
-                f"Local profile: {subs_n} channels · {pls_n} playlists · {wl_n} watch later · {likes_n} liked",
-            )
-        )
-        lbl_loc.setStyleSheet("color: #BAC8D8; font-size: 12px; font-weight: 600;")
-        btn_csv = QPushButton(tr_pair("Nhập kênh từ .CSV", "Import Channels .CSV"))
-        btn_csv.setFixedHeight(34)
-        btn_csv.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_csv.clicked.connect(self._on_import_csv)
-        ll.addWidget(lbl_loc, 1)
-        ll.addWidget(btn_csv)
-        loc_outer.addLayout(ll)
-        root.addWidget(card_loc)
-        root.addStretch(1)
-
-        scroll.setWidget(body)
-        outer_root.addWidget(scroll, 1)
-
-        # Pinned Footer Save / Close
-        foot = QHBoxLayout()
-        foot.addStretch(1)
-        btn_close = QPushButton(tr_pair("Đóng", "Close"))
-        btn_close.setFixedHeight(36)
-        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_close.clicked.connect(self.reject)
-        btn_save = QPushButton(tr_pair("Lưu cấu hình", "Save Settings"))
-        btn_save.setObjectName("ytDlgPrimary")
-        btn_save.setFixedHeight(36)
-        btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_save.clicked.connect(self._on_save)
-        foot.addWidget(btn_close)
-        foot.addWidget(btn_save)
-        outer_root.addLayout(foot)
-        install_wheel_guard(self)
-
-    def _toggle_guide_details(self) -> None:
-        self._guide_expanded = not bool(getattr(self, "_guide_expanded", False))
-        self.lbl_g_body.setVisible(self._guide_expanded)
-        self.btn_toggle_guide.setText(
-            tr_pair("Thu gọn ▴", "Hide ▴") if self._guide_expanded else tr_pair("Chi tiết ▾", "Details ▾")
-        )
-
-    def _copy_guide_text(self, value: str, btn: QPushButton, orig_label: str) -> None:
-        cb = QGuiApplication.clipboard()
-        if cb is not None:
-            cb.setText(str(value))
-        btn.setText(tr_pair("✓ Đã copy!", "✓ Copied!"))
-        QTimer.singleShot(1600, lambda b=btn, lbl=orig_label: b.setText(lbl))
-
-    def _apply_vault_ui_state(self, *, active: bool, plain_path: str = "") -> None:
-        self._vault_active = bool(active)
-        if getattr(self, "_vault_icon_action", None) is not None:
-            self.txt_cookie_file.removeAction(self._vault_icon_action)
-            self._vault_icon_action = None
-        self.txt_cookie_file.blockSignals(True)
-        if self._vault_active:
-            self.txt_cookie_file.setReadOnly(True)
-            self.txt_cookie_file.setProperty("vaultActive", "true")
-            self._vault_icon_action = self.txt_cookie_file.addAction(
-                icon("shield-check", ACCENT), QLineEdit.ActionPosition.LeadingPosition
-            )
-            self.txt_cookie_file.setText(
-                tr_pair(
-                    "Két mã hóa BoTube (Windows DPAPI · An toàn)",
-                    "BoTube Encrypted Vault (Windows DPAPI · Safe)",
-                )
-            )
-            self.txt_cookie_file.setCursorPosition(0)
-        else:
-            self.txt_cookie_file.setReadOnly(False)
-            self.txt_cookie_file.setProperty("vaultActive", "false")
-            self.txt_cookie_file.setText(plain_path)
-        self.txt_cookie_file.blockSignals(False)
-        self.txt_cookie_file.style().unpolish(self.txt_cookie_file)
-        self.txt_cookie_file.style().polish(self.txt_cookie_file)
-        self._refresh_migrate_button_visibility()
-
-    def _refresh_migrate_button_visibility(self) -> None:
-        if self._vault_active:
-            self.btn_migrate_vault.hide()
-            return
-        cur = self.txt_cookie_file.text().strip()
-        show = bool(cur and cur != COOKIE_VAULT_SENTINEL and Path(cur).is_file())
-        self.btn_migrate_vault.setVisible(show)
-
-    def _import_cookie_file_into_vault(self, source_path: str | Path) -> bool:
-        wipe_src = bool(self.chk_auto_wipe_source.isChecked())
-        ok, msg = import_cookies_into_vault(source_path, wipe_source=wipe_src)
-        if ok:
-            self._apply_vault_ui_state(active=True)
-            if hasattr(self, "combo_browser"):
-                self.combo_browser.setCurrentIndex(0)
-            self.profile.set_pref("cookies_browser", "")
-            self.profile.set_pref("cookie_auto_wipe_source", wipe_src)
-            self.profile.set_pref("cookies_file", COOKIE_VAULT_SENTINEL)
-            self.lbl_verify_status.setStyleSheet("color: #77E0BE; font-size: 12px; font-weight: 600;")
-            self.lbl_verify_status.setText(msg)
-            self.lbl_verify_status.show()
-            return True
-        self.lbl_verify_status.setStyleSheet("color: #F29C9C; font-size: 12px;")
-        self.lbl_verify_status.setText(f"⚠️ {msg}")
-        self.lbl_verify_status.show()
-        return False
-
-    def _start_downloads_cookie_watcher(self) -> None:
-        self._dl_watch_since = time.time()
-        self._dl_watch_deadline = self._dl_watch_since + 300.0
-        tmr = getattr(self, "_dl_watch_timer", None)
-        if tmr is None:
-            tmr = QTimer(self)
-            tmr.setInterval(1500)
-            tmr.timeout.connect(self._poll_downloads_for_fresh_cookie)
-            self._dl_watch_timer = tmr
-        tmr.start()
-
-    def _poll_downloads_for_fresh_cookie(self, downloads_dir: Path | str | None = None) -> bool:
-        tmr = getattr(self, "_dl_watch_timer", None)
-        since = float(getattr(self, "_dl_watch_since", 0.0) or 0.0)
-        deadline = float(getattr(self, "_dl_watch_deadline", 0.0) or 0.0)
-        if deadline > 0.0 and time.time() > deadline:
-            if tmr is not None:
-                tmr.stop()
-            return False
-        found = find_latest_downloads_cookie_file(downloads_dir)
-        if found is None:
-            return False
-        try:
-            if found.stat().st_mtime < (since - 2.0):
-                return False
-        except OSError:
-            return False
-        if tmr is not None:
-            tmr.stop()
-        if self._import_cookie_file_into_vault(found):
-            self._on_verify_connection()
-            return True
-        return False
-
-    def _on_open_incognito_signin(self) -> None:
-        self._start_downloads_cookie_watcher()
-        ok, br_name = launch_youtube_incognito_signin()
-        if ok:
-            self.lbl_verify_status.setStyleSheet("color: #77E0BE; font-size: 12px;")
-            self.lbl_verify_status.setText(
-                tr_pair(
-                    f"Đã mở cửa sổ Ẩn danh ({br_name}) và đang tự canh thư mục Downloads: bạn chỉ cần Đăng nhập → bấm Export cookies.txt → đóng cửa sổ Ẩn danh (BoTube sẽ tự nhận, mã hóa DPAPI & xóa file gốc!).",
-                    f"Opened Incognito ({br_name}) and watching Downloads: just Sign in → click Export cookies.txt → close Incognito (BoTube will auto-import, encrypt via DPAPI & shred the file!).",
-                )
-            )
-            self.lbl_verify_status.show()
-        else:
-            QDesktopServices.openUrl(QUrl("https://www.youtube.com/"))
-
-    def _on_auto_import_downloads_cookie(self) -> None:
-        found = find_latest_downloads_cookie_file()
-        if found is None:
-            self.lbl_verify_status.setStyleSheet("color: #F29C9C; font-size: 12px;")
-            self.lbl_verify_status.setText(
-                tr_pair(
-                    "Chưa tìm thấy tệp cookies.txt hợp lệ trong thư mục Downloads. Hãy xuất từ tiện ích trước hoặc bấm “Chọn file”.",
-                    "No valid cookies.txt found in your Downloads folder. Export it from the extension first or click “Browse”.",
-                )
-            )
-            self.lbl_verify_status.show()
-            return
-        if self._import_cookie_file_into_vault(found):
-            self._on_verify_connection()
-
-    def _on_migrate_existing_cookie_file(self) -> None:
-        cur = self.txt_cookie_file.text().strip()
-        if cur and not self._vault_active:
-            self._import_cookie_file_into_vault(cur)
-
-    def _clear_cookie_file(self) -> None:
-        had_vault = self._vault_active or has_cookie_vault()
-        delete_cookie_vault()
-        self._apply_vault_ui_state(active=False, plain_path="")
-        self.profile.set_pref("cookies_file", "")
-        if hasattr(self.profile, "clear_account_snapshots"):
-            self.profile.clear_account_snapshots()
-        if had_vault:
-            self.lbl_verify_status.setStyleSheet("color: #9AAABC; font-size: 12px;")
-            self.lbl_verify_status.setText(
-                tr_pair(
-                    "🗑️ Đã ghi đè xóa sạch Két Cookie mã hóa của BoTube.",
-                    "🗑️ Securely wiped and deleted BoTube's encrypted Cookie Vault.",
-                )
-            )
-            self.lbl_verify_status.show()
-
-    def _save_cookie_prefs(self) -> tuple[str, str]:
-        br = str(self.combo_browser.currentData() or "")
-        if self._vault_active and has_cookie_vault():
-            cf = COOKIE_VAULT_SENTINEL
-        else:
-            raw_txt = self.txt_cookie_file.text().strip()
-            cf = "" if self._vault_active else raw_txt
-        self.profile.set_pref("cookies_browser", br)
-        self.profile.set_pref("cookies_file", cf)
-        if hasattr(self, "chk_auto_wipe_source"):
-            self.profile.set_pref("cookie_auto_wipe_source", bool(self.chk_auto_wipe_source.isChecked()))
-        if hasattr(self, "chk_allow_ai_sub") and self.chk_allow_ai_sub.isEnabled():
-            self.profile.set_pref("allow_ai_sub", bool(self.chk_allow_ai_sub.isChecked()))
-            self.profile.set_pref("allow_ai_translate", bool(self.chk_allow_ai_translate.isChecked()))
-        if hasattr(self, "chk_ultra_lite"):
-            self.profile.set_pref("ultra_lite_mode", bool(self.chk_ultra_lite.isChecked()))
-        if hasattr(self, "chk_audio_passthrough"):
-            self.profile.set_pref("audio_passthrough", bool(self.chk_audio_passthrough.isChecked()))
-        return br, cf
-
-    def _on_verify_connection(self) -> None:
-        br, cf = self._save_cookie_prefs()
-        self.btn_verify.setEnabled(False)
-        self.lbl_verify_status.setStyleSheet("color: #8DE7CA; font-size: 12px;")
-        self.lbl_verify_status.setText(tr_pair("Đang kiểm tra kết nối phiên YouTube…", "Checking YouTube session…"))
-        self.lbl_verify_status.show()
-
-        if self._verify_worker is not None:
-            self._verify_worker.cancel()
-        w = _TaskWorker(
-            1,
-            lambda procs: self.client.verify_cookie_connection(
-                cookies_browser=br, cookies_file=cf, processes=procs
-            ),
-            pass_processes=True,
-            parent=self,
-        )
-        w.finished_ok.connect(self._on_verify_done)
-        w.failed.connect(lambda _g, m: self._on_verify_done(1, (False, m, 0)))
-        w.finished.connect(w.deleteLater)
-        self._verify_worker = w
-        w.start()
-
-    def _on_verify_done(self, _gen: int, payload: tuple[bool, str, int]) -> None:
-        self._verify_worker = None
-        self.btn_verify.setEnabled(True)
-        ok, msg, count = payload
-        if ok:
-            self.lbl_verify_status.setStyleSheet("color: #77E0BE; font-size: 12px; font-weight: 600;")
-            self.lbl_verify_status.setText(
-                tr_pair(
-                    f"✅ Đã kết nối tài khoản YouTube thành công ({msg})! Bấm nút bên dưới để mở Video đã thích hoặc dán link Playlist Riêng tư.",
-                    f"✅ Connected to YouTube account ({msg})! Open Liked Videos below or paste any private playlist URL.",
-                )
-            )
-        else:
-            self.lbl_verify_status.setStyleSheet("color: #F29C9C; font-size: 12px;")
-            self.lbl_verify_status.setText(f"⚠️ {msg}")
-        self.lbl_verify_status.show()
-
-    def _open_special_playlist(self, target: str, title_hint: str) -> None:
-        self._save_cookie_prefs()
-        self.playlist_import_requested.emit(target, title_hint)
-        self.accept()
-
-    def _on_import_playlist(self) -> None:
-        url = self.txt_pl_url.text().strip()
-        if not url:
-            return
-        self._save_cookie_prefs()
-        self.playlist_import_requested.emit(url, "")
-        self.accept()
-
-    def _on_import_csv(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            tr_pair("Chọn tệp subscriptions.csv", "Select subscriptions.csv"),
-            "",
-            "CSV Files (*.csv);;All Files (*)",
-        )
-        if not path:
-            return
-        added = self.profile.import_subscriptions_csv(path)
-        QMessageBox.information(
-            self,
-            "YouTube Online",
-            tr_pair(f"Đã nhập thành công {added} kênh đăng ký mới!", f"Successfully imported {added} new channel subscriptions!"),
-        )
-
-    def _browse_cookie_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            tr_pair("Chọn tệp cookies.txt để mã hóa vào Két BoTube", "Select cookies.txt to encrypt into BoTube Vault"),
-            "",
-            "Text Files (*.txt);;All Files (*)",
-        )
-        if path:
-            self._import_cookie_file_into_vault(path)
-
-    def _on_save(self) -> None:
-        self._save_cookie_prefs()
-        self.accept()
-
-    def closeEvent(self, event) -> None:
-        tmr = getattr(self, "_dl_watch_timer", None)
-        if tmr is not None and tmr.isActive():
-            tmr.stop()
-        if self._verify_worker is not None:
-            self._verify_worker.cancel()
-            self._verify_worker.wait(500)
-        super().closeEvent(event)
-
-
-# =====================================================================
-# ISOLATED FLOATING ALWAYS-ON-TOP YOUTUBE MINI-PLAYER (PIP WINDOW)
-# =====================================================================
-
-class _YouTubeMiniPlayerWindow(QWidget):
-    """Floating Picture-in-Picture mini-player for YouTube Online (zero edits to offline MiniPlayer)."""
-
-    prev_requested = Signal()
-    play_pause_requested = Signal()
-    next_requested = Signal()
-    restore_requested = Signal()
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(
-            parent,
-            Qt.WindowType.Window
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint,
-        )
-        self.setObjectName("ytPipMiniWindow")
-        self.setMinimumSize(320, 214)
-        self.resize(432, 286)
-        self.setStyleSheet(
-            "QWidget#ytPipMiniWindow { background: #0C1118; border: 1px solid #30455D; border-radius: 12px; "
-            "font-family: 'Segoe UI', 'Malgun Gothic', sans-serif; }"
-            "QLabel#ytPipTitle { color: #EDF3FA; font-size: 12px; font-weight: 700; background: transparent; border: none; }"
-            "QPushButton#ytPipBtn { background: transparent; border: none; border-radius: 8px; padding: 4px; color: #DCE6F2; }"
-            "QPushButton#ytPipBtn:hover { background: #1E2C3E; }"
-            "QPushButton#ytPipPlay { background: #77E0BE; border: none; border-radius: 15px; padding: 0; }"
-            "QPushButton#ytPipPlay:hover { background: #98EED3; }"
-        )
-        self._drag_offset: QPoint | None = None
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(6, 6, 6, 6)
-        root.setSpacing(6)
-
-        # Draggable slim top bar
-        hdr = QHBoxLayout()
-        hdr.setContentsMargins(6, 0, 2, 0)
-        hdr.setSpacing(6)
-        self.lbl_title = QLabel("YouTube Hi-Fi")
-        self.lbl_title.setObjectName("ytPipTitle")
-        self.btn_restore = QPushButton()
-        self.btn_restore.setObjectName("ytPipBtn")
-        self.btn_restore.setFixedSize(26, 26)
-        self.btn_restore.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_restore, "maximize", tr_pair("Quay lại cửa sổ lớn", "Restore full player"), color=ACCENT, size=14)
-        self.btn_restore.clicked.connect(self.restore_requested.emit)
-        self.btn_close = QPushButton()
-        self.btn_close.setObjectName("ytPipBtn")
-        self.btn_close.setFixedSize(26, 26)
-        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_close, "x", tr_pair("Đóng Mini-Player", "Close Mini-Player"), color=TEXT, size=14)
-        self.btn_close.clicked.connect(self.restore_requested.emit)
-        hdr.addWidget(self.lbl_title, 1)
-        hdr.addWidget(self.btn_restore)
-        hdr.addWidget(self.btn_close)
-        root.addLayout(hdr)
-
-        # Stage host (reparents live stage_frame with 1080p/4K video + floating subtitles!)
-        self.stage_host = QWidget()
-        self.stage_lay = QVBoxLayout(self.stage_host)
-        self.stage_lay.setContentsMargins(0, 0, 0, 0)
-        self.stage_lay.setSpacing(0)
-        root.addWidget(self.stage_host, 1)
-
-        # Compact bottom transport + resize grip
-        foot = QHBoxLayout()
-        foot.setContentsMargins(6, 0, 2, 0)
-        foot.setSpacing(8)
-        foot.addStretch(1)
-
-        self.btn_prev = QPushButton()
-        self.btn_prev.setObjectName("ytPipBtn")
-        self.btn_prev.setFixedSize(28, 28)
-        self.btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_prev, "skip-back", "Previous", color=TEXT, size=15)
-        self.btn_prev.clicked.connect(self.prev_requested.emit)
-
-        self.btn_play = QPushButton()
-        self.btn_play.setObjectName("ytPipPlay")
-        self.btn_play.setFixedSize(30, 30)
-        self.btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_play, "pause", "Play / Pause", color=INK, size=15)
-        self.btn_play.clicked.connect(self.play_pause_requested.emit)
-
-        self.btn_next = QPushButton()
-        self.btn_next.setObjectName("ytPipBtn")
-        self.btn_next.setFixedSize(28, 28)
-        self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_next, "skip-forward", "Next", color=TEXT, size=15)
-        self.btn_next.clicked.connect(self.next_requested.emit)
-
-        foot.addWidget(self.btn_prev)
-        foot.addWidget(self.btn_play)
-        foot.addWidget(self.btn_next)
-        foot.addStretch(1)
-        foot.addWidget(QSizeGrip(self), 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-        root.addLayout(foot)
-
-    def set_playing(self, playing: bool) -> None:
-        button_icon(self.btn_play, "pause" if playing else "play", "Play / Pause", color=INK, size=15)
-
-    def set_title(self, title: str) -> None:
-        clean = " ".join(str(title or "YouTube Hi-Fi").split())
-        self.lbl_title.setText(clean[:44] + ("…" if len(clean) > 44 else ""))
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            self.move(event.globalPosition().toPoint() - self._drag_offset)
-            event.accept()
-            return
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:
-        self._drag_offset = None
-        super().mouseReleaseEvent(event)
-
-    def closeEvent(self, event) -> None:
-        event.ignore()
-        self.restore_requested.emit()
-
-
-class _YouTubePillWindow(QWidget):
-    """BoTube's signature Dynamic Island Pill (Viên thuốc) adapted exclusively for YouTube Online."""
-
-    prev_requested = Signal()
-    play_pause_requested = Signal()
-    next_requested = Signal()
-    pip_switch_requested = Signal()
-    restore_requested = Signal()
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(
-            parent,
-            Qt.WindowType.Window
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool,
-        )
-        self.setObjectName("ytPillWindow")
-        self.setFixedSize(472, 68)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-
-        self.container = QWidget(self)
-        self.container.setObjectName("ytPillContainer")
-        self.container.setGeometry(10, 4, 452, 60)
-        self.container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-
-        self.setStyleSheet(
-            "QWidget#ytPillWindow { background: transparent; }"
-            "QWidget#ytPillContainer { background: #101722; border: 1px solid #3D546D; border-radius: 30px; "
-            "font-family: 'Segoe UI', 'Malgun Gothic', sans-serif; }"
-            "QLabel#ytPillTitle { color: #F2F6FC; font-size: 12px; font-weight: 700; background: transparent; border: none; }"
-            "QLabel#ytPillSub { color: #8DE7CA; font-size: 10px; font-weight: 600; background: transparent; border: none; }"
-            "QPushButton#ytPillBtn { background: transparent; border: none; border-radius: 14px; color: #DCE6F2; }"
-            "QPushButton#ytPillBtn:hover { background: #223044; }"
-            "QPushButton#ytPillPlay { background: #77E0BE; border: none; border-radius: 15px; }"
-            "QPushButton#ytPillPlay:hover { background: #98EED3; }"
-        )
-
-        lay = QHBoxLayout(self.container)
-        lay.setContentsMargins(12, 6, 12, 6)
-        lay.setSpacing(8)
-
-        self.lbl_art = QLabel()
-        self.lbl_art.setFixedSize(42, 42)
-        self.lbl_art.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_art.setStyleSheet("background: #1B2738; border-radius: 21px; border: 1px solid #2D4058;")
-        lay.addWidget(self.lbl_art)
-
-        info = QVBoxLayout()
-        info.setContentsMargins(0, 0, 0, 0)
-        info.setSpacing(2)
-        info.addStretch(1)
-        self.lbl_title = QLabel("YouTube Hi-Fi")
-        self.lbl_title.setObjectName("ytPillTitle")
-        self.lbl_title.setFixedWidth(210)
-        self.lbl_sub = QLabel("WASAPI · Ready")
-        self.lbl_sub.setObjectName("ytPillSub")
-        self.lbl_sub.setFixedWidth(210)
-        info.addWidget(self.lbl_title)
-        info.addWidget(self.lbl_sub)
-        info.addStretch(1)
-        lay.addLayout(info)
-        lay.addStretch(1)
-
-        self.btn_prev = QPushButton()
-        self.btn_prev.setObjectName("ytPillBtn")
-        self.btn_prev.setFixedSize(28, 28)
-        self.btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_prev, "skip-back", "Previous", color=TEXT, size=15)
-        self.btn_prev.clicked.connect(self.prev_requested.emit)
-
-        self.btn_play = QPushButton()
-        self.btn_play.setObjectName("ytPillPlay")
-        self.btn_play.setFixedSize(30, 30)
-        self.btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_play, "pause", "Play / Pause", color=INK, size=15)
-        self.btn_play.clicked.connect(self.play_pause_requested.emit)
-
-        self.btn_next = QPushButton()
-        self.btn_next.setObjectName("ytPillBtn")
-        self.btn_next.setFixedSize(28, 28)
-        self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_next, "skip-forward", "Next", color=TEXT, size=15)
-        self.btn_next.clicked.connect(self.next_requested.emit)
-
-        self.btn_to_pip = QPushButton()
-        self.btn_to_pip.setObjectName("ytPillBtn")
-        self.btn_to_pip.setFixedSize(28, 28)
-        self.btn_to_pip.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_to_pip, "picture-in-picture-2", tr_pair("Mở khung Video PiP", "Open Video PiP"), color=ACCENT, size=14)
-        self.btn_to_pip.clicked.connect(self.pip_switch_requested.emit)
-
-        self.btn_restore = QPushButton()
-        self.btn_restore.setObjectName("ytPillBtn")
-        self.btn_restore.setFixedSize(28, 28)
-        self.btn_restore.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(self.btn_restore, "maximize", tr_pair("Mở lại cửa sổ YouTube", "Restore YouTube Window"), color=TEXT, size=14)
-        self.btn_restore.clicked.connect(self.restore_requested.emit)
-
-        for b in (self.btn_prev, self.btn_play, self.btn_next, self.btn_to_pip, self.btn_restore):
-            lay.addWidget(b)
-
-        self._drag_start: QPoint | None = None
-        self._win_start: QPoint | None = None
-        self._dragging = False
-
-    def update_meta(self, title: str, subtitle: str, playing: bool) -> None:
-        t = " ".join(str(title or "YouTube Hi-Fi").split())
-        s = " ".join(str(subtitle or "YouTube Hi-Fi").split())
-        self.lbl_title.setText(t[:30] + ("…" if len(t) > 30 else ""))
-        self.lbl_sub.setText(s[:36] + ("…" if len(s) > 36 else ""))
-        button_icon(self.btn_play, "pause" if playing else "play", "Play / Pause", color=INK, size=15)
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_start = event.globalPosition().toPoint()
-            self._win_start = self.frameGeometry().topLeft()
-            self._dragging = False
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._drag_start is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            delta = event.globalPosition().toPoint() - self._drag_start
-            if not self._dragging and (delta.x() ** 2 + delta.y() ** 2) >= 25:
-                self._dragging = True
-            if self._dragging and self._win_start is not None:
-                self.move(self._win_start + delta)
-            event.accept()
-            return
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:
-        self._drag_start = None
-        self._dragging = False
-        super().mouseReleaseEvent(event)
-
-    def mouseDoubleClickEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.restore_requested.emit()
-            event.accept()
-            return
-        super().mouseDoubleClickEvent(event)
-
-    def closeEvent(self, event) -> None:
-        event.ignore()
-        self.restore_requested.emit()
-
+from ui.pages.yt_dialogs import (  # noqa: E402
+    ACCOUNT_DIALOG_STYLE,
+    _YouTubeAccountDialog,
+    _YouTubeMiniPlayerWindow,
+    _YouTubePillWindow,
+)
 
 # =====================================================================
 # MAIN COMMERCIAL YOUTUBE ONLINE STUDIO PAGE
@@ -3128,6 +231,8 @@ class YouTubeOnlinePage(QWidget):
         self._desc_expanded = False
         self._cinema_mode = False
         self._is_fullscreen_stage = False
+        self._pre_fs_was_maximized = False
+        self._pre_pill_was_maximized = False
         self._is_pip_mode = False
         self._pip_window: _YouTubeMiniPlayerWindow | None = None
         self._is_pill_mode = False
@@ -3137,6 +242,20 @@ class YouTubeOnlinePage(QWidget):
         self._stream_recovery_vid = ""
         self._stream_recovery_resume_ms = 0
         self._stream_recovery_mono = 0.0
+        self._pending_smart_resume_vid = ""
+        self._pending_smart_resume_sec = 0.0
+        self._last_resumed_sec = 0.0
+        self._watch_progress_cache: dict[str, float] = {}
+        self._home_next_token = ""
+        self._home_next_endpoint = "search"
+        self._home_loading_more = False
+        self._comments_next_token = ""
+        self._comments_loading_more = False
+        self._comments_seen_ids: set[str] = set()
+        self._resume_bar_timer = QTimer(self)
+        self._resume_bar_timer.setSingleShot(True)
+        self._resume_bar_timer.setInterval(6500)
+        self._resume_bar_timer.timeout.connect(self._hide_resume_bar)
         self._active_lib_section = "playlists"
         self._pre_fs_view_idx = self.VIEW_WATCH
         self._last_seek_ms = 0
@@ -3659,18 +778,40 @@ class YouTubeOnlinePage(QWidget):
         self.search_filter_bar.hide()
         lay.addWidget(self.search_filter_bar)
 
-        # Responsive Fluid 16:9 Borderless Grid Scroll Area
+        # Responsive Fluid 16:9 Borderless Grid Scroll Area + Bottom Load More button
         self.home_scroll = QScrollArea()
         self.home_scroll.setWidgetResizable(True)
         self.home_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        home_scroll_wrap = QWidget()
+        home_scroll_wrap.setObjectName("ytScrollHost")
+        home_scroll_lay = QVBoxLayout(home_scroll_wrap)
+        home_scroll_lay.setContentsMargins(0, 0, 0, 18)
+        home_scroll_lay.setSpacing(14)
+
         self.home_grid_host = QWidget()
         self.home_grid_host.setObjectName("ytScrollHost")
         self.home_grid = QGridLayout(self.home_grid_host)
-        self.home_grid.setContentsMargins(0, 4, 4, 20)
+        self.home_grid.setContentsMargins(0, 4, 4, 8)
         self.home_grid.setHorizontalSpacing(18)
         self.home_grid.setVerticalSpacing(22)
         self.home_grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self.home_scroll.setWidget(self.home_grid_host)
+        home_scroll_lay.addWidget(self.home_grid_host)
+
+        lm_home_row = QHBoxLayout()
+        lm_home_row.addStretch(1)
+        self.btn_load_more_home = QPushButton(tr_pair("Tải thêm video", "Load more videos"))
+        self.btn_load_more_home.setObjectName("ytLoadMoreBtn")
+        self.btn_load_more_home.setFixedHeight(36)
+        self.btn_load_more_home.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_load_more_home.clicked.connect(self._load_more_home_items)
+        self.btn_load_more_home.hide()
+        lm_home_row.addWidget(self.btn_load_more_home)
+        lm_home_row.addStretch(1)
+        home_scroll_lay.addLayout(lm_home_row)
+        home_scroll_lay.addStretch(1)
+
+        self.home_scroll.setWidget(home_scroll_wrap)
+        self.home_scroll.verticalScrollBar().valueChanged.connect(self._on_home_scroll_changed)
         lay.addWidget(self.home_scroll, 1)
 
         self.stack.addWidget(page)
@@ -3741,6 +882,10 @@ class YouTubeOnlinePage(QWidget):
         self.stage_spinner = _StageSpinnerOverlay(None)
         self.stage_spinner.set_ultra_lite(self._ultra_lite_mode)
         self._stage_loading_active = False
+
+        # Translucent centered HUD pill for Seek / Volume / Hotkey visual feedback
+        self.stage_hud = _StageHudOverlay(None)
+        self.stage_hud.set_ultra_lite(self._ultra_lite_mode)
 
         self.watch_left_scroll.verticalScrollBar().valueChanged.connect(self.sync_floating_overlays)
         left_lay.addWidget(self.stage_frame)
@@ -3906,6 +1051,35 @@ class YouTubeOnlinePage(QWidget):
         btn_row.addWidget(self.btn_fs)
         ctrl_lay.addLayout(btn_row)
         left_lay.addWidget(ctrl_box)
+
+        # Smart Resume Inline Pill Bar (appears briefly when resuming a partially watched video)
+        self.resume_bar = QFrame()
+        self.resume_bar.setObjectName("ytResumeBar")
+        rb_lay = QHBoxLayout(self.resume_bar)
+        rb_lay.setContentsMargins(12, 6, 10, 6)
+        rb_lay.setSpacing(10)
+        self._lbl_resume_ico = QLabel()
+        self._lbl_resume_ico.setFixedSize(16, 16)
+        self._lbl_resume_ico.setPixmap(icon("history", ACCENT).pixmap(QSize(15, 15)))
+        self.lbl_resume_text = QLabel("")
+        self.lbl_resume_text.setObjectName("ytResumeText")
+        self.btn_resume_restart = QPushButton(tr_pair("Phát từ đầu", "Start from 0:00"))
+        self.btn_resume_restart.setObjectName("ytResumeResetBtn")
+        self.btn_resume_restart.setFixedHeight(26)
+        self.btn_resume_restart.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_resume_restart.clicked.connect(self._restart_current_from_beginning)
+        self.btn_resume_dismiss = QPushButton()
+        self.btn_resume_dismiss.setObjectName("ytIconBtn")
+        self.btn_resume_dismiss.setFixedSize(26, 26)
+        self.btn_resume_dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
+        button_icon(self.btn_resume_dismiss, "x", tr_pair("Đóng", "Dismiss"), color=MUTED, size=14)
+        self.btn_resume_dismiss.clicked.connect(self._hide_resume_bar)
+        rb_lay.addWidget(self._lbl_resume_ico)
+        rb_lay.addWidget(self.lbl_resume_text, 1)
+        rb_lay.addWidget(self.btn_resume_restart)
+        rb_lay.addWidget(self.btn_resume_dismiss)
+        self.resume_bar.hide()
+        left_lay.addWidget(self.resume_bar)
 
         # Inline Isolated AI Subtitle Progress Strip (hidden when idle)
         self.ai_sub_bar = QFrame()
@@ -4114,6 +1288,17 @@ class YouTubeOnlinePage(QWidget):
         self.comments_list_lay = QVBoxLayout()
         self.comments_list_lay.setSpacing(8)
         c_lay.addLayout(self.comments_list_lay)
+        lm_c_row = QHBoxLayout()
+        lm_c_row.addStretch(1)
+        self.btn_load_more_comments = QPushButton(tr_pair("Xem thêm bình luận", "Load more comments"))
+        self.btn_load_more_comments.setObjectName("ytLoadMoreBtn")
+        self.btn_load_more_comments.setFixedHeight(34)
+        self.btn_load_more_comments.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_load_more_comments.clicked.connect(self._load_more_comments_async)
+        self.btn_load_more_comments.hide()
+        lm_c_row.addWidget(self.btn_load_more_comments)
+        lm_c_row.addStretch(1)
+        c_lay.addLayout(lm_c_row)
         left_lay.addWidget(self.comments_box)
         left_lay.addStretch(1)
 
@@ -4680,6 +1865,14 @@ class YouTubeOnlinePage(QWidget):
 
         is_liked = self.btn_like.isChecked()
         like_lbl = tr_pair(" Đã thích", " Liked", lg) if is_liked else tr_pair(" Thích", " Like", lg)
+        if hasattr(self, "btn_resume_restart"):
+            self.btn_resume_restart.setText(tr_pair("Phát từ đầu", "Start from 0:00", lg))
+            button_icon(self.btn_resume_dismiss, "x", tr_pair("Đóng", "Dismiss", lg), color=MUTED, size=14)
+            if not self.resume_bar.isHidden() and self._last_resumed_sec > 0:
+                mmss = format_seconds_mmss(self._last_resumed_sec)
+                self.lbl_resume_text.setText(
+                    tr_pair(f"Đã tiếp tục từ {mmss}", f"Resumed from {mmss}", lg)
+                )
         button_icon(self.btn_like, "heart-filled" if is_liked else "heart", like_lbl.strip(), color="#FF6B8B" if is_liked else TEXT, size=15, icon_only=False)
         self.btn_like.setText(like_lbl)
 
@@ -4707,6 +1900,18 @@ class YouTubeOnlinePage(QWidget):
         )
         self.lbl_comments_hdr.setText(tr_pair("Bình luận nổi bật", "Top Comments", lg))
         self.btn_load_comments.setText(tr_pair("Làm mới", "Refresh", lg))
+        if hasattr(self, "btn_load_more_home"):
+            self.btn_load_more_home.setText(
+                tr_pair("Đang tải thêm…", "Loading more…", lg)
+                if self._home_loading_more
+                else tr_pair("Tải thêm video", "Load more videos", lg)
+            )
+        if hasattr(self, "btn_load_more_comments"):
+            self.btn_load_more_comments.setText(
+                tr_pair("Đang tải thêm…", "Loading more…", lg)
+                if self._comments_loading_more
+                else tr_pair("Xem thêm bình luận", "Load more comments", lg)
+            )
         self.btn_autoplay.setText(tr_pair("Tự động phát", "Auto-Play", lg))
         mix_lbl = tr_pair(" Mix Radio", " Radio Mix", lg)
         button_icon(self.btn_start_mix, "radio", mix_lbl.strip(), color=ACCENT, size=14, icon_only=False)
@@ -4904,6 +2109,8 @@ class YouTubeOnlinePage(QWidget):
             self.seek_slider.set_ultra_lite(flag)
         if hasattr(self, "stage_spinner"):
             self.stage_spinner.set_ultra_lite(flag)
+        if hasattr(self, "stage_hud") and self.stage_hud is not None:
+            self.stage_hud.set_ultra_lite(flag)
         if hasattr(self, "_seek_coalesce_timer"):
             self._seek_coalesce_timer.setInterval(120 if flag else 110)
         if hasattr(self, "audio_stage"):
@@ -5269,10 +2476,22 @@ class YouTubeOnlinePage(QWidget):
         self.chips_scroll.hide()
         self.search_filter_bar.show()
         self.lbl_search_heading.setText(tr_pair(f"Kết quả: “{query}”", f"Results: “{query}”"))
+        self._home_next_token = ""
+        self._home_next_endpoint = "search"
+        self._home_loading_more = False
+        if hasattr(self, "btn_load_more_home"):
+            self.btn_load_more_home.hide()
         lang = get_language()
+
+        def _fetch():
+            if hasattr(self.client, "search_page"):
+                items, tok = self.client.search_page(query, filter_key=filter_key, lang=lang)
+                return (items, tok, "search")
+            return (self.client.search(query, filter_key=filter_key, lang=lang), "", "search")
+
         self._run_async(
             "feed",
-            lambda: self.client.search(query, filter_key=filter_key, lang=lang),
+            _fetch,
             on_ok=self._populate_home_grid,
             on_err=self._on_feed_error,
             busy_text=tr_pair("Đang tìm kiếm YouTube…", "Searching YouTube…"),
@@ -5295,16 +2514,35 @@ class YouTubeOnlinePage(QWidget):
     def _load_home_feed(self, topic_key: str, *, force_refresh: bool = False) -> None:
         lang = get_language()
         cookies_br, cookies_file = self._cookie_creds()
-        self._run_async(
-            "feed",
-            lambda procs: self.client.fetch_home_feed(
+        self._home_next_token = ""
+        self._home_next_endpoint = "search"
+        self._home_loading_more = False
+        if hasattr(self, "btn_load_more_home"):
+            self.btn_load_more_home.hide()
+
+        def _fetch(procs):
+            if hasattr(self.client, "fetch_home_page"):
+                return self.client.fetch_home_page(
+                    topic_key,
+                    lang=lang,
+                    force_refresh=force_refresh,
+                    cookies_browser=cookies_br,
+                    cookies_file=cookies_file,
+                    processes=procs,
+                )
+            items = self.client.fetch_home_feed(
                 topic_key,
                 lang=lang,
                 force_refresh=force_refresh,
                 cookies_browser=cookies_br,
                 cookies_file=cookies_file,
                 processes=procs,
-            ),
+            )
+            return (items, "", "search")
+
+        self._run_async(
+            "feed",
+            _fetch,
             on_ok=self._populate_home_grid,
             on_err=self._on_feed_error,
             pass_processes=True,
@@ -5312,16 +2550,128 @@ class YouTubeOnlinePage(QWidget):
         )
 
     def _on_feed_error(self, msg: str) -> None:
+        self._home_next_token = ""
+        self._home_loading_more = False
+        if hasattr(self, "btn_load_more_home"):
+            self.btn_load_more_home.hide()
         self._clear_layout(self.home_grid)
         lbl = QLabel(tr_pair(f"Không thể kết nối YouTube: {msg}", f"Could not reach YouTube: {msg}"))
         lbl.setWordWrap(True)
         lbl.setStyleSheet("color: #F09595; font-size: 13px; padding: 24px;")
         self.home_grid.addWidget(lbl, 0, 0)
 
-    def _populate_home_grid(self, items: list[OnlineVideoItem]) -> None:
+    def _home_max_cards_cap(self) -> int:
+        return 48 if self._ultra_lite_mode else 96
+
+    def _update_load_more_home_btn(self) -> None:
+        btn = getattr(self, "btn_load_more_home", None)
+        if btn is None:
+            return
+        can_more = bool(self._home_next_token) and len(self._grid_items) < self._home_max_cards_cap()
+        btn.setVisible(can_more)
+        btn.setEnabled(not self._home_loading_more)
+        btn.setText(
+            tr_pair("Đang tải thêm…", "Loading more…")
+            if self._home_loading_more
+            else tr_pair("Tải thêm video", "Load more videos")
+        )
+
+    def _on_home_scroll_changed(self, value: int) -> None:
+        if (
+            self._shutting_down
+            or self._ultra_lite_mode
+            or self._home_loading_more
+            or not self._home_next_token
+            or self._grid_pending_items
+            or self.stack.currentIndex() != self.VIEW_HOME
+        ):
+            return
+        sb = self.home_scroll.verticalScrollBar()
+        if sb.maximum() > 120 and value >= (sb.maximum() - 180):
+            self._load_more_home_items()
+
+    def _load_more_home_items(self) -> None:
+        tok = str(self._home_next_token or "").strip()
+        if not tok or self._home_loading_more or len(self._grid_items) >= self._home_max_cards_cap():
+            self._update_load_more_home_btn()
+            return
+        if not hasattr(self.client, "fetch_continuation_items"):
+            return
+        self._home_loading_more = True
+        self._update_load_more_home_btn()
+        lang = get_language()
+        ep = self._home_next_endpoint or "search"
+        flt = self._current_search_filter if self._current_search_query else "all"
+        self._run_async(
+            "feed_more",
+            lambda: self.client.fetch_continuation_items(tok, endpoint=ep, filter_key=flt, lang=lang, limit=24),
+            on_ok=self._on_more_home_loaded,
+            on_err=self._on_more_home_error,
+        )
+
+    def _on_more_home_loaded(self, payload: tuple[list[OnlineVideoItem], str]) -> None:
+        self._home_loading_more = False
+        new_items, next_tok = payload if isinstance(payload, tuple) and len(payload) >= 2 else ([], "")
+        self._home_next_token = str(next_tok or "").strip()
+        seen = {
+            f"{it.item_type}:{it.video_id or it.playlist_id or it.channel_id}"
+            for it in self._grid_items
+        }
+        max_cap = self._home_max_cards_cap()
+        start_idx = len(self._grid_items)
+        added: list[OnlineVideoItem] = []
+        for it in (new_items or []):
+            if len(self._grid_items) >= max_cap:
+                break
+            dk = f"{it.item_type}:{it.video_id or it.playlist_id or it.channel_id}"
+            if dk in seen:
+                continue
+            seen.add(dk)
+            self._grid_items.append(it)
+            added.append(it)
+        if added:
+            if not self._grid_batch_cols:
+                cols, card_w = self._compute_fluid_grid_metrics(self.home_scroll)
+                self._grid_batch_cols = cols
+                self._grid_batch_card_w = card_w
+            self._watch_progress_cache = self.profile.get_watch_progress_map() if hasattr(self.profile, "get_watch_progress_map") else {}
+            for offset, it in enumerate(added):
+                self._grid_pending_items.append((start_idx + offset, it))
+            item_sig = tuple((it.video_id or it.playlist_id or it.channel_id or it.title) for it in self._grid_items)
+            self._last_grid_layout_sig = (item_sig, self._grid_batch_cols, self._grid_batch_card_w)
+            self.home_grid_host.setUpdatesEnabled(False)
+            try:
+                self._insert_home_grid_slice(limit=10)
+            finally:
+                self.home_grid_host.setUpdatesEnabled(True)
+            if self._grid_pending_items:
+                self._grid_batch_timer.start()
+        elif not self._home_next_token:
+            pass
+        if len(self._grid_items) >= max_cap:
+            self._home_next_token = ""
+        self._update_load_more_home_btn()
+
+    def _on_more_home_error(self, _msg: str) -> None:
+        self._home_loading_more = False
+        self._update_load_more_home_btn()
+
+    def _populate_home_grid(self, items: Any) -> None:
+        next_tok = ""
+        cont_ep = "search"
+        if isinstance(items, tuple):
+            raw_items = list(items[0] or [])
+            next_tok = str(items[1] or "") if len(items) >= 2 else ""
+            cont_ep = str(items[2] or "search") if len(items) >= 3 else "search"
+        else:
+            raw_items = list(items or [])
         cap = 20 if self._ultra_lite_mode else 36
-        self._grid_items = list(items or [])[:cap]
+        self._grid_items = raw_items[:cap]
+        self._home_next_token = next_tok.strip()
+        self._home_next_endpoint = cont_ep
+        self._home_loading_more = False
         self._relayout_home_grid()
+        self._update_load_more_home_btn()
         # Quietly warm VISIONOS session cookies once so the very first video click starts in ~0.14s!
         if not self._ultra_lite_mode and self._grid_items and not getattr(self.client, "_visitor_data", ""):
             first_vid = next((it.video_id for it in self._grid_items if it.video_id), "")
@@ -5363,6 +2713,7 @@ class YouTubeOnlinePage(QWidget):
             return
         self._last_grid_layout_sig = (item_sig, cols, card_w)
         self._grid_batch_timer.stop()
+        self._watch_progress_cache = self.profile.get_watch_progress_map() if hasattr(self.profile, "get_watch_progress_map") else {}
         self._grid_pending_items = list(enumerate(self._grid_items))
         self._grid_batch_cols = cols
         self._grid_batch_card_w = card_w
@@ -5383,7 +2734,8 @@ class YouTubeOnlinePage(QWidget):
         chunk = self._grid_pending_items[:limit]
         del self._grid_pending_items[:limit]
         for idx, item in chunk:
-            card = _OnlineVideoCard(item, self._thumbs, card_width=card_w)
+            prog = self._watch_progress_cache.get(item.video_id, 0.0)
+            card = _OnlineVideoCard(item, self._thumbs, card_width=card_w, progress_ratio=prog)
             card.clicked.connect(self._on_card_clicked)
             card.channel_clicked.connect(self.open_channel)
             card.queue_clicked.connect(self._append_to_queue)
@@ -5442,7 +2794,56 @@ class YouTubeOnlinePage(QWidget):
         self._show_view(self.VIEW_WATCH, record_nav=True)
         self._start_watching_item(item)
 
+    def _show_resume_bar(self, resumed_sec: float) -> None:
+        sec = max(0.0, float(resumed_sec or 0.0))
+        if sec < 8.0 or not hasattr(self, "resume_bar"):
+            return
+        self._last_resumed_sec = sec
+        mmss = format_seconds_mmss(sec)
+        self.lbl_resume_text.setText(
+            tr_pair(f"Đã tiếp tục từ {mmss}", f"Resumed from {mmss}")
+        )
+        self.resume_bar.show()
+        self._resume_bar_timer.start()
+
+    def _hide_resume_bar(self) -> None:
+        self._resume_bar_timer.stop()
+        self._last_resumed_sec = 0.0
+        if hasattr(self, "resume_bar"):
+            self.resume_bar.hide()
+
+    def _restart_current_from_beginning(self) -> None:
+        self._hide_resume_bar()
+        self._pending_smart_resume_vid = ""
+        self._pending_smart_resume_sec = 0.0
+        if self._current_item is not None and self._current_item.video_id:
+            if hasattr(self.profile, "clear_watch_position"):
+                self.profile.clear_watch_position(self._current_item.video_id)
+        self.player.seek(0)
+
+    def _persist_current_watch_position(self) -> None:
+        """Save live YouTube watch timestamp into local watch_history (instead of leaving 0.0)."""
+        item = self._current_item
+        if item is None or not item.video_id:
+            return
+        pos_s = max(0.0, float(self.player.position_ms()) / 1000.0)
+        dur_s = max(float(item.duration_sec or 0), float(self.player.duration_ms()) / 1000.0)
+        if dur_s > 0 and item.duration_sec <= 0:
+            item.duration_sec = int(round(dur_s))
+        if dur_s > 30.0 and pos_s >= (dur_s - 10.0):
+            self.profile.record_watch(item, position_sec=0.0)
+        elif pos_s >= 3.0:
+            self.profile.record_watch(item, position_sec=pos_s)
+
     def _start_watching_item(self, item: OnlineVideoItem, *, force_refresh_stream: bool = False) -> None:
+        if self._current_item is not None and self._current_item.video_id != item.video_id:
+            self._persist_current_watch_position()
+        self._hide_resume_bar()
+        saved_pos_sec = 0.0
+        if not force_refresh_stream and item.video_id and hasattr(self.profile, "get_watch_position"):
+            saved_pos_sec = float(self.profile.get_watch_position(item.video_id) or 0.0)
+        self._pending_smart_resume_vid = item.video_id if saved_pos_sec >= 8.0 else ""
+        self._pending_smart_resume_sec = saved_pos_sec if saved_pos_sec >= 8.0 else 0.0
         self._current_item = item
         self._current_watch = None
         self._current_stream = None
@@ -5476,6 +2877,11 @@ class YouTubeOnlinePage(QWidget):
         self.desc_browser.setHtml("")
         self.chapters_wrap.hide()
         self._clear_layout(self.comments_list_lay)
+        self._comments_next_token = ""
+        self._comments_loading_more = False
+        self._comments_seen_ids.clear()
+        if hasattr(self, "btn_load_more_comments"):
+            self.btn_load_more_comments.hide()
         self.lbl_sub_overlay.hide()
         self.lbl_audio_badge.setObjectName("ytAudioBadge")
         self.lbl_audio_badge.setText(tr_pair("Đang kết nối…", "Connecting…"))
@@ -5507,7 +2913,7 @@ class YouTubeOnlinePage(QWidget):
         self.lbl_mini_sub.setText(item.channel_name or "YouTube")
 
         self._render_queue_list()
-        self.profile.record_watch(item)
+        self.profile.record_watch(item, position_sec=saved_pos_sec)
 
         cookies_br = str(self.profile.get_pref("cookies_browser", "") or "")
         cookies_file = str(self.profile.get_pref("cookies_file", "") or "")
@@ -5548,13 +2954,16 @@ class YouTubeOnlinePage(QWidget):
             self.lbl_watch_title.setText(stream.title)
             self.lbl_audio_title.setText(stream.title)
             self.lbl_mini_title.setText(stream.title)
+        if stream.duration_sec > 0 and self._current_item.duration_sec <= 0:
+            self._current_item.duration_sec = int(stream.duration_sec)
         if stream.channel_name and not self._current_item.channel_name:
             self._current_item.channel_name = stream.channel_name
             self._current_item.channel_id = stream.channel_id
             self.btn_watch_channel.setText(stream.channel_name)
             self.lbl_audio_artist.setText(stream.channel_name)
             self.lbl_mini_sub.setText(stream.channel_name)
-            self.profile.record_watch(self._current_item)
+            keep_pos = self._pending_smart_resume_sec if self._pending_smart_resume_vid == stream.video_id else 0.0
+            self.profile.record_watch(self._current_item, position_sec=keep_pos)
 
         # Populate available Quality choices cleanly (including CinemaScope 4K/2K/1080p!)
         self.combo_quality.blockSignals(True)
@@ -5603,16 +3012,29 @@ class YouTubeOnlinePage(QWidget):
         # Begin playback (preserve live timestamp during mid-stream recovery — NEVER restart from 0:00!)
         chosen_q = str(self.combo_quality.currentData() or "1080p")
         resume_ms = 0
+        smart_resumed_sec = 0.0
         if self._stream_recovery_vid == stream.video_id and self._stream_recovery_resume_ms > 0:
             live_pos = int(self.player.position_ms()) if (self.player._stream and self.player._stream.video_id == stream.video_id) else 0
             resume_ms = max(int(self._stream_recovery_resume_ms), live_pos)
             self._stream_recovery_resume_ms = 0
+        elif (
+            self._pending_smart_resume_vid == stream.video_id
+            and self._pending_smart_resume_sec >= 8.0
+            and not stream.is_live
+            and (stream.duration_sec <= 0 or (stream.duration_sec > 30 and self._pending_smart_resume_sec < (stream.duration_sec - 12.0)))
+        ):
+            smart_resumed_sec = float(self._pending_smart_resume_sec)
+            resume_ms = int(round(smart_resumed_sec * 1000.0))
+        self._pending_smart_resume_vid = ""
+        self._pending_smart_resume_sec = 0.0
         self.player.load_and_play(
             stream,
             audio_only=audio_only or (chosen_q == "audio_only"),
             quality="1080p" if chosen_q == "audio_only" else chosen_q,
             start_ms=resume_ms,
         )
+        if smart_resumed_sec >= 8.0:
+            self._show_resume_bar(smart_resumed_sec)
         self.stage_stack.setCurrentIndex(1 if (audio_only or chosen_q == "audio_only") else 0)
 
         # Auto-load cached AI subtitles from isolated disk cache (<2ms); if AI mode is active & uncached, auto-run AI!
@@ -5840,26 +3262,99 @@ class YouTubeOnlinePage(QWidget):
     # COMMENTS (CLEAN BORDERLESS INNER TYPOGRAPHY + CIRCULAR AVATARS)
     # =================================================================
 
+    def _update_load_more_comments_btn(self) -> None:
+        btn = getattr(self, "btn_load_more_comments", None)
+        if btn is None:
+            return
+        btn.setVisible(bool(self._comments_next_token))
+        btn.setEnabled(not self._comments_loading_more)
+        btn.setText(
+            tr_pair("Đang tải thêm…", "Loading more…")
+            if self._comments_loading_more
+            else tr_pair("Xem thêm bình luận", "Load more comments")
+        )
+
     def _load_comments_async(self) -> None:
         tok = self._current_watch.comment_token if self._current_watch else ""
         if not tok:
             return
+        self._comments_next_token = ""
+        self._comments_loading_more = False
+        self._comments_seen_ids.clear()
+        self._update_load_more_comments_btn()
         lang = get_language()
+
+        def _fetch():
+            if hasattr(self.client, "fetch_comments_page"):
+                return self.client.fetch_comments_page(tok, lang=lang, limit=20)
+            return (self.client.fetch_comments(tok, lang=lang, limit=20), "")
+
         self._run_async(
             "comments",
-            lambda: self.client.fetch_comments(tok, lang=lang, limit=20),
+            _fetch,
             on_ok=self._render_comments,
             on_err=lambda _m: None,
         )
 
-    def _render_comments(self, comments: list[OnlineComment]) -> None:
+    def _load_more_comments_async(self) -> None:
+        tok = str(self._comments_next_token or "").strip()
+        if not tok or self._comments_loading_more:
+            self._update_load_more_comments_btn()
+            return
+        self._comments_loading_more = True
+        self._update_load_more_comments_btn()
+        lang = get_language()
+
+        def _fetch():
+            if hasattr(self.client, "fetch_comments_page"):
+                return self.client.fetch_comments_page(tok, lang=lang, limit=20)
+            return (self.client.fetch_comments(tok, lang=lang, limit=20), "")
+
+        self._run_async(
+            "comments_more",
+            _fetch,
+            on_ok=self._on_more_comments_loaded,
+            on_err=self._on_more_comments_error,
+        )
+
+    def _on_more_comments_loaded(self, payload: Any) -> None:
+        self._comments_loading_more = False
+        if isinstance(payload, tuple) and len(payload) >= 2:
+            comments, next_tok = payload[0], str(payload[1] or "").strip()
+        else:
+            comments, next_tok = list(payload or []), ""
+        self._comments_next_token = next_tok
+        self._append_comment_cards(list(comments or []))
+        self._update_load_more_comments_btn()
+
+    def _on_more_comments_error(self, _msg: str) -> None:
+        self._comments_loading_more = False
+        self._update_load_more_comments_btn()
+
+    def _render_comments(self, payload: Any) -> None:
+        if isinstance(payload, tuple) and len(payload) >= 2:
+            comments, next_tok = list(payload[0] or []), str(payload[1] or "").strip()
+        else:
+            comments, next_tok = list(payload or []), ""
         self._clear_layout(self.comments_list_lay)
+        self._comments_seen_ids.clear()
+        self._comments_next_token = next_tok
+        self._comments_loading_more = False
         if not comments:
             lbl = QLabel(tr_pair("Chưa có bình luận hiển thị.", "No comments available."))
             lbl.setStyleSheet("color: #7D8FA3; font-size: 12px;")
             self.comments_list_lay.addWidget(lbl)
+            self._update_load_more_comments_btn()
             return
+        self._append_comment_cards(comments)
+        self._update_load_more_comments_btn()
+
+    def _append_comment_cards(self, comments: list[OnlineComment]) -> None:
         for c in comments:
+            cid = str(c.comment_id or f"{c.author}:{c.text[:40]}")
+            if cid in self._comments_seen_ids:
+                continue
+            self._comments_seen_ids.add(cid)
             card = QFrame()
             card.setObjectName("ytCommentCard")
             outer = QHBoxLayout(card)
@@ -5908,8 +3403,107 @@ class YouTubeOnlinePage(QWidget):
     # TRANSPORT, SUBTITLES, QUALITY, PRE-RESOLVE & HARDWARE KEYS
     # =================================================================
 
+    def _show_stage_hud(self, icon_name: str, text: str) -> None:
+        hud = getattr(self, "stage_hud", None)
+        if self._shutting_down or hud is None:
+            return
+        if not self._can_show_floating_subtitle():
+            return
+        hud.show_feedback(icon_name, text, self._stage_global_rect())
+
+    def _cycle_subtitle_mode_hotkey(self) -> None:
+        cur = self._normalize_sub_mode(str(self.combo_sub_mode.currentData() or "off"))
+        has_cc = self.combo_sub_lang.count() > 0
+        has_ai_cache = bool(self._current_item and has_cached_ai_subtitles(self._current_item.video_id))
+        ai_ok, _r = is_bo_ai_subtitle_available(self.profile)
+        candidates = ["off"]
+        if has_cc:
+            candidates.append("youtube_cc")
+        if ai_ok or has_ai_cache:
+            candidates.append("ai_botube")
+        if len(candidates) <= 1:
+            self._show_stage_hud("captions", tr_pair("Không có phụ đề", "No Subtitles"))
+            return
+        idx = (candidates.index(cur) + 1) % len(candidates) if cur in candidates else 0
+        nxt = candidates[idx]
+        c_idx = self.combo_sub_mode.findData(nxt)
+        if c_idx >= 0:
+            self.combo_sub_mode.setCurrentIndex(c_idx)
+        lbl_map = {
+            "off": tr_pair("Phụ đề: Tắt", "Subtitles: Off"),
+            "youtube_cc": "YouTube CC",
+            "ai_botube": tr_pair("Phụ đề AI BoTube", "BoTube AI Sub"),
+        }
+        self._show_stage_hud("captions", lbl_map.get(nxt, nxt))
+
+    def handle_shortcut_key(self, key: int, modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier) -> bool:
+        """Handle standard YouTube player hotkeys (K/J/L/M/0-9/C/T/I) safely when no text input or modal is active."""
+        blocked_mods = (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        if modifiers & blocked_mods:
+            return False
+        if QApplication.activeModalWidget() is not None:
+            return False
+        if self.stack.currentIndex() not in (self.VIEW_WATCH, self.VIEW_FULLSCREEN):
+            return False
+        if self._current_item is None:
+            return False
+
+        if key == Qt.Key.Key_K:
+            self.toggle_play_pause()
+            return True
+        if key == Qt.Key.Key_J:
+            self.seek_relative(-10000)
+            return True
+        if key == Qt.Key.Key_L:
+            self.seek_relative(10000)
+            return True
+        if key == Qt.Key.Key_M:
+            self._toggle_mute()
+            return True
+        if Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
+            digit = int(key - Qt.Key.Key_0)
+            dur_ms = int(self.player.duration_ms())
+            if dur_ms > 0:
+                target_ms = int(round(dur_ms * (digit / 10.0)))
+                self.player.seek(target_ms)
+                self._show_stage_hud("play", f"{digit * 10}% · {format_seconds_mmss(target_ms / 1000.0)}")
+            return True
+        if key == Qt.Key.Key_C:
+            self._cycle_subtitle_mode_hotkey()
+            return True
+        if key == Qt.Key.Key_T:
+            if not self._is_fullscreen_stage:
+                new_state = not self.btn_cinema.isChecked()
+                self.btn_cinema.setChecked(new_state)
+                self._show_stage_hud(
+                    "tv",
+                    tr_pair("Rạp chiếu" if new_state else "Chế độ mặc định", "Theater Mode" if new_state else "Default View"),
+                )
+            return True
+        if key == Qt.Key.Key_I:
+            self.toggle_mini_player()
+            return True
+        return False
+
+    def keyPressEvent(self, event) -> None:
+        fw = QApplication.focusWidget()
+        if not isinstance(fw, (QLineEdit, QTextBrowser)) and self.handle_shortcut_key(event.key(), event.modifiers()):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def toggle_play_pause(self) -> None:
+        was_playing = bool(self.player.is_playing)
         self.player.toggle_play_pause()
+        now_playing = not was_playing if self._current_stream is not None else bool(self.player.is_playing)
+        self._show_stage_hud(
+            "play" if now_playing else "pause",
+            tr_pair("Đang phát" if now_playing else "Tạm dừng", "Playing" if now_playing else "Paused"),
+        )
 
     def pause_if_playing(self) -> None:
         self.player.pause_if_playing()
@@ -5951,6 +3545,10 @@ class YouTubeOnlinePage(QWidget):
             self._start_watching_item(self._queue[self._queue_index])
 
     def _on_track_ended(self) -> None:
+        self._hide_resume_bar()
+        if self._current_item is not None and self._current_item.video_id:
+            if hasattr(self.profile, "clear_watch_position"):
+                self.profile.clear_watch_position(self._current_item.video_id)
         if self._repeat_mode or self._autoplay or (self._queue_index + 1 < len(self._queue)):
             self.play_next()
 
@@ -5961,6 +3559,8 @@ class YouTubeOnlinePage(QWidget):
         self.media_state_changed.emit(str(title), str(artist), bool(playing))
 
     def _on_player_state_changed(self, playing: bool) -> None:
+        if not playing:
+            self._persist_current_watch_position()
         ico = "pause" if playing else "play"
         button_icon(self.btn_play, ico, "Play / Pause", color=INK, size=18)
         button_icon(self.btn_mini_play, ico, "Play / Pause", color=INK, size=17)
@@ -5972,11 +3572,19 @@ class YouTubeOnlinePage(QWidget):
 
     def seek_relative(self, delta_ms: int) -> None:
         self.player.seek_relative(delta_ms)
+        sec = int(round(abs(delta_ms) / 1000.0))
+        if sec > 0:
+            if delta_ms >= 0:
+                self._show_stage_hud("skip-forward", f"+{sec}s")
+            else:
+                self._show_stage_hud("skip-back", f"-{sec}s")
 
     def adjust_volume(self, delta: float) -> None:
         cur = int(self.vol_slider.value())
         nxt = max(0, min(100, int(round(cur + float(delta) * 100))))
         self.vol_slider.setValue(nxt)
+        ico = "volume-x" if (nxt <= 0 or self.player._muted) else ("volume-1" if nxt < 45 else "volume-2")
+        self._show_stage_hud(ico, f"{nxt}%")
 
     def _on_player_position_changed(self, pos_ms: int, dur_ms: int) -> None:
         self._last_seek_ms = pos_ms
@@ -6076,6 +3684,11 @@ class YouTubeOnlinePage(QWidget):
         self.player.set_muted(muted)
         self.profile.set_pref("muted", muted)
         self._update_mute_icon(self.player._volume, muted)
+        pct = int(round(self.player._volume * 100))
+        if muted:
+            self._show_stage_hud("volume-x", tr_pair("Tắt tiếng", "Muted"))
+        else:
+            self._show_stage_hud("volume-2", f"{pct}%")
 
     def _on_audio_only_toggled(self, checked: bool) -> None:
         self.profile.set_pref("audio_only", bool(checked))
@@ -6234,6 +3847,12 @@ class YouTubeOnlinePage(QWidget):
         if sp is not None:
             try:
                 sp.stop_spinning()
+            except RuntimeError:
+                pass
+        hud = getattr(self, "stage_hud", None)
+        if hud is not None:
+            try:
+                hud.dismiss()
             except RuntimeError:
                 pass
 
@@ -6814,6 +4433,7 @@ class YouTubeOnlinePage(QWidget):
                 geo.top() + 14,
             )
         win = self.window()
+        self._pre_pill_was_maximized = bool(win.isMaximized()) if win is not None else False
         if win is not None and win.isVisible():
             win.hide()
         self._pill_window.show()
@@ -6831,13 +4451,18 @@ class YouTubeOnlinePage(QWidget):
             self._pill_window.hide()
         win = self.window()
         if win is not None:
-            win.show()
-            if win.isMinimized():
-                win.showNormal()
+            if getattr(self, "_pre_pill_was_maximized", False):
+                win.showMaximized()
+            else:
+                win.show()
+                if win.isMinimized():
+                    win.showNormal()
             win.unsetCursor()
             win.setCursor(Qt.CursorShape.ArrowCursor)
             win.raise_()
             win.activateWindow()
+        QTimer.singleShot(0, self._sync_stage_frame_geometry)
+        QTimer.singleShot(60, self.sync_floating_overlays)
 
     def toggle_mini_player(self) -> None:
         """Toggle isolated floating always-on-top YouTube PiP Mini-Player (zero video/audio drop!)."""
@@ -6894,9 +4519,15 @@ class YouTubeOnlinePage(QWidget):
         button_icon(self.btn_pip_mini, "picture-in-picture-2", tr_pair("Chế độ Mini-Player nổi", "Floating Mini-Player"), color=TEXT, size=15)
         win = self.window()
         if win is not None:
-            win.showNormal() if win.isMinimized() else None
+            if win.isMinimized():
+                if bool(win.windowState() & Qt.WindowState.WindowMaximized):
+                    win.showMaximized()
+                else:
+                    win.showNormal()
             win.raise_()
             win.activateWindow()
+        QTimer.singleShot(0, self._sync_stage_frame_geometry)
+        QTimer.singleShot(60, self.sync_floating_overlays)
 
     def _toggle_fullscreen_stage(self) -> None:
         win = self.window()
@@ -6907,8 +4538,12 @@ class YouTubeOnlinePage(QWidget):
         if self._is_fullscreen_stage:
             self.exit_fullscreen_stage()
         else:
+            # Never enter blank black fullscreen when browsing Home / Library / Channel without an active watch view
+            if self._current_item is None or self.stack.currentIndex() not in (self.VIEW_WATCH, self.VIEW_FULLSCREEN):
+                return
             self._is_fullscreen_stage = True
             self._pre_fs_view_idx = self.stack.currentIndex()
+            self._pre_fs_was_maximized = bool(win.isMaximized())
             if hasattr(win, "mouse_hide_timer") and win.mouse_hide_timer.isActive():
                 win.mouse_hide_timer.stop()
             win.unsetCursor()
@@ -6981,6 +4616,12 @@ class YouTubeOnlinePage(QWidget):
         self._fs_hide_timer.stop()
         self.unsetCursor()
         self.video_widget.unsetCursor()
+        try:
+            self.video_widget.removeEventFilter(self)
+            if hasattr(self.video_widget, "videoWidget"):
+                self.video_widget.videoWidget().removeEventFilter(self)
+        except Exception:
+            pass
         win = self.window()
 
         # Restore stage_frame + ctrl_box back into Watch column
@@ -6995,8 +4636,6 @@ class YouTubeOnlinePage(QWidget):
         self._watch_left_lay.insertWidget(0, self.stage_frame)
         self._watch_left_lay.insertWidget(1, self.ctrl_box)
         self.ctrl_box.show()
-        self._last_stage_target_h = 0
-        self._sync_stage_frame_geometry()
 
         self.lbl_sub_overlay.setObjectName("ytSubOverlay")
         self.lbl_sub_overlay.style().polish(self.lbl_sub_overlay)
@@ -7011,11 +4650,18 @@ class YouTubeOnlinePage(QWidget):
             if hasattr(win, "mouse_hide_timer") and win.mouse_hide_timer.isActive():
                 win.mouse_hide_timer.stop()
             if win.isFullScreen():
-                win.showNormal()
+                if getattr(self, "_pre_fs_was_maximized", False):
+                    win.showMaximized()
+                else:
+                    win.showNormal()
             if hasattr(win, "playback_bar"):
                 win.playback_bar.hide()
             win.unsetCursor()
             win.setCursor(Qt.CursorShape.ArrowCursor)
+        self._last_stage_target_h = 0
+        self._sync_stage_frame_geometry()
+        QTimer.singleShot(0, self._sync_stage_frame_geometry)
+        QTimer.singleShot(60, self.sync_floating_overlays)
         button_icon(self.btn_fs, "maximize", "Fullscreen", color=TEXT, size=15)
 
     def _update_mini_bar_visibility(self) -> None:
@@ -7037,7 +4683,7 @@ class YouTubeOnlinePage(QWidget):
             button_icon(self.btn_subscribe, "check", lbl.strip(), color=TEXT, size=14, icon_only=False)
             self.btn_subscribe.setText(lbl)
         else:
-            self.btn_subscribe.setIcon(icon("check", INK) if False else self.btn_subscribe.icon())
+            self.btn_subscribe.setIcon(QIcon())
             self.btn_subscribe.setIconSize(QSize(0, 0))
             self.btn_subscribe.setText(tr_pair("Đăng ký", "Subscribe", lg))
         if self.btn_chan_page_sub.isChecked():
@@ -7045,6 +4691,7 @@ class YouTubeOnlinePage(QWidget):
             button_icon(self.btn_chan_page_sub, "check", lbl_c.strip(), color=TEXT, size=14, icon_only=False)
             self.btn_chan_page_sub.setText(lbl_c)
         else:
+            self.btn_chan_page_sub.setIcon(QIcon())
             self.btn_chan_page_sub.setIconSize(QSize(0, 0))
             self.btn_chan_page_sub.setText(tr_pair("Đăng ký", "Subscribe", lg))
 
@@ -7689,8 +5336,14 @@ class YouTubeOnlinePage(QWidget):
                     )
                     hdr_cnt.setStyleSheet("color: #8DE7CA; font-size: 12px; font-weight: 600; padding: 2px 4px;")
                     self.lib_lay.addWidget(hdr_cnt)
+                prog_map = self.profile.get_watch_progress_map() if hasattr(self.profile, "get_watch_progress_map") else {}
                 for idx, it in enumerate(items[:100]):
-                    row = _CompactRelatedRow(it, self._thumbs, index_num=idx + 1)
+                    row = _CompactRelatedRow(
+                        it,
+                        self._thumbs,
+                        index_num=idx + 1,
+                        progress_ratio=prog_map.get(it.video_id, 0.0),
+                    )
                     row.clicked.connect(lambda item_obj, i=idx, arr=items[:100], qt=q_title: self.play_video_item(item_obj, queue=arr, queue_index=i, queue_title=qt))
                     self.lib_lay.addWidget(row)
         elif section == "subscriptions":
@@ -7891,6 +5544,7 @@ class YouTubeOnlinePage(QWidget):
 
     def shutdown(self) -> None:
         self._shutting_down = True
+        self._persist_current_watch_position()
         self._flush_volume_pref()
         unregister_language_listener(self.retranslate)
         self._suggest_timer.stop()
@@ -7900,6 +5554,7 @@ class YouTubeOnlinePage(QWidget):
         self._vol_save_timer.stop()
         self._fs_hide_timer.stop()
         self._seek_coalesce_timer.stop()
+        self._resume_bar_timer.stop()
         if self._rail_anim is not None:
             try:
                 self._rail_anim.stop()
@@ -7937,6 +5592,12 @@ class YouTubeOnlinePage(QWidget):
             except RuntimeError:
                 pass
             self.stage_spinner = None
+        if getattr(self, "stage_hud", None) is not None:
+            try:
+                self.stage_hud.cleanup()
+            except RuntimeError:
+                pass
+            self.stage_hud = None
         self.exit_pill_mode()
         if self._pill_window is not None:
             self._pill_window.deleteLater()
