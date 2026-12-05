@@ -51,11 +51,13 @@ class NativePcmHotPathTests(unittest.TestCase):
         counts = {'frombuffer': 0, 'copies': 0, 'shape': None, 'scheduled': 0}
         raw = (ctypes.c_float * 960)()
         pointer = ctypes.cast(raw, ctypes.POINTER(ctypes.c_float))
+        import threading
         owner = SimpleNamespace(
             _closing=False,
             _capture_audio=True,
             _numpy=_FakeNumpy(counts),
             _cb_count=0,
+            _media_lock=threading.Lock(),
             _pending_audio=deque(maxlen=2),
             _schedule_pending_events=lambda: counts.__setitem__(
                 'scheduled', counts['scheduled'] + 1

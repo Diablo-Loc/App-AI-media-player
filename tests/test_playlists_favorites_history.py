@@ -98,7 +98,7 @@ class UserCollectionsStoreTests(unittest.TestCase):
 
     def test_watch_history_dual_cap_pruning_by_days_and_items(self):
         store = UserCollectionsStore(store_path=self.store_file)
-        base_ts = datetime(2026, 11, 27, 12, 0, 0).timestamp()
+        base_ts = time.time()
 
         # Insert 40 items spanning 40 days (1 per day)
         for day_ago in range(39, -1, -1):
