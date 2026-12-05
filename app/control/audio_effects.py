@@ -105,7 +105,12 @@ class AudioAnalysisWorker(QThread):
                 duration = float(source_info.get('duration') or 0.0)
                 if duration > 240.0:
                     quick = measure_quick_loudness(
-                        self.source, source_info['track'], duration, self.processes, self.isInterruptionRequested
+                        self.source,
+                        source_info['track'],
+                        duration,
+                        self.processes,
+                        self.isInterruptionRequested,
+                        source_info=source_info,
                     )
                     if quick is not None and not self.isInterruptionRequested():
                         self.quick_measured.emit(self.generation, quick)

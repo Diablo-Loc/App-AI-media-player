@@ -582,6 +582,24 @@ class StreamQuantizerAndFadeTests(unittest.TestCase):
             yt_ctrl.shutdown()
             surf.deleteLater()
 
+        # 7. Multi-channel 5.1 / 7.1 surround downmix uses normalized ITU-R BS.775-1 (ZERO +7.66 dB summation clipping!)
+        #    while keeping 2.0 Stereo untouched and 1.0 Mono dual-centered.
+        af_st, _ = build_realtime_filter_graph(AudioProfile.bit_pure(), {'codec_name': 'flac', 'sample_rate': 48000, 'channels': 2}, 0.0, 48000)
+        self.assertNotIn('rematrix_maxval', af_st)
+        af_51, _ = build_realtime_filter_graph(AudioProfile.bit_pure(), {'codec_name': 'ac3', 'sample_rate': 48000, 'channels': 6}, 0.0, 48000)
+        self.assertIn('rematrix_maxval=1.0', af_51)
+        raw_51 = subprocess.run(
+            [FFMPEG, '-nostdin', '-hide_banner', '-loglevel', 'error',
+             '-f', 'lavfi', '-i',
+             'aevalsrc=0.8*sin(2*PI*1000*t)|0.8*sin(2*PI*1000*t)|0.8*sin(2*PI*1000*t)|0.0|0.8*sin(2*PI*1000*t)|0.8*sin(2*PI*1000*t):s=48000:c=5.1:d=0.15',
+             '-af', af_51, '-f', 'f64le', '-ac', '2', 'pipe:1'],
+            capture_output=True,
+            check=True,
+        ).stdout
+        arr_51 = np.frombuffer(raw_51, dtype='<f8').reshape(-1, 2)
+        self.assertLessEqual(float(np.max(np.abs(arr_51))), 0.81)
+        self.assertGreater(float(np.max(np.abs(arr_51))), 0.75)
+
 
 class ZeroDiskIntegrationTests(unittest.TestCase):
     def test_zero_mkv_writes_legacy_purge_and_source_readonly(self):
