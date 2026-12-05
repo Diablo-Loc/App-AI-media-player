@@ -341,6 +341,16 @@ class MainWindow(QMainWindow):
         self.audio_effects = install_audio_effects(self)
         self._wire_youtube_online_audio_sync()
         self._volume_settings = install_volume_settings(self)
+        from pathlib import Path as _Path
+        from core.win_mixer_memory import WindowsMixerMemory, set_active_win_mixer_memory
+        self._win_mixer_memory = WindowsMixerMemory(
+            _Path(self.audio_effects.settings_path).with_name('win-mixer-volume.json')
+        )
+        set_active_win_mixer_memory(self._win_mixer_memory)
+        self._win_mixer_retry_left = 0
+        self._win_mixer_timer = QTimer(self)
+        self._win_mixer_timer.setSingleShot(True)
+        self._win_mixer_timer.timeout.connect(self._tick_win_mixer_restore)
         if hasattr(self, 'sub_layer') and hasattr(self.sub_layer, '_subtitle_effects'):
             self.sub_layer._subtitle_effects.bind_position_provider(self.authoritative_subtitle_position_ms)
 
@@ -402,12 +412,52 @@ class MainWindow(QMainWindow):
             return True
         return getattr(self, "_last_media_owner", "offline") == "youtube"
 
+    def _schedule_win_mixer_restore(self):
+        mem = getattr(self, "_win_mixer_memory", None)
+        tmr = getattr(self, "_win_mixer_timer", None)
+        if mem is None or tmr is None or not mem.has_pending_restore():
+            return
+        self._win_mixer_retry_left = 10
+        if not tmr.isActive():
+            tmr.start(250)
+
+    def _tick_win_mixer_restore(self):
+        mem = getattr(self, "_win_mixer_memory", None)
+        tmr = getattr(self, "_win_mixer_timer", None)
+        if mem is None:
+            return
+        mem.restore_if_reset()
+        if mem.has_pending_restore() and self._win_mixer_retry_left > 0 and tmr is not None:
+            self._win_mixer_retry_left -= 1
+            tmr.start(550)
+
+    def _on_playback_position_for_mixer(self, pos_ms: int, *_args):
+        if int(pos_ms or 0) <= 0:
+            return
+        mem = getattr(self, "_win_mixer_memory", None)
+        if mem is not None and mem.has_pending_restore():
+            mem.restore_if_reset()
+
+    def _on_offline_playback_state_for_mixer(self, state):
+        mem = getattr(self, "_win_mixer_memory", None)
+        if mem is None:
+            return
+        if state == QMediaPlayer.PlaybackState.PlayingState:
+            self._schedule_win_mixer_restore()
+        else:
+            mem.snapshot_and_save()
+
     def _on_youtube_media_state_changed(self, title: str, artist: str, is_playing: bool):
         """Sync Windows SMTC metadata & play state for YouTube Online so Bluetooth/headset/media keys work."""
         if is_playing:
             self._last_media_owner = "youtube"
-        elif getattr(self, "_last_media_owner", "offline") != "youtube":
-            return
+            self._schedule_win_mixer_restore()
+        else:
+            mem = getattr(self, "_win_mixer_memory", None)
+            if mem is not None:
+                mem.snapshot_and_save()
+            if getattr(self, "_last_media_owner", "offline") != "youtube":
+                return
         mgr = getattr(self, "media_manager", None)
         if mgr is not None and getattr(mgr, "enabled", False):
             try:
@@ -1020,6 +1070,15 @@ class MainWindow(QMainWindow):
         print("🔻 Đang thực hiện quy trình đóng ứng dụng...")
         
         try:
+            if hasattr(self, "_win_mixer_timer") and self._win_mixer_timer.isActive():
+                self._win_mixer_timer.stop()
+            if hasattr(self, "_win_mixer_memory") and self._win_mixer_memory is not None:
+                self._win_mixer_memory.snapshot_and_save()
+                from core.win_mixer_memory import set_active_win_mixer_memory
+                set_active_win_mixer_memory(None)
+            studio_view = getattr(getattr(self, "audio_effects", None), "settings_studio", None)
+            if studio_view is not None and hasattr(studio_view, "shutdown"):
+                studio_view.shutdown()
             self._save_window_state()
             # --- BƯỚC 1: DỪNG PLAYER & CHỐT VỊ TRÍ NGHE GẦN NHẤT ---
             if hasattr(self, "_resume_fallback_timer") and self._resume_fallback_timer.isActive():
@@ -1314,6 +1373,8 @@ class MainWindow(QMainWindow):
         )
         self.youtube_online_page.playback_starting.connect(self._pause_offline_for_youtube_online)
         self.youtube_online_page.media_state_changed.connect(self._on_youtube_media_state_changed)
+        if hasattr(self.youtube_online_page, "player") and hasattr(self.youtube_online_page.player, "position_changed"):
+            self.youtube_online_page.player.position_changed.connect(self._on_playback_position_for_mixer)
         self.youtube_online_page.download_requested.connect(self._queue_download_from_youtube_online)
         self.youtube_online_page.back_to_botube_requested.connect(self._return_from_youtube_online)
         self.youtube_online_page.status_message.connect(self._show_status)
@@ -1408,6 +1469,7 @@ class MainWindow(QMainWindow):
         player = self.media_player.player
         player.playbackStateChanged.connect(self.update_ui_state)
         player.playbackStateChanged.connect(self._sync_subtitle_clock_state)
+        player.playbackStateChanged.connect(self._on_offline_playback_state_for_mixer)
         player.positionChanged.connect(self.on_position_changed)
         player.durationChanged.connect(self.update_slider_range)
         player.mediaStatusChanged.connect(self.handle_media_status_wrapper)
@@ -1561,10 +1623,34 @@ class MainWindow(QMainWindow):
                 return
             self.play_next()
 
+    @staticmethod
+    def _is_text_input_focused() -> bool:
+        """Return True when focus is inside a text/number input or popup where playback hotkeys should not steal keys."""
+        fw = QApplication.focusWidget()
+        if fw is None:
+            return False
+        if fw.__class__.__name__ in ("QLineEdit", "QTextEdit", "QPlainTextEdit", "QSpinBox", "QDoubleSpinBox"):
+            return True
+        if fw.__class__.__name__ == "QComboBox" and getattr(fw, "isEditable", lambda: False)():
+            return True
+        return False
+
+    def keyPressEvent(self, event):
+        if (
+            self._is_on_youtube_online_tab()
+            and not self._is_text_input_focused()
+            and QApplication.activeModalWidget() is None
+        ):
+            yt = getattr(self, "youtube_online_page", None)
+            if yt is not None and hasattr(yt, "handle_shortcut_key"):
+                if yt.handle_shortcut_key(event.key(), event.modifiers()):
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
     def toggle_play_pause(self):
         if self._is_on_youtube_online_tab():
-            fw = QApplication.focusWidget()
-            if isinstance(fw, (QLineEdit,)):
+            if self._is_text_input_focused():
                 return
             yt = getattr(self, "youtube_online_page", None)
             if yt is not None:
@@ -1623,6 +1709,7 @@ class MainWindow(QMainWindow):
             
     def on_position_changed(self, position):
         pos_int = int(position or 0)
+        self._on_playback_position_for_mixer(pos_int)
         pending_resume = getattr(self, "_pending_resume_seek_ms", None)
         if pending_resume is not None and int(pending_resume) > 1000 and pos_int < 1500:
             return
@@ -1734,6 +1821,8 @@ class MainWindow(QMainWindow):
 
     def adjust_volume(self, delta):
         """Xử lý khi bấm phím tắt Tăng/Giảm âm lượng"""
+        if self._is_text_input_focused():
+            return
         if self._is_on_youtube_online_tab():
             yt = getattr(self, "youtube_online_page", None)
             if yt is not None and hasattr(yt, "adjust_volume"):
@@ -1748,10 +1837,9 @@ class MainWindow(QMainWindow):
         self.playback_bar.update_volume_icon(new_vol)
 
     def seek_relative(self, ms):
+        if self._is_text_input_focused():
+            return
         if self._is_on_youtube_online_tab():
-            fw = QApplication.focusWidget()
-            if isinstance(fw, (QLineEdit,)):
-                return
             yt = getattr(self, "youtube_online_page", None)
             if yt is not None and hasattr(yt, "seek_relative"):
                 yt.seek_relative(ms)
@@ -2412,14 +2500,19 @@ class MainWindow(QMainWindow):
         print(f"📢 STATUS: {message}")
         
     def toggle_fullscreen(self):
+        if self._is_text_input_focused():
+            return
         if self._is_on_youtube_online_tab():
             yt = getattr(self, "youtube_online_page", None)
             if yt is not None:
                 yt._toggle_fullscreen_stage()
             return
         if self.isFullScreen():
-            # Thoát fullscreen
-            self.showNormal()
+            # Thoát fullscreen — khôi phục đúng trạng thái Maximized nếu trước đó đang phóng to cửa sổ
+            if getattr(self, "_pre_fs_was_maximized", False):
+                self.showMaximized()
+            else:
+                self.showNormal()
             self.sidebar.show()
             self.update_video_location("large")
             self.playback_bar.show()
@@ -2430,6 +2523,7 @@ class MainWindow(QMainWindow):
             self.mouse_hide_timer.stop()
         else:
             # Vào fullscreen
+            self._pre_fs_was_maximized = bool(self.isMaximized())
             self.update_video_location("large")
             self.sidebar.hide()
             self.showFullScreen()

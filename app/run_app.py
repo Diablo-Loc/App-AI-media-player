@@ -123,18 +123,19 @@ def check_system_dependencies():
 def main():
     setup_logging()
 
-    # ✅ 1. Tạo QApplication TẠI ĐÂY (chỉ 1 lần duy nhất)
-    app = QApplication(sys.argv)
-    
-    # 🔥 Thiết lập AppUserModelID để Windows hiển thị icon ở taskbar
-    # (Phải làm trước khi tạo window)
+    # 🔥 Thiết lập AppUserModelID TRƯỚC QApplication (chuẩn Microsoft MSDN)
+    # để Taskbar, SMTC và Windows Volume Mixer luôn nhận đúng danh tính BoTube
     if sys.platform == 'win32':
         try:
-            # Sử dụng ctypes để set AppUserModelID (AppID cần match với EXE)
             app_id = 'BoTube.MediaPlayer.1'
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
         except Exception as e:
             print(f"⚠️ Không thể set AppUserModelID: {e}")
+
+    # ✅ 1. Tạo QApplication TẠI ĐÂY (chỉ 1 lần duy nhất)
+    app = QApplication(sys.argv)
+    app.setApplicationName("BoTube")
+    app.setOrganizationName("BoTube Studio")
     
     # Set app icon (for taskbar, dialogs, etc)
     icon_path = get_icon_path("app_icon.ico")

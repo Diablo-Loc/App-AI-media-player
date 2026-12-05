@@ -1646,6 +1646,598 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
         ctrl.shutdown()
         surf.deleteLater()
 
+    def test_fullscreen_and_pill_preserve_maximized_window_state_and_input_guards(self):
+        """Verify Bugs.txt fix: exiting YouTube/Offline fullscreen & Pill restores Maximized state instead of shrinking."""
+        from PySide6.QtWidgets import QApplication
+
+        with tempfile.TemporaryDirectory(prefix="botube-yt-fsmax-") as yt_store_td, \
+             patch("core.youtube_online_client.storage_dir", return_value=Path(yt_store_td)), \
+             patch("ui.main_window.storage_dir", return_value=Path(yt_store_td)), \
+             isolated_window() as (window, _root):
+            yt = window.youtube_online_page
+            sample = OnlineVideoItem(video_id="dQw4w9WgXcQ", title="FS Restore Test", channel_name="YT")
+
+            # 1. Cannot enter blank fullscreen from VIEW_HOME with no active watch view
+            yt._show_view(yt.VIEW_HOME, record_nav=False)
+            yt._current_item = None
+            yt._toggle_fullscreen_stage()
+            self.assertFalse(yt._is_fullscreen_stage)
+            self.assertEqual(yt.stack.currentIndex(), yt.VIEW_HOME)
+
+            # 2. YouTube Fullscreen entered while Maximized MUST call showMaximized() on exit (NEVER showNormal()!)
+            yt._current_item = sample
+            yt._show_view(yt.VIEW_WATCH, record_nav=False)
+            with patch.object(window, "isMaximized", return_value=True), \
+                 patch.object(window, "showFullScreen") as mock_fs, \
+                 patch.object(window, "isFullScreen", return_value=True), \
+                 patch.object(window, "showMaximized") as mock_max, \
+                 patch.object(window, "showNormal") as mock_norm:
+                yt._toggle_fullscreen_stage()
+                mock_fs.assert_called_once()
+                self.assertTrue(yt._pre_fs_was_maximized)
+                yt.exit_fullscreen_stage()
+                mock_max.assert_called_once()
+                mock_norm.assert_not_called()
+
+            # 3. YouTube Fullscreen entered while Normal MUST call showNormal() on exit
+            with patch.object(window, "isMaximized", return_value=False), \
+                 patch.object(window, "showFullScreen") as mock_fs, \
+                 patch.object(window, "isFullScreen", return_value=True), \
+                 patch.object(window, "showMaximized") as mock_max, \
+                 patch.object(window, "showNormal") as mock_norm:
+                yt._toggle_fullscreen_stage()
+                mock_fs.assert_called_once()
+                self.assertFalse(yt._pre_fs_was_maximized)
+                yt.exit_fullscreen_stage()
+                mock_norm.assert_called_once()
+                mock_max.assert_not_called()
+
+            # 4. YouTube Pill mode entered while Maximized MUST call showMaximized() on restore
+            with patch.object(window, "isMaximized", return_value=True), \
+                 patch.object(window, "hide"), \
+                 patch.object(window, "showMaximized") as mock_max, \
+                 patch.object(window, "showNormal") as mock_norm:
+                yt.toggle_pill_mode()
+                self.assertTrue(yt._pre_pill_was_maximized)
+                yt.exit_pill_mode()
+                mock_max.assert_called_once()
+                mock_norm.assert_not_called()
+
+            # 5. Offline toggle_fullscreen() entered while Maximized MUST call showMaximized() on exit
+            window.content_stack.setCurrentIndex(0)
+            with patch.object(window, "isFullScreen", return_value=False), \
+                 patch.object(window, "isMaximized", return_value=True), \
+                 patch.object(window, "showFullScreen") as mock_off_fs:
+                window.toggle_fullscreen()
+                mock_off_fs.assert_called_once()
+                self.assertTrue(window._pre_fs_was_maximized)
+            with patch.object(window, "isFullScreen", return_value=True), \
+                 patch.object(window, "showMaximized") as mock_off_max, \
+                 patch.object(window, "showNormal") as mock_off_norm:
+                window.toggle_fullscreen()
+                mock_off_max.assert_called_once()
+                mock_off_norm.assert_not_called()
+
+            # 6. Typing in YouTube search box must NOT trigger fullscreen or volume shortcuts
+            window.content_stack.setCurrentWidget(yt)
+            with patch.object(QApplication, "focusWidget", return_value=yt.search_input), \
+                 patch.object(yt, "_toggle_fullscreen_stage") as mock_yt_fs, \
+                 patch.object(yt, "adjust_volume") as mock_yt_vol:
+                window.toggle_fullscreen()
+                window.adjust_volume(0.05)
+                mock_yt_fs.assert_not_called()
+                mock_yt_vol.assert_not_called()
+
+            # 7. Pausing saves live watch position into watch_history (not stuck at 0.0)
+            yt._current_item = sample
+            with patch.object(yt.player, "position_ms", return_value=95000):
+                yt._on_player_state_changed(False)
+            raw_hist = yt.profile._data["watch_history"]
+            self.assertTrue(any(h["video_id"] == "dQw4w9WgXcQ" and h["position_sec"] >= 90.0 for h in raw_hist))
+
+    def test_upgrade1_modularized_widgets_and_dialogs_backward_compatible_reexports(self):
+        """Verify Upgrade 1: yt_widgets & yt_dialogs split cleanly with 100% backward-compatible re-exports."""
+        from ui.pages import youtube_online_page as yop
+        from ui.pages import yt_dialogs, yt_widgets
+
+        for sym in (
+            "YOUTUBE_PAGE_STYLE",
+            "_TaskWorker",
+            "_OnlineThumbnailLoader",
+            "_ClickSeekSlider",
+            "_StageSpinnerOverlay",
+            "_StageHudOverlay",
+            "_AmbientAudioStage",
+            "_OnlineVideoCard",
+            "_CompactRelatedRow",
+            "_ThumbProgressStrip",
+        ):
+            self.assertTrue(hasattr(yt_widgets, sym), f"Missing {sym} in yt_widgets")
+            self.assertIs(getattr(yop, sym), getattr(yt_widgets, sym))
+
+        for sym in (
+            "ACCOUNT_DIALOG_STYLE",
+            "_YouTubeAccountDialog",
+            "_YouTubeMiniPlayerWindow",
+            "_YouTubePillWindow",
+        ):
+            self.assertTrue(hasattr(yt_dialogs, sym), f"Missing {sym} in yt_dialogs")
+            self.assertIs(getattr(yop, sym), getattr(yt_dialogs, sym))
+
+    def test_upgrade2_smart_resume_online_and_history_progress_bars(self):
+        """Verify Upgrade 2: Smart Resume auto-starts at saved timestamp, restart clears, EOF clears, and cards show red bar."""
+        from ui.pages.youtube_online_page import YouTubeOnlinePage
+        from ui.pages.yt_widgets import _CompactRelatedRow, _OnlineVideoCard
+
+        with tempfile.TemporaryDirectory(prefix="botube-yt-resume-") as td:
+            profile = YouTubeOnlineProfileStore(Path(td) / "profile.json")
+            item = OnlineVideoItem(
+                video_id="dQw4w9WgXcQ",
+                title="Long Podcast",
+                channel_name="Tech Studio",
+                duration_text="10:00",
+                duration_sec=600,
+            )
+            profile.record_watch(item, position_sec=185.0)
+            self.assertAlmostEqual(profile.get_watch_position("dQw4w9WgXcQ"), 185.0, places=1)
+            pmap = profile.get_watch_progress_map()
+            self.assertIn("dQw4w9WgXcQ", pmap)
+            self.assertAlmostEqual(pmap["dQw4w9WgXcQ"], 185.0 / 600.0, places=2)
+
+            # Near-EOF (>= duration - 12s) should NOT trigger resume or progress bar
+            item_done = OnlineVideoItem(video_id="9bZkp7q19f0", title="Done Video", duration_sec=300)
+            profile.record_watch(item_done, position_sec=295.0)
+            self.assertEqual(profile.get_watch_position("9bZkp7q19f0"), 0.0)
+            self.assertNotIn("9bZkp7q19f0", profile.get_watch_progress_map())
+
+            page = YouTubeOnlinePage(profile_store=profile, client=YouTubeOnlineClient(profile_store=profile))
+            try:
+                # Cards & compact rows render red progress strip when progress_ratio is present
+                card = _OnlineVideoCard(item, page._thumbs, progress_ratio=pmap["dQw4w9WgXcQ"])
+                self.assertIsNotNone(card._progress_bar)
+                card_zero = _OnlineVideoCard(item_done, page._thumbs, progress_ratio=0.0)
+                self.assertIsNone(card_zero._progress_bar)
+                row = _CompactRelatedRow(item, page._thumbs, index_num=1, progress_ratio=pmap["dQw4w9WgXcQ"])
+                self.assertIsNotNone(row._progress_bar)
+                card.deleteLater()
+                card_zero.deleteLater()
+                row.deleteLater()
+
+                # Library History renders progress bar on watched items
+                page._render_library_section("history", trigger_cookie_sync=False)
+                hist_rows = [
+                    page.lib_lay.itemAt(i).widget()
+                    for i in range(page.lib_lay.count())
+                    if isinstance(page.lib_lay.itemAt(i).widget(), _CompactRelatedRow)
+                ]
+                self.assertTrue(any(r.item.video_id == "dQw4w9WgXcQ" and r._progress_bar is not None for r in hist_rows))
+
+                # Opening partially watched video preserves saved_pos_sec and passes start_ms=185000!
+                stream = ResolvedStream(
+                    video_id="dQw4w9WgXcQ",
+                    title="Long Podcast",
+                    channel_name="Tech Studio",
+                    duration_sec=600,
+                    audio_url="https://example.com/a.m4a",
+                    video_streams={"1080p": "https://example.com/v.mp4"},
+                )
+                with patch.object(page, "_run_async"), \
+                     patch.object(page.player, "load_and_play") as mock_lp:
+                    page._start_watching_item(item)
+                    self.assertEqual(page._pending_smart_resume_vid, "dQw4w9WgXcQ")
+                    self.assertAlmostEqual(page._pending_smart_resume_sec, 185.0, places=1)
+                    page._on_stream_resolved(stream)
+                    self.assertEqual(mock_lp.call_args.kwargs.get("start_ms"), 185000)
+                    self.assertFalse(page.resume_bar.isHidden())
+                    self.assertIn("3:05", page.lbl_resume_text.text())
+
+                    # Switching to English leaves zero Vietnamese in resume bar
+                    page.retranslate("en")
+                    self.assertEqual(page.btn_resume_restart.text(), "Start from 0:00")
+                    self.assertIn("Resumed from 3:05", page.lbl_resume_text.text())
+
+                # Clicking "Start from 0:00" seeks to 0, hides bar, and clears saved position
+                with patch.object(page.player, "seek") as mock_seek:
+                    page._restart_current_from_beginning()
+                    mock_seek.assert_called_once_with(0)
+                    self.assertTrue(page.resume_bar.isHidden())
+                    self.assertEqual(profile.get_watch_position("dQw4w9WgXcQ"), 0.0)
+
+                # Natural EOF clears saved position cleanly
+                profile.record_watch(item, position_sec=120.0)
+                page._current_item = item
+                page._autoplay = False
+                page._repeat_mode = False
+                page._queue = []
+                page._on_track_ended()
+                self.assertEqual(profile.get_watch_position("dQw4w9WgXcQ"), 0.0)
+            finally:
+                page.shutdown()
+                page.deleteLater()
+                from PySide6.QtWidgets import QApplication
+                QApplication.processEvents()
+
+    def test_upgrade3_youtube_hotkeys_and_stage_hud_overlay(self):
+        """Verify Upgrade 3: K/J/L/M/0-9/C/T/I hotkeys, modifier & text-input guards, and _StageHudOverlay."""
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication
+        from ui.pages.yt_widgets import _StageHudOverlay
+
+        with tempfile.TemporaryDirectory(prefix="botube-yt-keys-") as yt_store_td, \
+             patch("core.youtube_online_client.storage_dir", return_value=Path(yt_store_td)), \
+             patch("ui.main_window.storage_dir", return_value=Path(yt_store_td)), \
+             isolated_window() as (window, _root):
+            yt = window.youtube_online_page
+            sample = OnlineVideoItem(video_id="dQw4w9WgXcQ", title="Hotkey Demo", duration_sec=200)
+            yt._current_item = sample
+            yt._show_view(yt.VIEW_WATCH, record_nav=False)
+            window.content_stack.setCurrentWidget(yt)
+
+            # Ctrl+C / Ctrl+T must NOT be hijacked
+            self.assertFalse(yt.handle_shortcut_key(Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier))
+            self.assertFalse(yt.handle_shortcut_key(Qt.Key.Key_T, Qt.KeyboardModifier.ControlModifier))
+
+            # K = Play/Pause, J = -10s, L = +10s, M = Mute, 5 = 50%, T = Theater, I = PiP
+            with patch.object(yt, "toggle_play_pause") as mock_pp, \
+                 patch.object(yt, "seek_relative") as mock_sr, \
+                 patch.object(yt, "_toggle_mute") as mock_mute, \
+                 patch.object(yt.player, "duration_ms", return_value=200000), \
+                 patch.object(yt.player, "seek") as mock_seek, \
+                 patch.object(yt, "toggle_mini_player") as mock_pip:
+                self.assertTrue(yt.handle_shortcut_key(Qt.Key.Key_K))
+                mock_pp.assert_called_once()
+                self.assertTrue(yt.handle_shortcut_key(Qt.Key.Key_J))
+                mock_sr.assert_called_with(-10000)
+                self.assertTrue(yt.handle_shortcut_key(Qt.Key.Key_L))
+                mock_sr.assert_called_with(10000)
+                self.assertTrue(yt.handle_shortcut_key(Qt.Key.Key_M))
+                mock_mute.assert_called_once()
+                self.assertTrue(yt.handle_shortcut_key(Qt.Key.Key_5))
+                mock_seek.assert_called_once_with(100000)
+
+                was_cinema = yt.btn_cinema.isChecked()
+                self.assertTrue(yt.handle_shortcut_key(Qt.Key.Key_T))
+                self.assertEqual(yt.btn_cinema.isChecked(), not was_cinema)
+
+                self.assertTrue(yt.handle_shortcut_key(Qt.Key.Key_I))
+                mock_pip.assert_called_once()
+
+            # C cycles subtitle modes when CC track exists
+            yt.combo_sub_lang.clear()
+            yt.combo_sub_lang.addItem("English", OnlineSubtitleTrack(lang_code="en", label="English", url="https://ex"))
+            yt.combo_sub_mode.setCurrentIndex(0)  # off
+            self.assertTrue(yt.handle_shortcut_key(Qt.Key.Key_C))
+            self.assertEqual(yt.combo_sub_mode.currentData(), "youtube_cc")
+
+            # Typing in search_input via MainWindow.keyPressEvent must NEVER fire YouTube hotkeys
+            with patch.object(QApplication, "focusWidget", return_value=yt.search_input), \
+                 patch.object(yt, "handle_shortcut_key") as mock_hk:
+                ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_K, Qt.KeyboardModifier.NoModifier, "k")
+                window.keyPressEvent(ev)
+                mock_hk.assert_not_called()
+
+            # Stage HUD overlay renders cleanly & supports Ultra-Lite zero-anim + dismiss
+            hud = _StageHudOverlay(None)
+            try:
+                hud.show_feedback("skip-forward", "+10s", QRect(100, 100, 640, 360))
+                self.assertTrue(hud.isVisible())
+                hud.set_ultra_lite(True)
+                hud.show_feedback("volume-2", "80%", QRect(100, 100, 640, 360))
+                self.assertTrue(hud.isVisible())
+                hud.dismiss()
+                self.assertFalse(hud.isVisible())
+            finally:
+                hud.cleanup()
+
+    def test_upgrade4_continuation_pagination_home_search_and_comments(self):
+        """Verify Upgrade 4: InnerTube continuation tokens & UI Load More for Home, Search, and Comments."""
+        from core.youtube_online_client import OnlineComment, _extract_continuation_token
+        from ui.pages.youtube_online_page import YouTubeOnlinePage
+
+        search_payload = {
+            "contents": {
+                "twoColumnSearchResultsRenderer": {
+                    "primaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [
+                                {
+                                    "itemSectionRenderer": {
+                                        "contents": [
+                                            {
+                                                "videoRenderer": {
+                                                    "videoId": "dQw4w9WgXcQ",
+                                                    "title": {"runs": [{"text": "Page 1 Song"}]},
+                                                    "ownerText": {"runs": [{"text": "Artist A"}]},
+                                                }
+                                            }
+                                        ]
+                                    }
+                                },
+                                {
+                                    "continuationItemRenderer": {
+                                        "continuationEndpoint": {
+                                            "continuationCommand": {"token": "NEXT_SEARCH_TOK_123"}
+                                        }
+                                    }
+                                },
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+        self.assertEqual(_extract_continuation_token(search_payload), "NEXT_SEARCH_TOK_123")
+
+        # Comments payload with nested reply button token + top-level next page token
+        comments_payload = {
+            "onResponseReceivedEndpoints": [
+                {
+                    "appendContinuationItemsAction": {
+                        "continuationItems": [
+                            {
+                                "commentThreadRenderer": {
+                                    "comment": {
+                                        "commentRenderer": {
+                                            "commentId": "c_1",
+                                            "authorText": {"simpleText": "@user1"},
+                                            "contentText": {"simpleText": "Amazing audio!"},
+                                        }
+                                    },
+                                    "replies": {
+                                        "commentRepliesRenderer": {
+                                            "contents": [
+                                                {
+                                                    "continuationItemRenderer": {
+                                                        "button": {
+                                                            "buttonRenderer": {
+                                                                "command": {
+                                                                    "continuationCommand": {"token": "REPLY_ONLY_TOK"}
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    },
+                                }
+                            },
+                            {
+                                "continuationItemRenderer": {
+                                    "continuationEndpoint": {
+                                        "continuationCommand": {"token": "TOP_LEVEL_NEXT_COMMENTS_TOK"}
+                                    }
+                                }
+                            },
+                        ]
+                    }
+                }
+            ]
+        }
+        self.assertEqual(
+            _extract_continuation_token(comments_payload, skip_button_tokens=True),
+            "TOP_LEVEL_NEXT_COMMENTS_TOK",
+        )
+
+        with tempfile.TemporaryDirectory(prefix="botube-yt-page-") as td:
+            profile = YouTubeOnlineProfileStore(Path(td) / "profile.json")
+            client = YouTubeOnlineClient(profile_store=profile)
+
+            with patch.object(client, "_innertube_post", return_value=search_payload):
+                items, tok = client.search_page("lofi beats")
+                self.assertEqual(len(items), 1)
+                self.assertEqual(tok, "NEXT_SEARCH_TOK_123")
+                # Backward-compatible search() still returns plain list
+                self.assertEqual(len(client.search("lofi beats")), 1)
+
+            with patch.object(client, "_innertube_post", return_value=comments_payload):
+                cmts, ctok = client.fetch_comments_page("INIT_TOK")
+                self.assertEqual(len(cmts), 1)
+                self.assertEqual(ctok, "TOP_LEVEL_NEXT_COMMENTS_TOK")
+
+            page = YouTubeOnlinePage(profile_store=profile, client=client)
+            try:
+                p1 = [OnlineVideoItem(video_id=f"vidA000000{i}", title=f"Track {i}") for i in range(4)]
+                p2 = [
+                    OnlineVideoItem(video_id="vidA0000000", title="Dup Track 0"),  # duplicate filtered!
+                    OnlineVideoItem(video_id="vidB0000001", title="Page 2 Track 1"),
+                    OnlineVideoItem(video_id="vidB0000002", title="Page 2 Track 2"),
+                ]
+                page._populate_home_grid((p1, "TOK_PAGE_2", "search"))
+                self.assertFalse(page.btn_load_more_home.isHidden())
+                self.assertEqual(len(page._grid_items), 4)
+
+                # Simulate page 2 continuation loaded
+                page._on_more_home_loaded((p2, ""))
+                while page._grid_pending_items:
+                    page._drain_home_grid_batch()
+                self.assertEqual(len(page._grid_items), 6)  # 4 + 2 unique
+                self.assertEqual(page.home_grid.count(), 6)
+                self.assertTrue(page.btn_load_more_home.isHidden())  # no more token
+
+                # Comments initial + Load More append with dedup
+                c1 = [OnlineComment(comment_id="c1", author="Alice", text="Great mix!")]
+                c2 = [
+                    OnlineComment(comment_id="c1", author="Alice", text="Great mix!"),
+                    OnlineComment(comment_id="c2", author="Bob", text="Love the Hi-Fi!"),
+                ]
+                page._render_comments((c1, "CMT_NEXT"))
+                self.assertFalse(page.btn_load_more_comments.isHidden())
+                self.assertEqual(page.comments_list_lay.count(), 1)
+                page._on_more_comments_loaded((c2, ""))
+                self.assertEqual(page.comments_list_lay.count(), 2)
+                self.assertTrue(page.btn_load_more_comments.isHidden())
+
+                # Bilingual retranslate on Load More buttons
+                page.retranslate("en")
+                self.assertEqual(page.btn_load_more_home.text(), "Load more videos")
+                self.assertEqual(page.btn_load_more_comments.text(), "Load more comments")
+            finally:
+                page.shutdown()
+                page.deleteLater()
+                from PySide6.QtWidgets import QApplication
+                QApplication.processEvents()
+
+    def test_upgrade5_ytdlp_sha256_updater_security_and_settings_ui(self):
+        """Verify Upgrade 5: strict HTTPS allowlist, SHA-256 + MZ atomic install, bad-hash rejection, and Settings UI i18n."""
+        import hashlib
+        from core.ytdlp_updater import (
+            YtdlpUpdateResult,
+            compare_ytdlp_versions,
+            install_verified_ytdlp,
+            is_allowed_https_url,
+            parse_sha256sums,
+        )
+
+        # 1. Strict HTTPS allowlist
+        self.assertTrue(is_allowed_https_url("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"))
+        self.assertTrue(is_allowed_https_url("https://github.com/yt-dlp/yt-dlp/releases/download/2026.04.01/yt-dlp.exe"))
+        self.assertTrue(is_allowed_https_url("https://objects.githubusercontent.com/github-production-release-asset/foo"))
+        self.assertFalse(is_allowed_https_url("http://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"))
+        self.assertFalse(is_allowed_https_url("https://evil.example.com/yt-dlp.exe"))
+
+        # 2. Version comparison & SHA2-256SUMS parser
+        self.assertEqual(compare_ytdlp_versions("2026.03.17", "2026.04.02"), -1)
+        self.assertEqual(compare_ytdlp_versions("2026.04.02", "2026.04.02"), 0)
+        self.assertEqual(compare_ytdlp_versions("2026.05.01", "2026.04.02"), 1)
+        fake_payload = b"MZ\x90\x00" + b"\x00" * 2048
+        good_sha = hashlib.sha256(fake_payload).hexdigest()
+        sums_txt = f"{'a' * 64}  yt-dlp_linux\n{good_sha}  yt-dlp.exe\n"
+        self.assertEqual(parse_sha256sums(sums_txt, "yt-dlp.exe"), good_sha)
+
+        # 3. Atomic verified swap + rejection of tampered/non-PE files preserving original binary
+        with tempfile.TemporaryDirectory(prefix="botube-ytdlp-upd-") as td:
+            root = Path(td)
+            target = root / "yt-dlp.exe"
+            target.write_bytes(b"MZ_OLD_BINARY_VERSION")
+            staged = root / "staged.exe"
+            staged.write_bytes(fake_payload)
+
+            # Bad SHA-256 MUST fail and leave original target untouched
+            with self.assertRaises(ValueError):
+                install_verified_ytdlp(
+                    staged,
+                    target,
+                    expected_sha256="0" * 64,
+                    verify_exec=False,
+                    strict_min_size=False,
+                )
+            self.assertEqual(target.read_bytes(), b"MZ_OLD_BINARY_VERSION")
+
+            # Non-PE header MUST fail and leave original target untouched
+            bad_pe = root / "not_pe.exe"
+            bad_pe_bytes = b"ELF_NOT_WINDOWS_PE"
+            bad_pe.write_bytes(bad_pe_bytes)
+            with self.assertRaises(ValueError):
+                install_verified_ytdlp(
+                    bad_pe,
+                    target,
+                    expected_sha256=hashlib.sha256(bad_pe_bytes).hexdigest(),
+                    verify_exec=False,
+                    strict_min_size=False,
+                )
+            self.assertEqual(target.read_bytes(), b"MZ_OLD_BINARY_VERSION")
+
+            # Valid PE + matching SHA-256 replaces target atomically and cleans up backup
+            install_verified_ytdlp(
+                staged,
+                target,
+                expected_sha256=good_sha,
+                verify_exec=False,
+                strict_min_size=False,
+            )
+            self.assertEqual(target.read_bytes(), fake_payload)
+
+        # 4. Settings Studio UI button, status banner, and 100% EN i18n (zero leftover Vietnamese)
+        with tempfile.TemporaryDirectory(prefix="botube-ytdlp-ui-") as yt_store_td, \
+             patch("core.youtube_online_client.storage_dir", return_value=Path(yt_store_td)), \
+             patch("ui.main_window.storage_dir", return_value=Path(yt_store_td)), \
+             isolated_window() as (window, _root):
+            studio = getattr(window.audio_effects, "settings_studio", None)
+            self.assertIsNotNone(studio)
+            self.assertTrue(hasattr(studio, "btn_update_ytdlp"))
+            self.assertTrue(hasattr(studio, "lbl_ytdlp_status"))
+
+            studio._on_ytdlp_update_done(
+                YtdlpUpdateResult(
+                    status="updated",
+                    old_version="2026.03.17",
+                    new_version="2026.04.02",
+                    vi_message="Đã cập nhật yt-dlp thành công (2026.03.17 → 2026.04.02).",
+                    en_message="Updated yt-dlp successfully (2026.03.17 → 2026.04.02).",
+                )
+            )
+            self.assertFalse(studio.lbl_ytdlp_status.isHidden())
+            studio.retranslate_ui("en")
+            self.assertEqual(studio.btn_update_ytdlp.text(), "Update yt-dlp (1-Click)")
+            self.assertIn("Updated yt-dlp successfully", studio.lbl_ytdlp_status.text())
+            self.assertEqual(_collect_leftover_vietnamese(studio.update_card), [])
+
+    def test_windows_volume_mixer_memory_per_device_and_identity_contracts(self):
+        """Verify per-device Windows Volume Mixer persistence, never-fight-user rule, and Windows AppID order."""
+        from core.win_mixer_memory import WindowsMixerMemory
+
+        class _FakeMixerBackend:
+            def __init__(self):
+                self.sessions: dict[str, tuple[float, bool]] = {}
+                self.writes: list[tuple[str, float, bool]] = []
+
+            def read_process_sessions(self, pid: int):
+                return dict(self.sessions)
+
+            def write_process_session(self, device_id: str, volume: float, muted: bool, pid: int) -> bool:
+                self.sessions[device_id] = (volume, muted)
+                self.writes.append((device_id, volume, muted))
+                return True
+
+        with tempfile.TemporaryDirectory(prefix="botube-win-mixer-") as td:
+            store_path = Path(td) / "win-mixer-volume.json"
+            backend = _FakeMixerBackend()
+            backend.sessions = {"{dev-speakers}": (0.35, False)}
+
+            # Run 1: user lowered BoTube on speakers to 35% -> saved atomically on close/pause
+            m1 = WindowsMixerMemory(store_path, backend=backend, pid=1234, enabled=True)
+            self.assertTrue(m1.snapshot_and_save())
+            self.assertTrue(store_path.is_file())
+
+            # Run 2: Windows reset speakers back to 100%, headphones plugged in at 100%
+            backend.sessions = {"{dev-speakers}": (1.0, False), "{dev-headphones}": (1.0, False)}
+            backend.writes.clear()
+            m2 = WindowsMixerMemory(store_path, backend=backend, pid=5678, enabled=True)
+            self.assertTrue(m2.has_pending_restore())
+            restored = m2.restore_if_reset()
+            self.assertEqual(restored, 1)
+            self.assertAlmostEqual(backend.sessions["{dev-speakers}"][0], 0.35, places=3)
+            # Headphones was never lowered -> must stay 100% untouched!
+            self.assertAlmostEqual(backend.sessions["{dev-headphones}"][0], 1.0, places=3)
+
+            # User manually drags speakers back up to 100% during session -> restore_if_reset NEVER fights back!
+            backend.sessions["{dev-speakers}"] = (1.0, False)
+            backend.writes.clear()
+            self.assertEqual(m2.restore_if_reset(), 0)
+            self.assertEqual(backend.writes, [])
+            self.assertTrue(m2.snapshot_and_save())
+
+            # Run 3: if Windows already preserved a custom level (e.g. 62%), never overwrite it!
+            backend.sessions = {"{dev-speakers}": (0.62, False)}
+            backend.writes.clear()
+            m3_seed = WindowsMixerMemory(store_path, backend=backend, pid=9001, enabled=True)
+            m3_seed._saved_devices = {"{dev-speakers}": {"volume": 0.25, "muted": False}}
+            self.assertEqual(m3_seed.restore_if_reset(), 0)
+            self.assertAlmostEqual(backend.sessions["{dev-speakers}"][0], 0.62, places=3)
+
+        # Verify Windows AppID / PE version / Inno Setup shortcut identity contracts
+        repo_root = Path(__file__).resolve().parents[1]
+        run_app_src = (repo_root / "app" / "run_app.py").read_text(encoding="utf-8")
+        self.assertLess(
+            run_app_src.index("SetCurrentProcessExplicitAppUserModelID"),
+            run_app_src.index("QApplication(sys.argv)"),
+        )
+        iss_src = (repo_root / "packaging" / "BoTube_Setup.iss").read_text(encoding="utf-8")
+        self.assertIn('AppUserModelID: "BoTube.MediaPlayer.1"', iss_src)
+        self.assertTrue((repo_root / "packaging" / "file_version_info.txt").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
