@@ -288,16 +288,18 @@ def _parse_loudnorm_stderr(stderr):
     return measured if valid_measurement(measured) else None
 
 
-def measure_quick_loudness(source_path, track, duration, processes, cancelled):
+def measure_quick_loudness(source_path, track, duration, processes, cancelled, source_info=None):
     """Measure a representative 12s window (~70ms) on long videos/movies."""
     start_s = min(max(0.0, float(duration) * 0.22), 25.0) if float(duration or 0.0) > 16.0 else 0.0
     ffmpeg = find_tool('ffmpeg')
+    in_ch = int((source_info or {}).get('channels') or 2)
+    downmix_prefix = 'aresample=ochl=stereo:rematrix_maxval=1.0:dither_method=0,' if in_ch > 2 else ''
     _, stderr = run_tool(
         [
             ffmpeg, '-nostdin', '-hide_banner', '-threads', '4',
             '-ss', f'{start_s:.2f}', '-t', '12.0',
             '-i', str(source_path), '-map', f'0:a:{track}', '-vn', '-sn', '-dn',
-            '-af', 'ebur128=peak=true', '-f', 'null', '-',
+            '-af', f'{downmix_prefix}ebur128=peak=true', '-f', 'null', '-',
         ],
         processes,
         cancelled,
@@ -310,7 +312,7 @@ def measure_quick_loudness(source_path, track, duration, processes, cancelled):
                 ffmpeg, '-nostdin', '-hide_banner', '-threads', '2',
                 '-ss', f'{start_s:.2f}', '-t', '12.0',
                 '-i', str(source_path), '-map', f'0:a:{track}', '-vn', '-sn', '-dn',
-                '-af', 'loudnorm=I=-16:TP=-1.5:LRA=50:print_format=json', '-f', 'null', '-',
+                '-af', f'{downmix_prefix}loudnorm=I=-16:TP=-1.5:LRA=50:print_format=json', '-f', 'null', '-',
             ],
             processes,
             cancelled,
@@ -334,11 +336,13 @@ def measure_loudness(source, track, cache, processes, cancelled, progress=lambda
         }
     progress('Đang đo độ lớn EBU R128 trong RAM…')
     ffmpeg = find_tool('ffmpeg')
+    in_ch = int((source_info or {}).get('channels') or 2)
+    downmix_prefix = 'aresample=ochl=stereo:rematrix_maxval=1.0:dither_method=0,' if in_ch > 2 else ''
     _, stderr = run_tool(
         [
             ffmpeg, '-nostdin', '-hide_banner', '-threads', '4',
             '-i', signature['path'], '-map', f'0:a:{track}',
-            '-vn', '-sn', '-dn', '-af', 'ebur128=peak=true', '-f', 'null', '-',
+            '-vn', '-sn', '-dn', '-af', f'{downmix_prefix}ebur128=peak=true', '-f', 'null', '-',
         ],
         processes,
         cancelled,
@@ -351,7 +355,7 @@ def measure_loudness(source, track, cache, processes, cancelled, progress=lambda
                 ffmpeg, '-nostdin', '-hide_banner', '-threads', '1',
                 '-filter_threads', '1', '-i', signature['path'], '-map', f'0:a:{track}',
                 '-vn', '-sn', '-dn', '-af',
-                'loudnorm=I=-16:TP=-1.5:LRA=50:print_format=json', '-f', 'null', '-',
+                f'{downmix_prefix}loudnorm=I=-16:TP=-1.5:LRA=50:print_format=json', '-f', 'null', '-',
             ],
             processes,
             cancelled,

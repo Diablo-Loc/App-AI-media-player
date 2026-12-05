@@ -1076,6 +1076,10 @@ def build_realtime_filter_graph(
 
     if in_channels == 1:
         stages = ['aformat=sample_fmts=dblp,pan=stereo|c0=c0|c1=c0']
+    elif in_channels > 2:
+        # Normalized ITU-R BS.775-1 downmix (FL/FR=1.0, FC/BL/BR=0.707 normalized to sum<=1.0):
+        # prevents +7.66 dB surround summation clipping while keeping Stereo (2ch) bit-untouched.
+        stages = ['aformat=sample_fmts=dblp,aresample=ochl=stereo:rematrix_maxval=1.0:dither_method=0']
     else:
         stages = ['aformat=sample_fmts=dblp:channel_layouts=stereo']
 
