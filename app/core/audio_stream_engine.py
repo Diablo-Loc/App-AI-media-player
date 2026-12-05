@@ -95,40 +95,96 @@ def _tpdf_slice(shape, offset: int) -> np.ndarray:
     return _tpdf_slice_1d(offset, total).reshape(shape)
 
 
+def _add_tpdf_lsb_inplace(work: np.ndarray, offset: int) -> None:
+    """Add decorrelated prime-stride 64-bit TPDF dither in [-1, +1] LSB units in-place with zero extra allocations."""
+    if work.ndim == 2 and work.shape[1] == 2:
+        n = int(work.shape[0])
+        work[:, 0] += _tpdf_slice_1d(offset, n)
+        work[:, 1] += _tpdf_slice_1d(offset + _TPDF_R_STRIDE, n)
+    else:
+        total = int(work.size)
+        work.reshape(-1)[:] += _tpdf_slice_1d(offset, total)
+
+
 def quantize_pcm(
     samples: np.ndarray,
     dtype: str,
     rng: np.random.Generator | None = None,
     dither_offset: int = 0,
+    *,
+    scratch_f64: np.ndarray | None = None,
+    scratch_f32: np.ndarray | None = None,
+    scratch_i32: np.ndarray | None = None,
+    scratch_i24: np.ndarray | None = None,
+    scratch_i16: np.ndarray | None = None,
 ) -> bytes:
-    """Quantize stereo float64/float32 [-1, 1] frames to target DAC format with 64-bit TPDF dither."""
+    """Quantize stereo float64/float32 [-1, 1] frames to target DAC format with mid-tread 64-bit TPDF dither."""
     if samples.size == 0:
         return b''
+    n_frames = int(samples.shape[0])
+
     if dtype == 'float32':
         arr_f = np.asarray(samples)
+        if scratch_f32 is not None and scratch_f32.shape[0] >= n_frames and arr_f.ndim == 2 and arr_f.shape[1] == 2:
+            out_f32 = scratch_f32[:n_frames]
+            np.clip(arr_f, -1.0, 1.0, out=out_f32)
+            return out_f32.tobytes()
         return np.clip(arr_f, -1.0, 1.0).astype('<f4', copy=False).tobytes()
 
-    arr = np.asarray(samples, dtype=np.float64)
+    if scratch_f64 is not None and scratch_f64.shape[0] >= n_frames and samples.ndim == 2 and samples.shape[1] == 2:
+        work = scratch_f64[:n_frames]
+        if work is not samples:
+            np.copyto(work, samples)
+    else:
+        work = np.array(samples, dtype=np.float64, copy=True)
 
-    def _dither(lsb_scale: float) -> np.ndarray:
+    def _apply_scaled_dither(scale: float) -> None:
+        np.multiply(work, scale, out=work)
         if rng is not None:
-            return (rng.random(arr.shape, dtype=np.float64) - rng.random(arr.shape, dtype=np.float64)) * lsb_scale
-        return _tpdf_slice(arr.shape, dither_offset) * lsb_scale
+            np.add(work, rng.random(work.shape, dtype=np.float64), out=work)
+            np.subtract(work, rng.random(work.shape, dtype=np.float64), out=work)
+        else:
+            _add_tpdf_lsb_inplace(work, dither_offset)
+        # Textbook mid-tread rounding (AES Lipshitz-Wannamaker-Vanderkooy):
+        # eliminates the 2-LSB truncation dead-zone around 0.0 and decorrelates quantization error.
+        np.rint(work, out=work)
 
     if dtype == 'int32':
-        arr = arr + _dither(1.0 / 2147483647.0)
-        scaled = np.clip(arr * 2147483647.0, -2147483648.0, 2147483647.0)
-        return scaled.astype('<i4').tobytes()
+        _apply_scaled_dither(2147483647.0)
+        np.clip(work, -2147483648.0, 2147483647.0, out=work)
+        if scratch_i32 is not None and scratch_i32.shape[0] >= n_frames and work.ndim == 2 and work.shape[1] == 2:
+            out_i32 = scratch_i32[:n_frames]
+            np.copyto(out_i32, work, casting='unsafe')
+            return out_i32.tobytes()
+        return work.astype('<i4').tobytes()
 
     if dtype == 'int24':
-        arr = arr + _dither(1.0 / 8388607.0)
-        scaled = np.clip(arr * 8388607.0, -8388608.0, 8388607.0).astype('<i4')
-        return scaled.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+        _apply_scaled_dither(8388607.0)
+        np.clip(work, -8388608.0, 8388607.0, out=work)
+        if (
+            scratch_i32 is not None
+            and scratch_i32.shape[0] >= n_frames
+            and scratch_i24 is not None
+            and scratch_i24.shape[0] >= n_frames * 2
+            and work.ndim == 2
+            and work.shape[1] == 2
+        ):
+            out_i32 = scratch_i32[:n_frames]
+            np.copyto(out_i32, work, casting='unsafe')
+            out_u8 = scratch_i24[: n_frames * 2]
+            out_u8[:] = out_i32.view(np.uint8).reshape(-1, 4)[:, :3]
+            return out_u8.tobytes()
+        scaled_i32 = work.astype('<i4')
+        return scaled_i32.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
 
     if dtype == 'int16':
-        arr = arr + _dither(1.0 / 32767.0)
-        scaled = np.clip(arr * 32767.0, -32768.0, 32767.0)
-        return scaled.astype('<i2').tobytes()
+        _apply_scaled_dither(32767.0)
+        np.clip(work, -32768.0, 32767.0, out=work)
+        if scratch_i16 is not None and scratch_i16.shape[0] >= n_frames and work.ndim == 2 and work.shape[1] == 2:
+            out_i16 = scratch_i16[:n_frames]
+            np.copyto(out_i16, work, casting='unsafe')
+            return out_i16.tobytes()
+        return work.astype('<i2').tobytes()
 
     raise ValueError(f'Unsupported PCM dtype: {dtype}')
 
@@ -138,9 +194,12 @@ def apply_micro_fade(
     current_amp: float,
     target_amp: float,
     fade_samples: int,
+    *,
+    copy: bool = True,
+    fade_weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, float]:
     """Smoothly ramp amplitude via raised-cosine micro-fade while preserving float64 precision."""
-    out = block.copy()
+    out = block.copy() if copy else block
     if len(out) == 0:
         return out, float(current_amp)
     if abs(target_amp - current_amp) < 1e-6:
@@ -149,12 +208,16 @@ def apply_micro_fade(
         return out, float(target_amp)
     work_dtype = np.float64 if out.dtype == np.float64 else np.float32
     n = min(len(out), max(1, int(fade_samples)))
-    t = np.linspace(0.0, 1.0, n, dtype=work_dtype)
-    weights = 0.5 - 0.5 * np.cos(np.pi * t)
+    if fade_weights is not None and len(fade_weights) == n and fade_weights.dtype == work_dtype:
+        weights = fade_weights
+    else:
+        t = np.linspace(0.0, 1.0, n, dtype=work_dtype)
+        weights = 0.5 - 0.5 * np.cos(np.pi * t)
     ramp = float(current_amp) + (float(target_amp) - float(current_amp)) * weights
     out[:n] *= ramp[:, None]
     if len(out) > n:
-        out[n:] *= float(target_amp)
+        if abs(target_amp - 1.0) > 1e-6:
+            out[n:] *= float(target_amp)
         end_amp = float(target_amp)
     else:
         end_amp = float(ramp[-1])
@@ -583,7 +646,7 @@ class AudioStreamEngine:
         ffmpeg = find_tool('ffmpeg')
         cmd = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '2']
         if start_ms > 20:
-            cmd.extend(['-ss', f'{start_ms / 1000.0:.3f}'])
+            cmd.extend(['-fflags', '+fastseek', '-ss', f'{start_ms / 1000.0:.3f}'])
         cmd.extend([
             '-i', str(source_path),
             '-map', f'0:a:{int(track)}',
@@ -614,6 +677,26 @@ class AudioStreamEngine:
             remaining -= len(part)
         return b''.join(chunks)
 
+    @classmethod
+    def _read_exact_into(cls, stdout, buf: bytearray, cancel_event: threading.Event) -> int:
+        """Zero-allocation pipe reader filling a reusable bytearray via memoryview + readinto."""
+        readinto_fn = getattr(stdout, 'readinto', None)
+        if not callable(readinto_fn):
+            raw = cls._read_exact(stdout, len(buf), cancel_event)
+            n = len(raw)
+            if n > 0:
+                buf[:n] = raw
+            return n
+        mv = memoryview(buf)
+        offset = 0
+        total = len(buf)
+        while offset < total and not cancel_event.is_set():
+            got = readinto_fn(mv[offset:])
+            if not got:
+                break
+            offset += int(got)
+        return offset
+
     def _writer_loop(
         self,
         op_id: int,
@@ -626,13 +709,32 @@ class AudioStreamEngine:
         stream_closed: list[bool] | None = None,
     ):
         frame_bytes = 16  # Stereo 64-bit float (2 * 8 bytes)
-        chunk_bytes = self._chunk_frames_for_rate(out_sr) * frame_bytes
+        chunk_frames = self._chunk_frames_for_rate(out_sr)
+        chunk_bytes = chunk_frames * frame_bytes
         fade_samples = max(1, int(0.012 * out_sr))
+        fade_t = np.linspace(0.0, 1.0, fade_samples, dtype=np.float64)
+        cached_fade_weights = 0.5 - 0.5 * np.cos(np.pi * fade_t)
         dither_offset = 0
         current_amp = 0.0
         last_frame = np.zeros(2, dtype=np.float64)
         with self._lock:
             current_gain_lin = self._target_gain_linear
+            is_local_seek = (
+                self._start_ms > 20.0
+                and bool(self._source_path)
+                and not self._source_path.startswith(('http://', 'https://'))
+            )
+        prebuffer_target = 2 if is_local_seek else self._PREBUFFER_CHUNKS
+
+        # Pre-allocate steady-state real-time scratch buffers once per stream (zero NumPy GC churn in hot loop)
+        read_buf = bytearray(chunk_bytes)
+        read_mv = memoryview(read_buf)
+        pcm_scratch = np.empty((chunk_frames, 2), dtype=np.float64)
+        f32_scratch = np.empty((chunk_frames, 2), dtype='<f4') if out_dtype == 'float32' else None
+        i32_scratch = np.empty((chunk_frames, 2), dtype='<i4') if out_dtype in ('int32', 'int24') else None
+        i24_scratch = np.empty((chunk_frames * 2, 3), dtype=np.uint8) if out_dtype == 'int24' else None
+        i16_scratch = np.empty((chunk_frames, 2), dtype='<i2') if out_dtype == 'int16' else None
+
         started = False
         writer_failed = False
         writer_err = ''
@@ -642,16 +744,16 @@ class AudioStreamEngine:
             if stdout is None:
                 return
 
-            # Pre-buffer ~128ms of end-to-end 64-bit DSP audio in RAM BEFORE starting DAC stream.
+            # Pre-buffer end-to-end 64-bit DSP audio in RAM BEFORE starting DAC stream.
             prebuffer = []
-            while len(prebuffer) < self._PREBUFFER_CHUNKS and not cancel_event.is_set():
-                raw = self._read_exact(stdout, chunk_bytes, cancel_event)
-                if not raw:
+            while len(prebuffer) < prebuffer_target and not cancel_event.is_set():
+                got_bytes = self._read_exact_into(stdout, read_buf, cancel_event)
+                if got_bytes <= 0:
                     break
-                usable = len(raw) - (len(raw) % frame_bytes)
+                usable = got_bytes - (got_bytes % frame_bytes)
                 if usable > 0:
-                    prebuffer.append(np.frombuffer(raw[:usable], dtype='<f8').reshape(-1, 2).copy())
-                if len(raw) < chunk_bytes:
+                    prebuffer.append(np.frombuffer(read_mv[:usable], dtype='<f8').reshape(-1, 2).copy())
+                if got_bytes < chunk_bytes:
                     break
 
             if cancel_event.is_set() or op_id != self._op_id or not prebuffer:
@@ -663,7 +765,7 @@ class AudioStreamEngine:
             started = True
 
             def _emit_chunk(pcm: np.ndarray) -> bool:
-                nonlocal current_amp, current_gain_lin, dither_offset, last_frame
+                nonlocal current_amp, current_gain_lin, dither_offset
                 with self._lock:
                     if cancel_event.is_set() or op_id != self._op_id or self._muted or not self._playing or self._paused:
                         target_amp = 0.0
@@ -671,35 +773,53 @@ class AudioStreamEngine:
                         target_amp = self._user_volume
                     target_gain = self._target_gain_linear
 
-                # Slew mastering gain smoothly in logarithmic dB space (64-bit float):
+                # Slew mastering gain smoothly in logarithmic dB space (64-bit float, in-place on owned chunk):
                 # 6.0 dB/s when attenuating (settles loud uncached songs in ~1s to protect ears)
                 # and 3.5 dB/s when boosting (natural musical swell without zipper noise).
+                n_len = len(pcm)
                 if abs(target_gain - current_gain_lin) > 1e-6:
                     slew_db_per_sec = 6.0 if target_gain < current_gain_lin else 3.5
-                    max_ratio = 10.0 ** (slew_db_per_sec * (len(pcm) / float(max(8000, out_sr))) / 20.0)
+                    max_ratio = 10.0 ** (slew_db_per_sec * (n_len / float(max(8000, out_sr))) / 20.0)
                     if target_gain > current_gain_lin:
                         next_gain = min(target_gain, current_gain_lin * max_ratio)
                     else:
                         next_gain = max(target_gain, current_gain_lin / max_ratio)
                     if current_gain_lin > 1e-9 and next_gain > 1e-9:
-                        ramp = np.geomspace(current_gain_lin, next_gain, len(pcm), dtype=np.float64)[:, None]
+                        ramp = np.geomspace(current_gain_lin, next_gain, n_len, dtype=np.float64)[:, None]
                     else:
-                        ramp = np.linspace(current_gain_lin, next_gain, len(pcm), dtype=np.float64)[:, None]
-                    pcm_gained = pcm * ramp
+                        ramp = np.linspace(current_gain_lin, next_gain, n_len, dtype=np.float64)[:, None]
+                    pcm *= ramp
                     current_gain_lin = next_gain
-                else:
-                    pcm_gained = pcm * float(current_gain_lin)
+                elif abs(current_gain_lin - 1.0) > 1e-9:
+                    pcm *= float(current_gain_lin)
 
-                processed, current_amp = apply_micro_fade(pcm_gained, current_amp, target_amp, fade_samples)
-                if len(processed) > 0:
-                    last_frame = processed[-1].copy()
-                raw_bytes = quantize_pcm(processed, out_dtype, rng=None, dither_offset=dither_offset)
-                dither_offset = (dither_offset + len(pcm)) % _TPDF_LEN
+                processed, current_amp = apply_micro_fade(
+                    pcm,
+                    current_amp,
+                    target_amp,
+                    fade_samples,
+                    copy=False,
+                    fade_weights=cached_fade_weights,
+                )
+                if n_len > 0:
+                    last_frame[:] = processed[-1]
+                raw_bytes = quantize_pcm(
+                    processed,
+                    out_dtype,
+                    rng=None,
+                    dither_offset=dither_offset,
+                    scratch_f64=processed,
+                    scratch_f32=f32_scratch,
+                    scratch_i32=i32_scratch,
+                    scratch_i24=i24_scratch,
+                    scratch_i16=i16_scratch,
+                )
+                dither_offset = (dither_offset + n_len) % _TPDF_LEN
                 uf = stream.write(raw_bytes)
                 with self._lock:
                     self._current_amp = current_amp
                     if op_id == self._op_id:
-                        self._played_frames += len(pcm)
+                        self._played_frames += n_len
                         self._last_write_mono = time.monotonic()
                         if uf:
                             self._underflows += 1
@@ -710,15 +830,17 @@ class AudioStreamEngine:
                     return
 
             while not cancel_event.is_set() and op_id == self._op_id:
-                raw = self._read_exact(stdout, chunk_bytes, cancel_event)
-                if not raw:
+                got_bytes = self._read_exact_into(stdout, read_buf, cancel_event)
+                if got_bytes <= 0:
                     break
-                usable = len(raw) - (len(raw) % frame_bytes)
+                usable = got_bytes - (got_bytes % frame_bytes)
                 if usable > 0:
-                    pcm = np.frombuffer(raw[:usable], dtype='<f8').reshape(-1, 2).copy()
-                    if not _emit_chunk(pcm):
+                    n_got = usable // frame_bytes
+                    pcm_view = pcm_scratch[:n_got]
+                    np.copyto(pcm_view, np.frombuffer(read_mv[:usable], dtype='<f8').reshape(-1, 2))
+                    if not _emit_chunk(pcm_view):
                         break
-                if len(raw) < chunk_bytes:
+                if got_bytes < chunk_bytes:
                     break
         except Exception as err:
             if not cancel_event.is_set() and op_id == self._op_id:

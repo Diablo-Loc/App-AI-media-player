@@ -399,6 +399,94 @@ class StreamQuantizerAndFadeTests(unittest.TestCase):
                         if 'ffmpeg' in c.name().lower()]
             self.assertEqual(children, [])
 
+    def test_mid_tread_tpdf_sub_lsb_linearity_zero_alloc_scratch_and_local_fastseek(self):
+        import io
+        import threading
+
+        # 1. AES mid-tread TPDF linearity: -90.00 dBFS (16-bit) & -138.00 dBFS (24-bit) sub-LSB tones
+        #    must recover within 0.15 dB with < 0.01 signal-error correlation (zero truncation dead-zone!).
+        sr = 48000
+        n = 48000
+        t = np.arange(n, dtype=np.float64) / sr
+        window_fn = np.hanning(n)
+
+        amp16 = 10.0 ** (-90.0 / 20.0)
+        sig16 = np.column_stack((amp16 * np.sin(2 * np.pi * 1000.0 * t), amp16 * np.sin(2 * np.pi * 1000.0 * t)))
+        raw16 = quantize_pcm(sig16, 'int16', dither_offset=0)
+        q16 = np.frombuffer(raw16, dtype='<i2').reshape(-1, 2).astype(np.float64) / 32767.0
+        err16 = q16[:, 0] - sig16[:, 0]
+        corr16 = abs(float(np.corrcoef(sig16[:, 0], err16)[0, 1]))
+        noise16_db = float(20.0 * np.log10(np.sqrt(np.mean(err16 ** 2))))
+        rec16_db = float(20.0 * np.log10(max(1e-12, np.abs(np.fft.rfft(q16[:, 0] * window_fn))[1000] / (n / 4.0))))
+        self.assertAlmostEqual(rec16_db, -90.0, delta=0.15)
+        self.assertAlmostEqual(noise16_db, -96.33, delta=0.25)
+        self.assertLess(corr16, 0.01)
+
+        amp24 = 10.0 ** (-138.0 / 20.0)
+        sig24 = np.column_stack((amp24 * np.sin(2 * np.pi * 1000.0 * t), amp24 * np.sin(2 * np.pi * 1000.0 * t)))
+        raw24 = quantize_pcm(sig24, 'int24', dither_offset=0)
+        pad24 = np.zeros((n * 2, 4), dtype=np.uint8)
+        pad24[:, 1:4] = np.frombuffer(raw24, dtype=np.uint8).reshape(-1, 3)
+        q24 = (pad24.view('<i4').reshape(-1, 2).astype(np.float64) / 256.0) / 8388607.0
+        err24 = q24[:, 0] - sig24[:, 0]
+        corr24 = abs(float(np.corrcoef(sig24[:, 0], err24)[0, 1]))
+        noise24_db = float(20.0 * np.log10(np.sqrt(np.mean(err24 ** 2))))
+        rec24_db = float(20.0 * np.log10(max(1e-18, np.abs(np.fft.rfft(q24[:, 0] * window_fn))[1000] / (n / 4.0))))
+        self.assertAlmostEqual(rec24_db, -138.0, delta=0.15)
+        self.assertAlmostEqual(noise24_db, -144.49, delta=0.25)
+        self.assertLess(corr24, 0.01)
+
+        # 2. Scratch-buffer hot-loop path is 100% bit-identical to standalone quantize_pcm across all DAC dtypes
+        src_blk = np.random.default_rng(77).uniform(-0.85, 0.85, (2048, 2))
+        s_f64 = np.empty((2048, 2), dtype=np.float64)
+        s_f32 = np.empty((2048, 2), dtype='<f4')
+        s_i32 = np.empty((2048, 2), dtype='<i4')
+        s_i24 = np.empty((4096, 3), dtype=np.uint8)
+        s_i16 = np.empty((2048, 2), dtype='<i2')
+        for dtype in ('float32', 'int32', 'int24', 'int16'):
+            ref_bytes = quantize_pcm(src_blk, dtype, dither_offset=12345)
+            fast_bytes = quantize_pcm(
+                src_blk,
+                dtype,
+                dither_offset=12345,
+                scratch_f64=s_f64,
+                scratch_f32=s_f32,
+                scratch_i32=s_i32,
+                scratch_i24=s_i24,
+                scratch_i16=s_i16,
+            )
+            self.assertEqual(fast_bytes, ref_bytes, f'Bit mismatch on {dtype}')
+
+        # 3. _read_exact_into handles both readinto-capable streams and read-only mocks cleanly
+        payload = b'0123456789abcdef' * 64
+        buf = bytearray(len(payload))
+        got = AudioStreamEngine._read_exact_into(io.BytesIO(payload), buf, threading.Event())
+        self.assertEqual(got, len(payload))
+        self.assertEqual(bytes(buf), payload)
+
+        class _ReadOnlyPipe:
+            def __init__(self, data: bytes):
+                self._bio = io.BytesIO(data)
+            def read(self, n: int) -> bytes:
+                return self._bio.read(min(37, n))
+
+        buf2 = bytearray(len(payload))
+        got2 = AudioStreamEngine._read_exact_into(_ReadOnlyPipe(payload), buf2, threading.Event())
+        self.assertEqual(got2, len(payload))
+        self.assertEqual(bytes(buf2), payload)
+
+        # 4. Local _spawn_ffmpeg uses -fflags +fastseek only when seeking past 20ms
+        eng = AudioStreamEngine()
+        with patch('subprocess.Popen') as mock_popen:
+            eng._spawn_ffmpeg('song.flac', 0, 0, 'anull', out_sr=48000)
+            cmd0 = mock_popen.call_args[0][0]
+            self.assertNotIn('+fastseek', cmd0)
+
+            eng._spawn_ffmpeg('song.flac', 15000, 0, 'anull', out_sr=48000)
+            cmd_seek = mock_popen.call_args[0][0]
+            self.assertIn('+fastseek', cmd_seek)
+            self.assertLess(cmd_seek.index('+fastseek'), cmd_seek.index('-i'))
+
 
 class ZeroDiskIntegrationTests(unittest.TestCase):
     def test_zero_mkv_writes_legacy_purge_and_source_readonly(self):
