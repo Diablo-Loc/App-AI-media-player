@@ -475,17 +475,18 @@ class StreamQuantizerAndFadeTests(unittest.TestCase):
         self.assertEqual(got2, len(payload))
         self.assertEqual(bytes(buf2), payload)
 
-        # 4. Local _spawn_ffmpeg uses -fflags +fastseek only when seeking past 20ms
+        # 4. Local _spawn_ffmpeg always enables +discardcorrupt and adds +fastseek when seeking past 20ms
         eng = AudioStreamEngine()
         with patch('subprocess.Popen') as mock_popen:
             eng._spawn_ffmpeg('song.flac', 0, 0, 'anull', out_sr=48000)
             cmd0 = mock_popen.call_args[0][0]
-            self.assertNotIn('+fastseek', cmd0)
+            self.assertTrue(any('+discardcorrupt' in arg for arg in cmd0))
+            self.assertFalse(any('+fastseek' in arg for arg in cmd0))
 
             eng._spawn_ffmpeg('song.flac', 15000, 0, 'anull', out_sr=48000)
             cmd_seek = mock_popen.call_args[0][0]
-            self.assertIn('+fastseek', cmd_seek)
-            self.assertLess(cmd_seek.index('+fastseek'), cmd_seek.index('-i'))
+            fflags_idx = next(i for i, arg in enumerate(cmd_seek) if '+fastseek' in arg and '+discardcorrupt' in arg)
+            self.assertLess(fflags_idx, cmd_seek.index('-i'))
 
         # 5. Coherent FFT proves zero nonlinear harmonic distortion (Pure THD < -240 dB) in 64-bit DSP
         f_coh = 750.0  # Exact integer bin 512 in 32768 @ 48kHz
@@ -599,6 +600,26 @@ class StreamQuantizerAndFadeTests(unittest.TestCase):
         arr_51 = np.frombuffer(raw_51, dtype='<f8').reshape(-1, 2)
         self.assertLessEqual(float(np.max(np.abs(arr_51))), 0.81)
         self.assertGreater(float(np.max(np.abs(arr_51))), 0.75)
+
+        # 8. Corrupted NaN/±Inf samples MUST neutralize cleanly to silent 0.0 (ZERO full-scale digital blast!)
+        bad_blk = np.array([[0.25, -0.25], [np.nan, np.inf], [-np.inf, 0.1]], dtype=np.float64)
+        for dt, max_zero_tol in (('float32', 1e-7), ('int32', 2e-9), ('int24', 2e-6), ('int16', 1e-4)):
+            raw_b = quantize_pcm(bad_blk, dt, dither_offset=0)
+            if dt == 'float32':
+                dec_b = np.frombuffer(raw_b, dtype='<f4').reshape(-1, 2).astype(np.float64)
+            elif dt == 'int32':
+                dec_b = np.frombuffer(raw_b, dtype='<i4').reshape(-1, 2).astype(np.float64) / 2147483647.0
+            elif dt == 'int16':
+                dec_b = np.frombuffer(raw_b, dtype='<i2').reshape(-1, 2).astype(np.float64) / 32767.0
+            else:
+                b3 = np.frombuffer(raw_b, dtype=np.uint8).reshape(-1, 3)
+                pad_b = np.zeros((len(b3), 4), dtype=np.uint8)
+                pad_b[:, 1:4] = b3
+                dec_b = (pad_b.view('<i4').reshape(-1, 2).astype(np.float64) / 256.0) / 8388607.0
+            self.assertTrue(np.all(np.isfinite(dec_b)), f'Non-finite leak in {dt}')
+            self.assertLess(abs(float(dec_b[1, 0])), max_zero_tol, f'NaN digital blast in {dt}')
+            self.assertLess(abs(float(dec_b[1, 1])), max_zero_tol, f'+Inf digital blast in {dt}')
+            self.assertLess(abs(float(dec_b[2, 0])), max_zero_tol, f'-Inf digital blast in {dt}')
 
 
 class ZeroDiskIntegrationTests(unittest.TestCase):
