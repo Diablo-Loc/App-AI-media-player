@@ -12,7 +12,7 @@ from control.worker_lifecycle import OwnedProcesses
 from download_core.download_options import ORIGINAL, QUALITIES, build_download_command, download_options
 from download_core.utils import sanitize_folder_name
 from download_core.yt_dlp import ensure_ytdlp_exists
-from paths import project_root, storage_dir
+from paths import asset_dir, project_root, storage_dir
 
 VALID_COOKIE_BROWSERS = ("", "edge", "chrome", "brave", "firefox")
 DEFAULT_UPDATE_COOLDOWN_SEC = 12 * 3600
@@ -129,12 +129,18 @@ def resolve_writable_ytdlp_executable() -> Path:
 def resolve_ffmpeg_dir() -> str:
     """Return directory containing ffmpeg.exe so yt-dlp merges/remuxes cleanly without PATH assumptions."""
     candidates = [
+        asset_dir("bin"),
         project_root() / "bin",
         project_root() / "app_resources" / "bin",
     ]
     if getattr(sys, "frozen", False):
         candidates.insert(0, Path(sys.executable).resolve().parent / "bin")
+    seen: set[str] = set()
     for folder in candidates:
+        key = str(folder).lower()
+        if key in seen:
+            continue
+        seen.add(key)
         if (folder / "ffmpeg.exe").is_file():
             return str(folder)
     return ""
@@ -309,6 +315,10 @@ def _run_ytdlp_update_step(
 ) -> bool:
     if not force and not should_check_ytdlp_update(exe_path=ytdlp_exe, cooldown_sec=cooldown_sec):
         log_signal.emit("ℹ️ Bộ máy yt-dlp đã kiểm tra cập nhật gần đây; bỏ qua bước chờ mạng.")
+        return True
+    if not _dir_is_writable(ytdlp_exe.parent):
+        log_signal.emit("ℹ️ Thư mục chứa yt-dlp chỉ đọc (Program Files); bỏ qua tự cập nhật tại chỗ.")
+        mark_ytdlp_updated()
         return True
 
     status_signal.emit("Đang kiểm tra cập nhật yt-dlp...")

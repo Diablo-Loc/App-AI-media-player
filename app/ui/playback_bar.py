@@ -1,5 +1,6 @@
+import html
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QVBoxLayout, QLabel, QMenu,
-                             QPushButton, QSlider, QWidget, QSizePolicy, QGridLayout)
+                             QPushButton, QSlider, QWidget, QSizePolicy, QGridLayout, QApplication)
 from PySide6.QtCore import Qt, Signal, QEvent, QSize, QPoint
 from .video_info_popup import VideoInfoPopup
 from .icons import button_icon, ACCENT, HEART_COLOR, TEXT, INK
@@ -61,9 +62,15 @@ class OfflineSeekSlider(QSlider):
         b = self._ensure_bubble()
         b.setText(self._fmt_ms(val_ms))
         b.adjustSize()
-        gp = self.mapToGlobal(QPoint(int(round(x)), 0))
+        clamped_x = max(0, min(max(1, self.width()), int(round(x))))
+        gp = self.mapToGlobal(QPoint(clamped_x, 0))
         bx = gp.x() - b.width() // 2
         by = gp.y() - b.height() - 8
+        scr = QApplication.screenAt(gp) or QApplication.primaryScreen()
+        if scr is not None:
+            geo = scr.availableGeometry()
+            bx = max(geo.left() + 4, min(bx, geo.right() - b.width() - 4))
+            by = max(geo.top() + 4, min(by, geo.bottom() - b.height() - 4))
         b.move(bx, by)
         if not b.isVisible():
             b.show()
@@ -116,6 +123,15 @@ class OfflineSeekSlider(QSlider):
 
     def wheelEvent(self, event) -> None:
         event.ignore()
+
+    def keyReleaseEvent(self, event) -> None:
+        super().keyReleaseEvent(event)
+        if event.key() in (
+            Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+            Qt.Key.Key_Home, Qt.Key.Key_End,
+        ) and self.maximum() > self.minimum():
+            self.sliderReleased.emit()
+            self.clicked_seek.emit(self.value())
 
     def cleanup(self) -> None:
         if self._bubble is not None:
@@ -310,6 +326,7 @@ class PlaybackBar(QFrame):
         self.btn_info.setFixedSize(32, 32)
         self.btn_info.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_info.setToolTip("Thông tin chi tiết bài hát")
+        self.btn_info.setEnabled(False)
         
         # 1. Nút Cài đặt Sub
         self.btn_subseting = QPushButton()
@@ -346,6 +363,7 @@ class PlaybackBar(QFrame):
         
         # 4. Nút Fullscreen
         self.btn_fs = QPushButton()
+        self.btn_fs.setCursor(Qt.CursorShape.PointingHandCursor)
         
         extra_layout.addWidget(self.btn_info)
         extra_layout.addWidget(self.btn_subseting)
@@ -445,17 +463,19 @@ class PlaybackBar(QFrame):
         return super().eventFilter(watched, event)
 
     def format_time(self, ms):
-        s = ms // 1000
-        m, s = divmod(s, 60)
-        return f"{m:02d}:{s:02d}"
+        s = max(0, int(ms or 0) // 1000)
+        h, rem = divmod(s, 3600)
+        m, s = divmod(rem, 60)
+        return f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
 
     def _on_slider_moved(self, value):
         if self.time_slider.isSliderDown():
             self.lbl_current_time.setText(self.format_time(value))
 
     def update_play_state(self, is_playing):
+        self._is_playing_visual = bool(is_playing)
         button_icon(self.btn_play, "pause" if is_playing else "play", color=INK)
-        self.btn_play.setToolTip("Tạm dừng" if is_playing else "Phát")
+        self.btn_play.setToolTip(tr_pair("Tạm dừng", "Pause") if is_playing else tr_pair("Phát", "Play"))
 
     def update_position(self, ms, time_str):
         if not self.time_slider.isSliderDown():
@@ -482,23 +502,28 @@ class PlaybackBar(QFrame):
         if self.info_popup.isVisible():
             self.info_popup.update_info(item_data)
         self.mini_video_dock.prepare_media()
-        display_title = title
+        raw_title = str(title or "")
+        display_title = raw_title
         if len(display_title) > 40:
             display_title = display_title[:37] + "..."
 
-        if artist is None: 
+        if artist is None:
             artist = "Unknown Artist"
+        raw_artist = str(artist)
+        safe_title = html.escape(display_title)
+        safe_artist = html.escape(raw_artist)
 
         formatted_text = f"""
             <div style='line-height: 120%;'>
-                <span style='font-size: 14px; font-weight: bold; color: white;'>{display_title}</span><br>
-                <span style='font-size: 11px; color: #b3b3b3;'>{artist}</span>
+                <span style='font-size: 14px; font-weight: bold; color: white;'>{safe_title}</span><br>
+                <span style='font-size: 11px; color: #b3b3b3;'>{safe_artist}</span>
             </div>
         """
         self.lbl_song_info.setText(formatted_text)
-        self.lbl_song_info.setToolTip(f"{title}\nNghệ sĩ: {artist}")
+        self.lbl_song_info.setToolTip(f"{raw_title}\n{tr_pair('Nghệ sĩ', 'Artist')}: {raw_artist}")
         
-        # 🔥 KHI CÓ VIDEO -> BẬT NÚT RELOAD, YÊU THÍCH, PLAYLIST & FULLSCREEN
+        # 🔥 KHI CÓ VIDEO -> BẬT NÚT RELOAD, YÊU THÍCH, PLAYLIST & INFO
+        self.btn_info.setEnabled(item_data is not None)
         self.btn_reload.setEnabled(True)
         self.btn_favorite.setEnabled(True)
         self.btn_add_playlist.setEnabled(True)
@@ -525,6 +550,7 @@ class PlaybackBar(QFrame):
 
     def set_shuffle_visual(self, is_active):
         """Đổi màu nút Shuffle dựa trên trạng thái từ MainWindow"""
+        self._shuffle_active = bool(is_active)
         button_icon(self.btn_shuffle, "shuffle", color=ACCENT if is_active else TEXT)
         self.btn_shuffle.setToolTip(
             tr_pair("Phát ngẫu nhiên: bật", "Shuffle: On")
@@ -551,21 +577,53 @@ class PlaybackBar(QFrame):
     def retranslate_ui(self, lang: str | None = None):
         lg = get_language() if lang is None else lang
         self.set_repeat_visual(getattr(self, "_repeat_mode", "off"))
+        self.set_shuffle_visual(getattr(self, "_shuffle_active", False))
+        self.set_favorite_visual(getattr(self, "_favorite_active", False))
+        self.btn_prev.setToolTip(tr_pair("Bài trước", "Previous track", lg))
+        self.btn_next.setToolTip(tr_pair("Bài tiếp theo", "Next track", lg))
+        is_playing = bool(getattr(self, "_is_playing_visual", False))
+        self.btn_play.setToolTip(tr_pair("Tạm dừng", "Pause", lg) if is_playing else tr_pair("Phát / Tạm dừng", "Play / Pause", lg))
+        self.btn_add_playlist.setToolTip(tr_pair("Thêm vào Playlist", "Add to Playlist", lg))
         self.btn_info.setToolTip(tr_pair("Thông tin chi tiết bài hát", "Media Information", lg))
+        self.btn_subseting.setToolTip(tr_pair("Cài đặt phụ đề", "Subtitle Settings", lg))
+        self.btn_sub.setToolTip(tr_pair("Công cụ khớp & chỉnh sửa phụ đề (Subtitle Tools)", "Subtitle Editor & Sync Tools", lg))
+        self.btn_reload.setToolTip(tr_pair("Tạo lại phụ đề (AI Force)", "Regenerate Subtitles (AI)", lg))
+        self.btn_vol.setToolTip(tr_pair("Âm lượng", "Volume", lg))
+        self.btn_dynamic_island.setToolTip(tr_pair("Chế độ mini player", "Mini Player Mode", lg))
+        is_fs = bool(getattr(self, "_is_fullscreen_visual", False))
+        self.btn_fs.setToolTip(tr_pair("Thoát toàn màn hình", "Exit Fullscreen", lg) if is_fs else tr_pair("Toàn màn hình", "Fullscreen", lg))
+        if self._current_item_data is None and hasattr(self, "lbl_song_info"):
+            t_idle = tr_pair("Chưa có tiêu đề", "No track selected", lg)
+            s_idle = tr_pair("Chọn video để phát", "Choose a media file to play", lg)
+            self.lbl_song_info.setText(
+                f"<div style='line-height: 120%;'>"
+                f"<span style='font-size: 14px; font-weight: bold; color: white;'>{html.escape(t_idle)}</span><br>"
+                f"<span style='font-size: 11px; color: #b3b3b3;'>{html.escape(s_idle)}</span></div>"
+            )
 
     def cleanup(self):
         if hasattr(self, "time_slider") and hasattr(self.time_slider, "cleanup"):
             self.time_slider.cleanup()
+        if hasattr(self, "info_popup") and self.info_popup is not None:
+            try:
+                self.info_popup.hide()
+                self.info_popup.close()
+                self.info_popup.deleteLater()
+            except RuntimeError:
+                pass
 
     def set_favorite_visual(self, is_favorite: bool):
         """Cập nhật biểu tượng trái tim Yêu thích theo bài đang phát"""
+        self._favorite_active = bool(is_favorite)
         button_icon(
             self.btn_favorite,
             "heart-filled" if is_favorite else "heart",
             color=HEART_COLOR if is_favorite else TEXT,
         )
         self.btn_favorite.setToolTip(
-            "Bỏ khỏi Yêu thích" if is_favorite else "Thêm vào Yêu thích"
+            tr_pair("Bỏ khỏi Yêu thích", "Remove from Favorites")
+            if is_favorite
+            else tr_pair("Thêm vào Yêu thích", "Add to Favorites")
         )
 
     def update_volume_icon(self, volume):
@@ -573,8 +631,13 @@ class PlaybackBar(QFrame):
         button_icon(self.btn_vol, name)
 
     def update_fullscreen_icon(self, fullscreen):
+        self._is_fullscreen_visual = bool(fullscreen)
         button_icon(self.btn_fs, "minimize" if fullscreen else "maximize")
-        self.btn_fs.setToolTip("Thoát toàn màn hình" if fullscreen else "Toàn màn hình")
+        self.btn_fs.setToolTip(
+            tr_pair("Thoát toàn màn hình", "Exit Fullscreen")
+            if fullscreen
+            else tr_pair("Toàn màn hình", "Fullscreen")
+        )
             
     def show_video_info_popup(self):
         """Hiển thị hộp thoại thông tin chi tiết bài hát/video."""

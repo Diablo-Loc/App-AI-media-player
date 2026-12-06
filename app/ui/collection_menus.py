@@ -126,7 +126,8 @@ class TextPromptDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.addStretch()
 
-        self.btn_cancel = QPushButton("Hủy")
+        from ui.i18n import tr_pair
+        self.btn_cancel = QPushButton(tr_pair("Hủy", "Cancel"))
         self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cancel.clicked.connect(self.reject)
 
@@ -175,7 +176,8 @@ class ConfirmActionDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.addStretch()
 
-        self.btn_cancel = QPushButton("Hủy")
+        from ui.i18n import tr_pair
+        self.btn_cancel = QPushButton(tr_pair("Hủy", "Cancel"))
         self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cancel.clicked.connect(self.reject)
 
@@ -207,7 +209,8 @@ class AddSongsPickerDialog(QDialog):
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle(f"Thêm bài hát vào “{playlist_name}”")
+        from ui.i18n import tr_pair
+        self.setWindowTitle(tr_pair(f"Thêm bài hát vào “{playlist_name}”", f"Add Tracks to “{playlist_name}”"))
         self.setModal(True)
         self.resize(620, 520)
         self.setStyleSheet(DIALOG_STYLE)
@@ -220,18 +223,18 @@ class AddSongsPickerDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
-        header = QLabel(f"Chọn bài hát để thêm vào Playlist “{playlist_name}”")
+        header = QLabel(tr_pair(f"Chọn bài hát để thêm vào Playlist “{playlist_name}”", f"Select tracks to add to Playlist “{playlist_name}”"))
         header.setStyleSheet("font-size: 15px; font-weight: 700; color: #EDF3FA;")
         layout.addWidget(header)
 
         search_row = QHBoxLayout()
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Tìm nhanh theo tên bài hát hoặc ca sĩ...")
+        self.search_input.setPlaceholderText(tr_pair("Tìm nhanh theo tên bài hát hoặc ca sĩ...", "Search by track title or artist..."))
         self.search_input.addAction(icon("search"), QLineEdit.ActionPosition.LeadingPosition)
         self.search_input.setFixedHeight(38)
         self.search_input.textChanged.connect(self._apply_filter)
 
-        self.chk_select_visible = QCheckBox("Chọn tất cả đang lọc")
+        self.chk_select_visible = QCheckBox(tr_pair("Chọn tất cả đang lọc", "Select all filtered"))
         self.chk_select_visible.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chk_select_visible.setStyleSheet("color: #9AAABC; font-size: 12px;")
         self.chk_select_visible.clicked.connect(self._toggle_select_visible)
@@ -250,16 +253,16 @@ class AddSongsPickerDialog(QDialog):
         layout.addWidget(self.list_widget, 1)
 
         footer = QHBoxLayout()
-        self.lbl_selected = QLabel("Đã chọn: 0 bài")
+        self.lbl_selected = QLabel(tr_pair("Đã chọn: 0 bài", "Selected: 0 track(s)"))
         self.lbl_selected.setStyleSheet("color: #77E0BE; font-size: 13px; font-weight: 600;")
         footer.addWidget(self.lbl_selected)
         footer.addStretch()
 
-        btn_cancel = QPushButton("Đóng")
+        btn_cancel = QPushButton(tr_pair("Đóng", "Close"))
         btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_cancel.clicked.connect(self.reject)
 
-        self.btn_add = QPushButton("Thêm vào Playlist")
+        self.btn_add = QPushButton(tr_pair("Thêm vào Playlist", "Add to Playlist"))
         self.btn_add.setProperty("role", "primary")
         self.btn_add.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_add.setEnabled(False)
@@ -318,8 +321,9 @@ class AddSongsPickerDialog(QDialog):
         self._refresh_count()
 
     def _refresh_count(self) -> None:
+        from ui.i18n import tr_pair
         n = len(self._selected_ids)
-        self.lbl_selected.setText(f"Đã chọn: {n} bài")
+        self.lbl_selected.setText(tr_pair(f"Đã chọn: {n} bài", f"Selected: {n} track(s)"))
         self.btn_add.setEnabled(n > 0)
 
     def selected_items(self) -> List[Any]:
@@ -346,7 +350,8 @@ def populate_add_to_playlist_submenu(
             )
         menu.addSeparator()
 
-    act_new = menu.addAction(icon("plus", ACCENT), "Tạo Playlist mới và thêm bài này...")
+    from ui.i18n import tr_pair
+    act_new = menu.addAction(icon("plus", ACCENT), tr_pair("Tạo Playlist mới và thêm bài này...", "Create new Playlist and add this track..."))
     act_new.triggered.connect(
         lambda _checked=False: _handle_create_and_add(
             parent_widget, store, media_item, on_notify
@@ -363,11 +368,18 @@ def _handle_add_single(
 ) -> None:
     added = store.add_to_playlist(playlist_id, media_item)
     if on_notify:
-        title = getattr(media_item, "title", "Bài hát")
+        from ui.i18n import tr_pair
+        title = getattr(media_item, "title", tr_pair("Bài hát", "Track"))
         if added:
-            on_notify(f"🎶 Đã thêm “{title}” vào Playlist “{playlist_name}”")
+            on_notify(tr_pair(
+                f"🎶 Đã thêm “{title}” vào Playlist “{playlist_name}”",
+                f"🎶 Added “{title}” to Playlist “{playlist_name}”",
+            ))
         else:
-            on_notify(f"ℹ️ “{title}” đã có sẵn trong Playlist “{playlist_name}”")
+            on_notify(tr_pair(
+                f"ℹ️ “{title}” đã có sẵn trong Playlist “{playlist_name}”",
+                f"ℹ️ “{title}” is already in Playlist “{playlist_name}”",
+            ))
 
 
 def _handle_create_and_add(
@@ -376,11 +388,12 @@ def _handle_create_and_add(
     media_item: Any,
     on_notify: Optional[Callable[[str], None]],
 ) -> None:
+    from ui.i18n import tr_pair
     dlg = TextPromptDialog(
-        title="Tạo Playlist mới",
-        label_text="Nhập tên cho Playlist mới của bạn:",
-        placeholder="VD: Nhạc Chill Đêm Khuya, US-UK Hay Nhất...",
-        confirm_label="Tạo & Thêm bài",
+        title=tr_pair("Tạo Playlist mới", "Create New Playlist"),
+        label_text=tr_pair("Nhập tên cho Playlist mới của bạn:", "Enter a name for your new Playlist:"),
+        placeholder=tr_pair("VD: Nhạc Chill Đêm Khuya, US-UK Hay Nhất...", "e.g. Late Night Chill, Best Acoustic..."),
+        confirm_label=tr_pair("Tạo & Thêm bài", "Create & Add"),
         parent=parent_widget,
     )
     if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -388,7 +401,10 @@ def _handle_create_and_add(
         if created:
             store.add_to_playlist(created["id"], media_item)
             if on_notify:
-                on_notify(f"✨ Đã tạo Playlist “{created['name']}” và thêm bài hát")
+                on_notify(tr_pair(
+                    f"✨ Đã tạo Playlist “{created['name']}” và thêm bài hát",
+                    f"✨ Created Playlist “{created['name']}” and added track",
+                ))
 
 
 def show_add_to_playlist_menu(
@@ -419,30 +435,31 @@ def show_media_context_menu(
     menu = QMenu(parent_widget)
     menu.setStyleSheet(MENU_STYLE)
 
+    from ui.i18n import tr_pair
     if on_play is not None:
-        act_play = menu.addAction(icon("play", ACCENT), "Phát ngay")
+        act_play = menu.addAction(icon("play", ACCENT), tr_pair("Phát ngay", "Play Now"))
         act_play.triggered.connect(lambda _c=False: on_play(media_item))
         menu.addSeparator()
 
     if store is not None:
         is_fav = store.is_favorite(getattr(media_item, "id", ""))
-        fav_label = "Bỏ khỏi Yêu thích" if is_fav else "Thêm vào Yêu thích"
+        fav_label = tr_pair("Bỏ khỏi Yêu thích", "Remove from Favorites") if is_fav else tr_pair("Thêm vào Yêu thích", "Add to Favorites")
         fav_icon = icon("heart-filled", HEART_COLOR) if is_fav else icon("heart", TEXT)
         act_fav = menu.addAction(fav_icon, fav_label)
 
         def _toggle_fav() -> None:
             now_fav = store.toggle_favorite(media_item)
             if on_notify:
-                title = getattr(media_item, "title", "Bài hát")
+                title = getattr(media_item, "title", tr_pair("Bài hát", "Track"))
                 on_notify(
-                    f"❤️ Đã thêm “{title}” vào Yêu thích"
+                    tr_pair(f"❤️ Đã thêm “{title}” vào Yêu thích", f"❤️ Added “{title}” to Favorites")
                     if now_fav
-                    else f"💔 Đã bỏ “{title}” khỏi Yêu thích"
+                    else tr_pair(f"💔 Đã bỏ “{title}” khỏi Yêu thích", f"💔 Removed “{title}” from Favorites")
                 )
 
         act_fav.triggered.connect(lambda _c=False: _toggle_fav())
 
-        sub_pl = menu.addMenu(icon("list-music", TEXT), "Thêm vào Playlist")
+        sub_pl = menu.addMenu(icon("list-music", TEXT), tr_pair("Thêm vào Playlist", "Add to Playlist"))
         sub_pl.setStyleSheet(MENU_STYLE)
         populate_add_to_playlist_submenu(
             sub_pl, media_item, store, parent_widget=parent_widget, on_notify=on_notify

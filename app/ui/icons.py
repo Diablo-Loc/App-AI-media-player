@@ -219,14 +219,28 @@ class _VectorEngine(QIconEngine):
     def __init__(self, name, color):
         super().__init__()
         self.name, self.color = name, color
-        source = _svg(name)
+        self._source = _svg(name)
+        # Qt requests Active while pointer hovers; share one renderer for Normal & Active,
+        # and construct Selected/Disabled lazily on first demand (~75% fewer boot QSvgRenderers).
+        normal_renderer = QSvgRenderer(QByteArray(self._source.replace("currentColor", color).encode("utf-8")))
         self.renderers = {
-            mode: QSvgRenderer(QByteArray(source.replace("currentColor", value).encode("utf-8")))
-            # Qt requests Active while the pointer is over a button, including
-            # after switching a toggle OFF. Hover must not impersonate ON.
-            for mode, value in ((QIcon.Mode.Normal, color), (QIcon.Mode.Active, color),
-                                (QIcon.Mode.Selected, ACCENT), (QIcon.Mode.Disabled, "#526173"))
+            QIcon.Mode.Normal: normal_renderer,
+            QIcon.Mode.Active: normal_renderer,
         }
+
+    def _renderer_for(self, mode):
+        renderer = self.renderers.get(mode)
+        if renderer is not None:
+            return renderer
+        if mode == QIcon.Mode.Selected:
+            val = ACCENT
+        elif mode == QIcon.Mode.Disabled:
+            val = "#526173"
+        else:
+            return self.renderers[QIcon.Mode.Normal]
+        renderer = QSvgRenderer(QByteArray(self._source.replace("currentColor", val).encode("utf-8")))
+        self.renderers[mode] = renderer
+        return renderer
 
     def clone(self):
         return _VectorEngine(self.name, self.color)
@@ -236,7 +250,7 @@ class _VectorEngine(QIconEngine):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         side = min(rect.width(), rect.height())
         target = QRectF(rect.x() + (rect.width() - side) / 2, rect.y() + (rect.height() - side) / 2, side, side)
-        self.renderers.get(mode, self.renderers[QIcon.Mode.Normal]).render(painter, target)
+        self._renderer_for(mode).render(painter, target)
         painter.restore()
 
     def pixmap(self, size, mode, state):

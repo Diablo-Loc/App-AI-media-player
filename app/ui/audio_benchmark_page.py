@@ -895,6 +895,7 @@ class AudioBenchmarkPage(QWidget):
         self._worker: AudioBenchmarkWorker | None = None
         self._audition_gen = 0
         self._audition_worker: AuditionPrepWorker | None = None
+        self._live_workers: set = set()
         self._audition_cache_key: tuple | None = None
         self._audition_pair: dict | None = None
         self._last_result: dict | None = None
@@ -1393,7 +1394,8 @@ class AudioBenchmarkPage(QWidget):
         worker = AudioBenchmarkWorker(gen, self._source_path, prof, lufs, cached_info, cached_meas, self)
         worker.finished_ok.connect(self._on_benchmark_done)
         worker.failed.connect(self._on_benchmark_failed)
-        worker.finished.connect(worker.deleteLater)
+        self._live_workers.add(worker)
+        worker.finished.connect(lambda w=worker: (self._live_workers.discard(w), w.deleteLater()))
         self._worker = worker
         worker.start()
 
@@ -1639,7 +1641,8 @@ class AudioBenchmarkPage(QWidget):
         )
         worker.ready.connect(self._on_audition_ready)
         worker.failed.connect(self._on_audition_failed)
-        worker.finished.connect(worker.deleteLater)
+        self._live_workers.add(worker)
+        worker.finished.connect(lambda w=worker: (self._live_workers.discard(w), w.deleteLater()))
         self._audition_worker = worker
         worker.start()
 
@@ -1709,5 +1712,15 @@ class AudioBenchmarkPage(QWidget):
         self._generation += 1
         if self._worker is not None:
             self._worker.stop()
-            self._worker.wait()
             self._worker = None
+        for w in list(self._live_workers):
+            try:
+                if hasattr(w, 'stop'):
+                    w.stop()
+                else:
+                    w.requestInterruption()
+                if w.isRunning():
+                    w.wait(2500)
+            except RuntimeError:
+                pass
+        self._live_workers.clear()

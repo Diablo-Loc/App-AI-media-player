@@ -1,18 +1,18 @@
 'use strict';
 
 const REPO_API = 'https://api.github.com/repos/Diablo-Loc/App-AI-media-player/releases/latest';
-const DEFAULT_VERSION = '6.2.2';
+const DEFAULT_VERSION = '6.3.0';
 
 const I18N = {
   vi: {
-    _title: 'BoTube 6.2 — AI Media Player, Hi-Fi Audio Studio & YouTube Online',
+    _title: 'BoTube 6.3 — AI Media Player, Hi-Fi Audio Studio & YouTube Online',
     skip: 'Chuyển thẳng tới nội dung chính',
     nav_showcase: 'Giao diện',
     nav_features: 'Tính năng',
-    nav_whats_new: 'Điểm mới 6.2',
+    nav_whats_new: 'Điểm mới 6.3',
     nav_install: 'Cài đặt',
     nav_download: 'Tải Windows',
-    hero_badge: 'Phiên bản 6.2.2 · Dành cho Windows 10/11 64-bit',
+    hero_badge: 'Phiên bản 6.3.0 · Dành cho Windows 10/11 64-bit',
     hero_title: 'Trình phát Media AI, Phòng thu Hi-Fi 64-bit & YouTube Online',
     hero_lead:
       'Hội tụ thư viện Offline chuẩn Bit-Pure WASAPI Exclusive và không gian YouTube Online 4K Hi-Fi tách biệt hoàn toàn — kèm Két Cookie mã hóa Windows DPAPI, phụ đề AI Whisper song ngữ, Karaoke từng chữ và xuất video tăng tốc GPU NVIDIA NVENC.',
@@ -21,7 +21,7 @@ const I18N = {
     pill_platform: 'Windows 10 / 11 64-bit',
     pill_dpapi: 'Két Cookie mã hóa Windows DPAPI',
     pill_sha: 'Xác thực SHA-256 & Auto-Update',
-    pill_upgrade: 'Nâng cấp 5.0 / 6.0 / 6.1 → 6.2 giữ 100% dữ liệu',
+    pill_upgrade: 'Nâng cấp 5.0 / 6.0 / 6.1 / 6.2 → 6.3 giữ 100% dữ liệu',
     tab_ui: 'For You & Karaoke',
     tab_yt: 'YouTube Hi-Fi',
     tab_karaoke: 'Mô phỏng AMLL',
@@ -44,7 +44,7 @@ const I18N = {
     stat_nvenc: 'Xuất video kèm phụ đề 4K tăng tốc phần cứng GPU NVIDIA',
     gal_kicker: 'TRẢI NGHIỆM GIAO DIỆN THỰC TẾ',
     gal_heading: 'Mọi không gian nghe nhìn trong một ứng dụng desktop tinh gọn',
-    gal_sub: 'Bấm vào bất kỳ màn hình nào bên dưới để phóng to toàn cảnh giao diện thực tế của BoTube 6.2.',
+    gal_sub: 'Bấm vào bất kỳ màn hình nào bên dưới để phóng to toàn cảnh giao diện thực tế của BoTube 6.3.',
     gal_zoom: 'Phóng to ↗',
     gal1_badge: 'Offline Hi-Fi',
     gal1_title: 'For You · AMLL Karaoke từng chữ & Phiên âm',
@@ -89,10 +89,10 @@ const I18N = {
     f5_desc:
       'Gắn phụ đề + hiệu ứng vào video 16:9 / 9:16 / 4K tăng tốc GPU NVIDIA h264_nvenc, tải yt-dlp giữ nguyên âm thanh gốc, Bộ sưu tập + Smart Resume và cập nhật tự động GitHub Releases chuẩn SHA-256.',
     new_kicker: 'TIẾN HÓA QUA CÁC PHIÊN BẢN',
-    new_heading: 'Có gì mới trên BoTube 6.2?',
+    new_heading: 'Có gì mới trên BoTube 6.3?',
     new_sub:
-      'Máy đang cài BoTube 5.0, 6.0 hoặc 6.1 chỉ cần chạy BoTube_Setup.exe bản 6.2 — trình cài đặt tự nâng cấp gọn gàng và bảo toàn 100% dữ liệu.',
-    table_caption: 'So sánh tính năng giữa BoTube 5.0, 6.0 và 6.2',
+      'Máy đang cài BoTube 5.0, 6.0, 6.1 hoặc 6.2 chỉ cần chạy BoTube_Setup.exe bản 6.3 — trình cài đặt tự nâng cấp gọn gàng và bảo toàn 100% dữ liệu.',
+    table_caption: 'So sánh tính năng giữa BoTube 5.0, 6.0 và 6.3',
     th_area: 'Hạng mục',
     r0_k: 'YouTube Online Hi-Fi',
     r0_v5: 'Chỉ tải về qua yt-dlp',
@@ -119,7 +119,7 @@ const I18N = {
     r6_v6: 'Auto-Updater SHA-256, VI ↔ EN',
     r6_v61: 'Auto-Updater SHA-256 + cập nhật yt-dlp 1-click, nhớ Volume Mixer theo thiết bị, Atomic UTF-8 & dọn Cache an toàn',
     inst_kicker: 'BẮT ĐẦU TRONG 2 PHÚT',
-    inst_heading: 'Cài mới hoặc nâng cấp lên 6.2 chỉ với 3 bước',
+    inst_heading: 'Cài mới hoặc nâng cấp lên 6.3 chỉ với 3 bước',
     s1_title: 'Tải BoTube_Setup.exe',
     s1_desc:
       'Tải bộ cài chính thức từ GitHub Releases. Nếu máy đã cài bản 5.0 hoặc 6.0, chỉ cần chạy trực tiếp bộ cài mới — toàn bộ thư viện, phụ đề và mô hình AI được giữ nguyên 100%.',
@@ -129,21 +129,21 @@ const I18N = {
     s3_title: 'Luôn tự động lên bản mới',
     s3_desc:
       'BoTube tự kiểm tra bản phát hành mới trên GitHub Releases, xác thực chữ ký SHA-256 và nâng cấp chỉ bằng một cú bấm ngay trong ứng dụng.',
-    cta_title: 'Sẵn sàng trải nghiệm BoTube 6.2?',
+    cta_title: 'Sẵn sàng trải nghiệm BoTube 6.3?',
     cta_desc: 'Miễn phí, tối ưu cho Windows 10/11 64-bit — nghe nhạc Hi-Fi Offline & YouTube Online trong một ứng dụng duy nhất.',
-    cta_btn_dl: 'Tải BoTube 6.2 ngay',
+    cta_btn_dl: 'Tải BoTube 6.3 ngay',
     cta_btn_src: 'Xem mã nguồn GitHub',
     footer_copy: 'Trình phát Media AI, Âm thanh Hi-Fi & YouTube Online cho Windows · Phát hành chính thức qua GitHub Releases.',
   },
   en: {
-    _title: 'BoTube 6.2 — AI Media Player, Hi-Fi Audio Studio & YouTube Online',
+    _title: 'BoTube 6.3 — AI Media Player, Hi-Fi Audio Studio & YouTube Online',
     skip: 'Skip to main content',
     nav_showcase: 'Showcase',
     nav_features: 'Features',
-    nav_whats_new: "What's New 6.2",
+    nav_whats_new: "What's New 6.3",
     nav_install: 'Install',
     nav_download: 'Download Windows',
-    hero_badge: 'Release 6.2.2 · Built for Windows 10/11 64-bit',
+    hero_badge: 'Release 6.3.0 · Built for Windows 10/11 64-bit',
     hero_title: 'AI Media Player, 64-bit Hi-Fi Audio Studio & YouTube Online',
     hero_lead:
       'Unites a Bit-Pure WASAPI Exclusive offline library with a fully isolated 4K YouTube Online Hi-Fi Studio — backed by a Windows DPAPI Encrypted Cookie Vault, Whisper bilingual AI subtitles, word-level Karaoke, and NVIDIA NVENC video export.',
@@ -152,7 +152,7 @@ const I18N = {
     pill_platform: 'Windows 10 / 11 64-bit',
     pill_dpapi: 'Windows DPAPI Encrypted Cookie Vault',
     pill_sha: 'SHA-256 Verified Auto-Updater',
-    pill_upgrade: '5.0 / 6.0 / 6.1 → 6.2 upgrade keeps 100% data',
+    pill_upgrade: '5.0 / 6.0 / 6.1 / 6.2 → 6.3 upgrade keeps 100% data',
     tab_ui: 'For You & Karaoke',
     tab_yt: 'YouTube Hi-Fi',
     tab_karaoke: 'AMLL Demo',
@@ -175,7 +175,7 @@ const I18N = {
     stat_nvenc: 'Hardware-accelerated 4K subtitle video burn-in on NVIDIA GPU',
     gal_kicker: 'REAL INTERFACE SHOWCASE',
     gal_heading: 'Every listening & creation workspace in one focused desktop app',
-    gal_sub: 'Click any screen below to inspect the full-resolution BoTube 6.2 desktop interface.',
+    gal_sub: 'Click any screen below to inspect the full-resolution BoTube 6.3 desktop interface.',
     gal_zoom: 'Expand ↗',
     gal1_badge: 'Offline Hi-Fi',
     gal1_title: 'For You · Word-Level AMLL Karaoke & Phonetics',
@@ -220,10 +220,10 @@ const I18N = {
     f5_desc:
       'Hardware-accelerated NVIDIA h264_nvenc subtitle burn-in (16:9 / 9:16 / 4K), native-quality yt-dlp downloads, Smart Resume Collections, and one-click SHA-256 verified GitHub Releases updates.',
     new_kicker: 'RELEASE EVOLUTION',
-    new_heading: "What's new in BoTube 6.2?",
+    new_heading: "What's new in BoTube 6.3?",
     new_sub:
-      'Existing BoTube 5.0, 6.0, and 6.1 users simply run the 6.2 BoTube_Setup.exe — Inno Setup upgrades cleanly in-place while preserving 100% of your media library, subtitles, and AI models.',
-    table_caption: 'Comparison of capabilities across BoTube 5.0, 6.0, and 6.2',
+      'Existing BoTube 5.0, 6.0, 6.1, and 6.2 users simply run the 6.3 BoTube_Setup.exe — Inno Setup upgrades cleanly in-place while preserving 100% of your media library, subtitles, and AI models.',
+    table_caption: 'Comparison of capabilities across BoTube 5.0, 6.0, and 6.3',
     th_area: 'Capability',
     r0_k: 'YouTube Online Hi-Fi',
     r0_v5: 'Download-only via yt-dlp',
@@ -250,7 +250,7 @@ const I18N = {
     r6_v6: 'SHA-256 Auto-Updater, VI ↔ EN',
     r6_v61: 'SHA-256 Auto-Updater + 1-click yt-dlp updater, per-device Mixer memory, Atomic UTF-8 & Safe Cache Cleaner',
     inst_kicker: 'UP AND RUNNING IN 2 MINUTES',
-    inst_heading: 'Fresh install or seamless upgrade to 6.2 in 3 steps',
+    inst_heading: 'Fresh install or seamless upgrade to 6.3 in 3 steps',
     s1_title: 'Download BoTube_Setup.exe',
     s1_desc:
       'Grab the official Windows installer from GitHub Releases. If BoTube 5.0 or 6.0 is already installed, run the new installer directly — your library, subtitles, and AI models remain untouched.',
@@ -260,9 +260,9 @@ const I18N = {
     s3_title: 'Stay Up to Date Automatically',
     s3_desc:
       'BoTube checks GitHub Releases automatically, verifies SHA-256 digests, and installs future updates cleanly in-place with one click.',
-    cta_title: 'Ready for BoTube 6.2?',
+    cta_title: 'Ready for BoTube 6.3?',
     cta_desc: 'Free, built for 64-bit Windows 10/11 — Offline Hi-Fi Library & YouTube Online unified in one player.',
-    cta_btn_dl: 'Download BoTube 6.2 Now',
+    cta_btn_dl: 'Download BoTube 6.3 Now',
     cta_btn_src: 'Browse Source on GitHub',
     footer_copy: 'AI Media Player, Hi-Fi Audio Studio & YouTube Online for Windows · Distributed officially via GitHub Releases.',
   },

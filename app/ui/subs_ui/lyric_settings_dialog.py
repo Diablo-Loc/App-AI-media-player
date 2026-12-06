@@ -1,6 +1,6 @@
 import re
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QPushButton, QLabel,
+    QApplication, QDialog, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QPushButton, QLabel,
     QTabWidget, QWidget, QTableView, QHeaderView, QComboBox, QProgressBar,
     QAbstractItemView, QStyledItemDelegate, QLineEdit
 )
@@ -79,12 +79,30 @@ class SubtitleToolsDialog(SubtitleToolsDialogLogic, QDialog):
 
         self.on_reload_clicked()
 
+    def _shortcut_undo(self):
+        fw = QApplication.focusWidget()
+        if fw is self.editor_orig or isinstance(fw, QLineEdit):
+            if hasattr(fw, "undo"):
+                fw.undo()
+            return
+        if hasattr(self, "undo_stack") and self.undo_stack.canUndo():
+            self.undo_stack.undo()
+
+    def _shortcut_redo(self):
+        fw = QApplication.focusWidget()
+        if fw is self.editor_orig or isinstance(fw, QLineEdit):
+            if hasattr(fw, "redo"):
+                fw.redo()
+            return
+        if hasattr(self, "undo_stack") and self.undo_stack.canRedo():
+            self.undo_stack.redo()
+
     def init_shortcuts(self):
         QShortcut(QKeySequence("Ctrl+S"), self, self.save_subtitle_content)
         QShortcut(QKeySequence("Ctrl+V"), self, self._handle_paste_shortcut)
         try:
-            QShortcut(QKeySequence.Undo, self, lambda: self.undo_stack.undo())
-            QShortcut(QKeySequence.Redo, self, lambda: self.undo_stack.redo())
+            QShortcut(QKeySequence.Undo, self, self._shortcut_undo)
+            QShortcut(QKeySequence.Redo, self, self._shortcut_redo)
         except Exception:
             pass
 
@@ -221,7 +239,6 @@ class SubtitleToolsDialog(SubtitleToolsDialogLogic, QDialog):
         self.btn_undo.setToolTip("Hoàn tác thao tác (Ctrl+Z)")
         self.btn_undo.setEnabled(False)
         self.btn_undo.clicked.connect(self.undo_stack.undo)
-        self.btn_undo.setShortcut(QKeySequence.Undo)
         btn_layout.addWidget(self.btn_undo)
 
         self.btn_redo = QPushButton("Redo")
@@ -230,7 +247,6 @@ class SubtitleToolsDialog(SubtitleToolsDialogLogic, QDialog):
         self.btn_redo.setToolTip("Làm lại thao tác (Ctrl+Y)")
         self.btn_redo.setEnabled(False)
         self.btn_redo.clicked.connect(self.undo_stack.redo)
-        self.btn_redo.setShortcut(QKeySequence.Redo)
         btn_layout.addWidget(self.btn_redo)
 
         btn_reload = QPushButton("Nạp lại")
@@ -271,7 +287,6 @@ class SubtitleToolsDialog(SubtitleToolsDialogLogic, QDialog):
         self.btn_save = QPushButton("Lưu (Ctrl+S)")
         button_icon(self.btn_save, "save", "Lưu và cập nhật (Ctrl+S)", color=INK, icon_only=False)
         self.btn_save.setObjectName("primaryButton")
-        self.btn_save.setShortcut(QKeySequence("Ctrl+S"))
         self.btn_save.clicked.connect(self.save_subtitle_content)
         btn_layout.addWidget(self.btn_save)
 
@@ -298,10 +313,19 @@ class SubtitleToolsDialog(SubtitleToolsDialogLogic, QDialog):
             return
 
         try:
+            from ui.i18n import tr_pair
             if getattr(self, 'btn_undo', None):
-                self.btn_undo.setToolTip("Hoàn tác thao tác (Ctrl+Z)" if can_undo else "Không có thao tác để hoàn tác")
+                self.btn_undo.setToolTip(
+                    tr_pair("Hoàn tác thao tác (Ctrl+Z)", "Undo (Ctrl+Z)")
+                    if can_undo
+                    else tr_pair("Không có thao tác để hoàn tác", "Nothing to undo")
+                )
             if getattr(self, 'btn_redo', None):
-                self.btn_redo.setToolTip("Làm lại thao tác (Ctrl+Y)" if can_redo else "Không có thao tác để làm lại")
+                self.btn_redo.setToolTip(
+                    tr_pair("Làm lại thao tác (Ctrl+Y)", "Redo (Ctrl+Y)")
+                    if can_redo
+                    else tr_pair("Không có thao tác để làm lại", "Nothing to redo")
+                )
         except Exception:
             # Avoid propagating UI errors when widgets are being destroyed
             pass

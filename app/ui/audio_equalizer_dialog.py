@@ -271,12 +271,14 @@ class StudioEqualizerDialog(QDialog):
         self.btn_mode_geq = QPushButton('10 dải')
         self.btn_mode_geq.setObjectName('eqModeBtn')
         self.btn_mode_geq.setFixedHeight(30)
+        self.btn_mode_geq.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mode_geq.setProperty('peqModeActive', True)
         hdr.addWidget(self.btn_mode_geq)
 
         self.btn_mode_peq = QPushButton('PEQ')
         self.btn_mode_peq.setObjectName('eqModeBtn')
         self.btn_mode_peq.setFixedHeight(30)
+        self.btn_mode_peq.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mode_peq.setProperty('peqModeActive', False)
         self.btn_mode_peq.setToolTip('Parametric EQ chuẩn Squiglink / Oratory1990 (Fc + Q + PK/LS/HS)')
         hdr.addWidget(self.btn_mode_peq)
@@ -289,12 +291,14 @@ class StudioEqualizerDialog(QDialog):
         self.btn_save_preset = QPushButton()
         self.btn_save_preset.setObjectName('toolIconBtn')
         self.btn_save_preset.setFixedSize(32, 32)
+        self.btn_save_preset.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_save_preset, 'plus', 'Lưu mẫu mới', color=TEXT, size=15, icon_only=True)
         hdr.addWidget(self.btn_save_preset)
 
         self.btn_delete_preset = QPushButton()
         self.btn_delete_preset.setObjectName('toolIconBtn')
         self.btn_delete_preset.setFixedSize(32, 32)
+        self.btn_delete_preset.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_delete_preset, 'trash', 'Xóa mẫu đang chọn', color=MUTED, size=15, icon_only=True)
         hdr.addWidget(self.btn_delete_preset)
 
@@ -309,18 +313,21 @@ class StudioEqualizerDialog(QDialog):
         self.btn_ab.setObjectName('abCompareBtn')
         self.btn_ab.setFixedHeight(32)
         self.btn_ab.setMinimumWidth(52)
+        self.btn_ab.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ab.setToolTip('Nhấn giữ để so sánh với âm gốc')
         hdr.addWidget(self.btn_ab)
 
         self.btn_reset = QPushButton()
         self.btn_reset.setObjectName('toolIconBtn')
         self.btn_reset.setFixedSize(32, 32)
+        self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_reset, 'rotate-ccw', 'Đặt lại 0 dB', color=MUTED, size=15, icon_only=True)
         hdr.addWidget(self.btn_reset)
 
         self.btn_apo_menu = QPushButton()
         self.btn_apo_menu.setObjectName('toolIconBtn')
         self.btn_apo_menu.setFixedSize(32, 32)
+        self.btn_apo_menu.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_apo_menu, 'menu', 'Nhập / Xuất Equalizer APO', color=MUTED, size=15, icon_only=True)
         apo_menu = QMenu(self.btn_apo_menu)
         self.act_open_txt = apo_menu.addAction('Mở file .txt…')
@@ -395,11 +402,13 @@ class StudioEqualizerDialog(QDialog):
         self.btn_add_peq = QPushButton('+ Thêm dải')
         self.btn_add_peq.setObjectName('peqSmallBtn')
         self.btn_add_peq.setFixedHeight(26)
+        self.btn_add_peq.setCursor(Qt.CursorShape.PointingHandCursor)
         peq_bar.addWidget(self.btn_add_peq)
 
         self.btn_clear_peq = QPushButton('Xóa PEQ')
         self.btn_clear_peq.setObjectName('peqSmallBtn')
         self.btn_clear_peq.setFixedHeight(26)
+        self.btn_clear_peq.setCursor(Qt.CursorShape.PointingHandCursor)
         peq_bar.addWidget(self.btn_clear_peq)
         peq_v.addLayout(peq_bar)
 
@@ -492,7 +501,10 @@ class StudioEqualizerDialog(QDialog):
         sld.setValue(0)
         sld.setMinimumWidth(104)
         if tip:
-            sld.setToolTip(f'{tip} · Nhấp đúp hoặc chuột phải để về 0')
+            from ui.i18n import tr_pair
+            sld.setToolTip(
+                tr_pair(f'{tip} · Nhấp đúp hoặc chuột phải để về 0', f'{tip} · Double-click or right-click to reset to 0')
+            )
         col.addLayout(top)
         col.addWidget(sld)
         parent_layout.addLayout(col, stretch=1)
@@ -568,8 +580,9 @@ class StudioEqualizerDialog(QDialog):
             self._emit_now()
 
     def _update_peq_header(self):
+        from ui.i18n import tr_pair
         n = len(self._peq_rows)
-        self.lbl_peq_count.setText(f'{n}/{MAX_PEQ_FILTERS} dải PEQ')
+        self.lbl_peq_count.setText(tr_pair(f'{n}/{MAX_PEQ_FILTERS} dải PEQ', f'{n}/{MAX_PEQ_FILTERS} PEQ bands'))
         self.btn_add_peq.setEnabled(n < MAX_PEQ_FILTERS)
         self.btn_clear_peq.setEnabled(n > 0)
 
@@ -617,6 +630,7 @@ class StudioEqualizerDialog(QDialog):
         btn_del = QPushButton('×')
         btn_del.setObjectName('peqDelBtn')
         btn_del.setFixedSize(26, 26)
+        btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
 
         row_l.addWidget(cb_kind)
         row_l.addWidget(sp_freq, stretch=1)
@@ -633,6 +647,8 @@ class StudioEqualizerDialog(QDialog):
 
         insert_at = max(0, self.peq_rows_layout.count() - 1)
         self.peq_rows_layout.insertWidget(insert_at, row_w)
+        from ui.wheel_guard import install_wheel_guard
+        install_wheel_guard(row_w)
         self._peq_rows.append(entry)
         self._update_peq_header()
 
@@ -923,17 +939,19 @@ class StudioEqualizerDialog(QDialog):
                 self._refresh_readouts()
 
     def copy_apo_to_clipboard(self):
+        from ui.i18n import tr_pair
         prof = AudioProfile.from_dict(self.current_eq_dict())
         txt = export_apo_text(prof)
         cb = QApplication.clipboard()
         if cb is not None:
             cb.setText(txt)
-        self._show_toast('Đã chép APO')
+        self._show_toast(tr_pair('Đã chép APO', 'Copied APO'))
 
     def apply_apo_text(self, text: str) -> bool:
+        from ui.i18n import tr_pair
         parsed = parse_apo_text(text)
         if parsed is None:
-            self._show_toast('Không đọc được định dạng APO')
+            self._show_toast(tr_pair('Không đọc được định dạng APO', 'Could not parse APO format'))
             return False
         peq = normalize_peq_filters(parsed.get('eq_peq_filters'))
         self._syncing = True
@@ -951,7 +969,11 @@ class StudioEqualizerDialog(QDialog):
         self._refresh_readouts()
         self._emit_timer.stop()
         self._emit_now()
-        self._show_toast(f'Đã nhập PEQ ({len(peq)} dải)' if peq else 'Đã nhập APO')
+        self._show_toast(
+            tr_pair(f'Đã nhập PEQ ({len(peq)} dải)', f'Imported PEQ ({len(peq)} bands)')
+            if peq
+            else tr_pair('Đã nhập APO', 'Imported APO')
+        )
         return True
 
     def paste_apo_from_clipboard(self):
@@ -961,12 +983,13 @@ class StudioEqualizerDialog(QDialog):
     def start_ab_compare(self):
         if self._ab_holding or not self.enable_cb.isChecked():
             return
+        from ui.i18n import tr_pair
         self._ab_holding = True
         self.btn_ab.setProperty('abActive', True)
         self.btn_ab.style().unpolish(self.btn_ab)
         self.btn_ab.style().polish(self.btn_ab)
-        self.btn_ab.setText('Gốc')
-        self._show_toast('Đang nghe âm gốc', persistent=True)
+        self.btn_ab.setText(tr_pair('Gốc', 'Orig'))
+        self._show_toast(tr_pair('Đang nghe âm gốc', 'Listening to original'), persistent=True)
         self._emit_timer.stop()
         cur = self.current_eq_dict()
         self.canvas.set_profile(replace(AudioProfile.from_dict(cur), eq_enabled=False))
@@ -992,42 +1015,53 @@ class StudioEqualizerDialog(QDialog):
         self.eq_changed.emit(self.current_eq_dict())
 
     def import_apo_file(self, path) -> bool:
+        from ui.i18n import tr_pair
         try:
             text = Path(path).read_text(encoding='utf-8-sig')
         except OSError:
-            self._show_toast('Không mở được file .txt')
+            self._show_toast(tr_pair('Không mở được file .txt', 'Could not open .txt file'))
             return False
         ok = self.apply_apo_text(text)
         if ok:
-            self._show_toast(f'Đã nạp {Path(path).name}')
+            self._show_toast(tr_pair(f'Đã nạp {Path(path).name}', f'Loaded {Path(path).name}'))
         return ok
 
     def export_apo_file(self, path) -> bool:
+        from ui.i18n import tr_pair
         try:
             prof = AudioProfile.from_dict(self.current_eq_dict())
             target = Path(path)
             atomic_bytes(target, (export_apo_text(prof) + '\n').encode('utf-8'))
-            self._show_toast(f'Đã lưu {target.name}')
+            self._show_toast(tr_pair(f'Đã lưu {target.name}', f'Saved {target.name}'))
             return True
         except OSError:
-            self._show_toast('Không lưu được file .txt')
+            self._show_toast(tr_pair('Không lưu được file .txt', 'Could not save .txt file'))
             return False
 
     def open_apo_file_dialog(self):
+        from ui.i18n import tr_pair
         path, _ = QFileDialog.getOpenFileName(
-            self, 'Mở cấu hình Equalizer APO (.txt)', '', 'Equalizer APO (*.txt);;All Files (*)'
+            self,
+            tr_pair('Mở cấu hình Equalizer APO (.txt)', 'Open Equalizer APO Profile (.txt)'),
+            '',
+            'Equalizer APO (*.txt);;All Files (*)',
         )
         if path:
             self.import_apo_file(path)
 
     def save_apo_file_dialog(self):
+        from ui.i18n import tr_pair
         path, _ = QFileDialog.getSaveFileName(
-            self, 'Lưu cấu hình Equalizer APO (.txt)', 'botube-eq.txt', 'Equalizer APO (*.txt);;All Files (*)'
+            self,
+            tr_pair('Lưu cấu hình Equalizer APO (.txt)', 'Save Equalizer APO Profile (.txt)'),
+            'botube-eq.txt',
+            'Equalizer APO (*.txt);;All Files (*)',
         )
         if path:
             self.export_apo_file(path)
 
     def reset_flat(self):
+        from ui.i18n import tr_pair
         self._syncing = True
         try:
             self.preamp_slider.setValue(0)
@@ -1043,7 +1077,7 @@ class StudioEqualizerDialog(QDialog):
         self._refresh_readouts()
         self._emit_timer.stop()
         self._emit_now()
-        self._show_toast('Đã đặt lại 0 dB')
+        self._show_toast(tr_pair('Đã đặt lại 0 dB', 'Reset to 0 dB'))
 
     def hideEvent(self, event):
         self.stop_ab_compare()

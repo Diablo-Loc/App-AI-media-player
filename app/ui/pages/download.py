@@ -21,25 +21,22 @@ class SmartLinkPasteTextEdit(QTextEdit):
     def insertFromMimeData(self, source):
         if source.hasText():
             raw_text = source.text()
-            # Tách và làm sạch link
             parts = raw_text.split()
             clean_links = [p.strip() for p in parts if p.strip()]
-            
             if not clean_links:
                 return
 
             processed_text = "\n".join(clean_links)
-            current_content = self.toPlainText().strip()
-            
-            if current_content:
-                # Thêm dòng mới nếu đã có dữ liệu
+            cursor = self.textCursor()
+            if cursor.hasSelection():
+                cursor.insertText(processed_text)
+                self.setTextCursor(cursor)
+            elif self.toPlainText().strip():
                 self.append(processed_text)
+                self.moveCursor(QTextCursor.End)
             else:
                 self.setPlainText(processed_text)
-                
-            # --- SỬA DÒNG LỖI Ở ĐÂY ---
-            self.moveCursor(QTextCursor.End) 
-            # --------------------------
+                self.moveCursor(QTextCursor.End)
         else:
             super().insertFromMimeData(source)
             
@@ -261,28 +258,33 @@ class DownloadPage(QWidget):
                 
         # 1. Nút Lấy tên (Xanh dương đậm / Tối)
         self.btn_get_name = QPushButton("Lấy tên")
-        self.btn_get_name.setFixedSize(90, 35)
+        self.btn_get_name.setFixedHeight(35)
+        self.btn_get_name.setMinimumWidth(90)
         self.btn_get_name.setCursor(Qt.CursorShape.PointingHandCursor)
         
         # 2. Nút Bắt đầu (Trắng)
         self.btn_start = QPushButton("Bắt đầu")
-        self.btn_start.setFixedSize(90, 35)
+        self.btn_start.setFixedHeight(35)
+        self.btn_start.setMinimumWidth(90)
         self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
         
         # 3. Nút Dừng (Đỏ) - Mặc định ẩn/disable khi chưa tải
         self.btn_stop = QPushButton("Dừng")
-        self.btn_stop.setFixedSize(90, 35)
+        self.btn_stop.setFixedHeight(35)
+        self.btn_stop.setMinimumWidth(90)
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_stop.setEnabled(False) 
 
         # 4. Nút Clear (Xám)
         self.btn_clear = QPushButton("Clear")
-        self.btn_clear.setFixedSize(90, 35)
+        self.btn_clear.setFixedHeight(35)
+        self.btn_clear.setMinimumWidth(90)
         self.btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         
         # 5. Nút Cập nhật (Xanh lá - Chỉ hiện/enable khi tải xong)
         self.btn_refresh_all = QPushButton("Cập nhật")
-        self.btn_refresh_all.setFixedSize(90, 35)
+        self.btn_refresh_all.setFixedHeight(35)
+        self.btn_refresh_all.setMinimumWidth(90)
         self.btn_refresh_all.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh_all.setEnabled(False) # Mặc định khóa
         
@@ -328,6 +330,8 @@ class DownloadPage(QWidget):
         super().resizeEvent(event)
         if hasattr(self, "_compact_layout"):
             self._arrange_controls(event.size().width())
+        if hasattr(self, "setting_menu") and self.setting_menu.isVisible():
+            self._reposition_settings_menu()
 
     def _arrange_controls(self, width):
         compact = width < 850
@@ -375,7 +379,7 @@ class DownloadPage(QWidget):
     def update_link_count(self):
         """ Tự động đếm số lượng link khi người dùng dán vào txt_links """
         links_text = self.txt_links.toPlainText().strip()
-        links = links_text.split()
+        links = [ln.strip() for ln in links_text.splitlines() if ln.strip()]
         count = len(links)
         
         if count == 0:
@@ -404,15 +408,17 @@ class DownloadPage(QWidget):
                 QComboBox { background-color: #282828; color: white; border: 1px solid #555; border-radius: 4px; }
                 QLineEdit { background-color: transparent; color: white; }
             """)
-            self.lbl_status.setText("Chế độ: Lưu theo đường dẫn tùy chỉnh.")
+            from ui.i18n import tr_pair
+            self.lbl_status.setText(tr_pair("Chế độ: Lưu theo đường dẫn tùy chỉnh.", "Mode: Save to custom folder."))
         else:
             self.combo_path.setEnabled(False)
-            self.btn_browse.setEnabled(False)
+            self.btn_browse.setEnabled(True)
             self.combo_path.setStyleSheet("""
                 QComboBox { background-color: #121212; color: #555; border: 1px solid #333; border-radius: 4px; }
                 QLineEdit { background-color: transparent; color: #555; }
             """)
-            self.lbl_status.setText("Chế độ: Lưu tại thư mục của App.")
+            from ui.i18n import tr_pair
+            self.lbl_status.setText(tr_pair("Chế độ: Lưu tại thư mục của App.", "Mode: Save to App folder."))
 
     def clear_inputs(self):
         # Reset bằng chuỗi rỗng để xóa sạch vết tích HTML cũ
@@ -421,20 +427,25 @@ class DownloadPage(QWidget):
         
         self.progress_bar.setValue(0)
         self.fail_bar.setValue(0)
-        self.lbl_status.setText("Đã dọn dẹp sẵn sàng.")
+        from ui.i18n import tr_pair
+        self.lbl_status.setText(tr_pair("Đã dọn dẹp sẵn sàng.", "Cleared and ready."))
         self.lbl_status.setStyleSheet("color: #1DB954; font-size: 14px; font-weight: bold;")
 
     def start_download(self):
+        from ui.i18n import tr_pair
         links = [line.strip() for line in self.txt_links.toPlainText().split('\n') if line.strip()]
         names = [line.strip() for line in self.txt_names.toPlainText().split('\n') if line.strip()]
 
         if not links or not names:
-            self.lbl_status.setText("Lỗi: Vui lòng nhập link và tên video!")
+            self.lbl_status.setText(tr_pair("Lỗi: Vui lòng nhập link và tên video!", "Error: Please enter video links and names!"))
             self.lbl_status.setStyleSheet("color: #E22134; font-size: 14px; font-weight: bold;") 
             return
             
         if len(links) != len(names):
-            self.lbl_status.setText(f"Lỗi: Số link ({len(links)}) và số tên ({len(names)}) không khớp!")
+            self.lbl_status.setText(tr_pair(
+                f"Lỗi: Số link ({len(links)}) và số tên ({len(names)}) không khớp!",
+                f"Error: Number of links ({len(links)}) and names ({len(names)}) do not match!",
+            ))
             self.lbl_status.setStyleSheet("color: #E22134; font-size: 14px; font-weight: bold;")
             return
 
@@ -444,14 +455,14 @@ class DownloadPage(QWidget):
             # Chế độ bật tích xanh: Lấy đường dẫn từ ComboBox
             save_path = self.combo_path.currentText().strip()
             if not save_path:
-                self.lbl_status.setText("Lỗi: Vui lòng nhập đường dẫn thư mục!")
+                self.lbl_status.setText(tr_pair("Lỗi: Vui lòng nhập đường dẫn thư mục!", "Error: Please enter a folder path!"))
                 self.lbl_status.setStyleSheet("color: #E22134; font-size: 14px; font-weight: bold;")
                 return
             if not os.path.exists(save_path):
                 try:
                     os.makedirs(save_path)
                 except:
-                    self.lbl_status.setText("Lỗi: Đường dẫn không hợp lệ!")
+                    self.lbl_status.setText(tr_pair("Lỗi: Đường dẫn không hợp lệ!", "Error: Invalid folder path!"))
                     self.lbl_status.setStyleSheet("color: #E22134; font-size: 14px; font-weight: bold;")
                     return
         else:
@@ -463,7 +474,10 @@ class DownloadPage(QWidget):
 
             # Kiểm tra xem app đã từng chọn thư mục gốc chưa (nếu trống hoặc thư mục bị xóa mất)
             if not save_path or not os.path.exists(save_path):
-                self.lbl_status.setText("Lỗi: Chưa có thư mục gốc! Hãy qua tab video chọn thư mục trước.")
+                self.lbl_status.setText(tr_pair(
+                    "Lỗi: Chưa có thư mục gốc! Hãy qua tab video chọn thư mục trước.",
+                    "Error: No root folder set! Please select a media folder first.",
+                ))
                 self.lbl_status.setStyleSheet("color: #E22134; font-size: 14px; font-weight: bold;")
                 return
 
@@ -473,7 +487,7 @@ class DownloadPage(QWidget):
         self.btn_get_name.setEnabled(False) # Khóa nút lấy tên khi đang tải
         self.btn_clear.setEnabled(False)    # Khóa nút clear
         self.btn_stop.setEnabled(True)
-        self.btn_start.setText("Đang tải...")
+        self.btn_start.setText(tr_pair("Đang tải...", "Downloading..."))
         self.progress_bar.setValue(0)
         self.fail_bar.setValue(0)
         self.download_thread = DownloadWorker(links, names, save_path, self.full_config)
@@ -502,18 +516,23 @@ class DownloadPage(QWidget):
         self.lbl_status.setText(text)
 
     def download_finished(self, success_count):
+        from ui.i18n import tr_pair
         self.btn_start.setEnabled(True)
         self.btn_get_name.setEnabled(True) # Mở lại
         self.btn_clear.setEnabled(True)    # Mở lại
         self.btn_stop.setEnabled(False)    # Khóa lại nút Dừng
-        self.btn_start.setText("Bắt đầu")
-        self.lbl_status.setText(f"🎉 Hoàn tất! Tải thành công {success_count} video.")
+        self.btn_start.setText(tr_pair("Bắt đầu", "Start Download"))
+        self.lbl_status.setText(tr_pair(
+            f"🎉 Hoàn tất! Tải thành công {success_count} video.",
+            f"🎉 Done! Successfully downloaded {success_count} video(s).",
+        ))
         self.btn_refresh_all.setEnabled(True)
         
     def stop_download(self):
         if self.download_thread and self.download_thread.isRunning():
+            from ui.i18n import tr_pair
             self.download_thread.stop() # Gọi lệnh dừng bên worker
-            self.lbl_status.setText("Đang hủy quá trình tải...")
+            self.lbl_status.setText(tr_pair("Đang hủy quá trình tải...", "Cancelling download..."))
             self.lbl_status.setStyleSheet("color: #E22134; font-size: 14px; font-weight: bold;")
             self.btn_stop.setEnabled(False) # Ấn 1 lần là khóa tránh spam
             self.btn_refresh_all.setEnabled(True)
@@ -521,8 +540,9 @@ class DownloadPage(QWidget):
     def parse_live_log(self, text):
         """Hàm này lọc log từ yt-dlp để chỉ in ra các dòng chứa % và tốc độ"""
         if "[download]" in text and "%" in text:
+            from ui.i18n import tr_pair
             # text gốc của yt-dlp thường là: [download]  15.3% of 10.00MiB at 3.00MiB/s ETA 00:05
-            clean_text = text.replace("[download]", "⏬ Tốc độ:").strip()
+            clean_text = text.replace("[download]", tr_pair("⏬ Tốc độ:", "⏬ Speed:")).strip()
             self.lbl_status.setText(clean_text)
             self.lbl_status.setStyleSheet("color: #00FFFF; font-size: 13px; font-weight: bold; font-family: Consolas;")
         elif "Đang cập nhật" in text or "Cập nhật" in text:
@@ -539,21 +559,23 @@ class DownloadPage(QWidget):
         self.full_config = self.load_full_config()
 
     def trigger_manual_refresh(self):
+        from ui.i18n import tr_pair
         self.manual_refresh_signal.emit()
         self.btn_refresh_all.setEnabled(False) # Bấm xong thì khóa lại
-        self.lbl_status.setText("🔄 Đã cập nhật danh sách video mới.")
+        self.lbl_status.setText(tr_pair("🔄 Đã cập nhật danh sách video mới.", "🔄 Library list refreshed."))
           
     def get_video_names(self):
+        from ui.i18n import tr_pair
         links_text = self.txt_links.toPlainText().strip()
         if not links_text:
-            self.lbl_status.setText("Lỗi: Vui lòng dán link trước khi lấy tên!")
+            self.lbl_status.setText(tr_pair("Lỗi: Vui lòng dán link trước khi lấy tên!", "Error: Please paste links before fetching titles!"))
             self.lbl_status.setStyleSheet("color: #E22134; font-weight: bold;")
             return
 
         links = [line.strip() for line in links_text.split('\n') if line.strip()]
         
         self.btn_get_name.setEnabled(False)
-        self.btn_get_name.setText("Đang chạy...") # Đổi tên cho bao quát cả việc update
+        self.btn_get_name.setText(tr_pair("Đang chạy...", "Fetching...")) # Đổi tên cho bao quát cả việc update
         self.txt_names.clear() 
         
         self.title_thread = GetTitleWorker(links)
@@ -579,21 +601,34 @@ class DownloadPage(QWidget):
         self._worker_owner.shutdown()
 
     def get_names_finished(self):
+        from ui.i18n import tr_pair
         self.btn_get_name.setEnabled(True)
-        self.btn_get_name.setText("Lấy tên")
-        self.lbl_status.setText("✅ Đã lấy xong danh sách tên video.")
+        self.btn_get_name.setText(tr_pair("Lấy tên", "Fetch Titles"))
+        self.lbl_status.setText(tr_pair("✅ Đã lấy xong danh sách tên video.", "✅ Finished fetching video titles."))
         self.lbl_status.setStyleSheet("color: #1DB954; font-weight: bold;")
     
-    def open_settings_dialog(self):
-        # Tính toán vị trí để nó hiện ngay dưới nút ⚙️ hoặc ở giữa màn hình
-        # Ở đây tôi cho nó hiện ở giữa trang Download cho đẹp
-        pos_x = (self.width() - self.setting_menu.width()) // 2
-        pos_y = (self.height() - self.setting_menu.height()) // 2
+    def _reposition_settings_menu(self):
+        if not hasattr(self, "setting_menu") or self.setting_menu is None:
+            return
+        mw = self.setting_menu.width()
+        mh = min(self.setting_menu.sizeHint().height() or self.setting_menu.height(), max(220, self.height() - 12))
+        if self.setting_menu.height() > mh:
+            self.setting_menu.resize(mw, mh)
+        pos_x = max(4, min((self.width() - self.setting_menu.width()) // 2, max(4, self.width() - self.setting_menu.width() - 4)))
+        pos_y = max(4, min((self.height() - self.setting_menu.height()) // 2, max(4, self.height() - self.setting_menu.height() - 4)))
         self.setting_menu.move(pos_x, pos_y)
-        
-        # Hiện/Ẩn menu (Toggle)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and hasattr(self, "setting_menu") and self.setting_menu.isVisible():
+            self.setting_menu.hide()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def open_settings_dialog(self):
+        self._reposition_settings_menu()
         if self.setting_menu.isVisible():
             self.setting_menu.hide()
         else:
             self.setting_menu.show()
-            self.setting_menu.raise_() # Đảm bảo nó nằm trên cùng
+            self.setting_menu.raise_()

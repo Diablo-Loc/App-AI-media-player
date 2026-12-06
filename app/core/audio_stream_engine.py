@@ -1,25 +1,42 @@
 """Zero-disk 64-bit FFmpeg -> RAM pre-buffer -> GIL-free C-blocking WASAPI Shared/Exclusive engine."""
+from __future__ import annotations
+
 import ctypes
+import importlib.util
 import logging
 import os
 import subprocess
+import sys
 import threading
 import time
-
-import numpy as np
+import weakref
 
 from core.audio_effects import find_tool
 from core.audio_profile import AudioProfile, build_realtime_filter_graph
 
 logger = logging.getLogger(__name__)
 
+_NP = None
+
+
+def _load_np():
+    global _NP
+    if _NP is None:
+        import numpy as _np_mod
+        _NP = _np_mod
+    return _NP
+
+
 # Prime-length 64-bit TPDF dither table (~2.1 MB RAM) lazily initialized only when
 # integer PCM quantization (16/24/32-bit) is actually requested; float32 WASAPI skips it.
 _TPDF_LEN = 262147
 _TPDF_R_STRIDE = 131071
-_TPDF_TABLE: np.ndarray | None = None
+_TPDF_TABLE = None
 _TPDF_LOCK = threading.Lock()
 _AVRT_MOD = None
+_PORTAUDIO_REINIT_LOCK = threading.RLock()
+_LIVE_ENGINES_LOCK = threading.Lock()
+_LIVE_ENGINES: "weakref.WeakSet[AudioStreamEngine]" = weakref.WeakSet()
 
 
 def _enter_mmcss_pro_audio():
@@ -56,6 +73,7 @@ def _get_tpdf_table() -> np.ndarray:
     global _TPDF_TABLE
     table = _TPDF_TABLE
     if table is None:
+        np = _NP or _load_np()
         with _TPDF_LOCK:
             if _TPDF_TABLE is None:
                 _TPDF_TABLE = (
@@ -67,9 +85,13 @@ def _get_tpdf_table() -> np.ndarray:
 
 
 def is_stream_engine_available():
-    """Return True when sounddevice/PortAudio and FFmpeg are usable."""
+    """Return True when sounddevice/PortAudio and FFmpeg are usable without eager PortAudio init."""
     try:
-        import sounddevice  # noqa: F401
+        if 'sounddevice' in sys.modules:
+            if sys.modules['sounddevice'] is None:
+                return False
+        elif importlib.util.find_spec('sounddevice') is None:
+            return False
         find_tool('ffmpeg')
         return True
     except Exception:
@@ -77,6 +99,7 @@ def is_stream_engine_available():
 
 
 def _tpdf_slice_1d(start: int, length: int) -> np.ndarray:
+    np = _NP or _load_np()
     table = _get_tpdf_table()
     s = start % _TPDF_LEN
     if s + length <= _TPDF_LEN:
@@ -86,6 +109,7 @@ def _tpdf_slice_1d(start: int, length: int) -> np.ndarray:
 
 
 def _tpdf_slice(shape, offset: int) -> np.ndarray:
+    np = _NP or _load_np()
     if len(shape) == 2 and int(shape[1]) == 2:
         n = int(shape[0])
         left = _tpdf_slice_1d(offset, n)
@@ -121,6 +145,7 @@ def quantize_pcm(
     """Quantize stereo float64/float32 [-1, 1] frames to target DAC format with mid-tread 64-bit TPDF dither."""
     if samples.size == 0:
         return b''
+    np = _NP or _load_np()
     n_frames = int(samples.shape[0])
 
     if dtype == 'float32':
@@ -213,6 +238,7 @@ def apply_micro_fade(
         if abs(target_amp - 1.0) > 1e-6:
             out *= float(target_amp)
         return out, float(target_amp)
+    np = _NP or _load_np()
     work_dtype = np.float64 if out.dtype == np.float64 else np.float32
     n = min(len(out), max(1, int(fade_samples)))
     if fade_weights is not None and len(fade_weights) == n and fade_weights.dtype == work_dtype:
@@ -233,6 +259,7 @@ def apply_micro_fade(
 
 def build_release_tail(last_frame: np.ndarray, release_samples: int) -> np.ndarray:
     """Generate a smooth half-cosine decay from last_frame to exact zero-crossing."""
+    np = _NP or _load_np()
     n = max(2, int(release_samples))
     t = np.linspace(1.0 / n, 1.0, n, dtype=np.float64)
     envelope = 0.5 * (1.0 + np.cos(np.pi * t))
@@ -386,6 +413,13 @@ class AudioStreamEngine:
         self._preferred_device = ''
         self._last_exclusive_format: dict[tuple[str, str, int], tuple[int, str]] = {}
         self._stream_error = ''
+        with _LIVE_ENGINES_LOCK:
+            _LIVE_ENGINES.add(self)
+
+    def _has_active_worker(self) -> bool:
+        with self._lock:
+            thread = self._writer_thread
+            return self._active_stream is not None or (thread is not None and thread.is_alive())
 
     def has_stream_error(self) -> bool:
         with self._lock:
@@ -446,6 +480,44 @@ class AudioStreamEngine:
                 'latency_ms': round(self._latency_sec * 1000.0, 1),
             }
 
+    def _reinit_portaudio_global(self, sd, *, stop_others: bool) -> bool:
+        """Coordinate PortAudio re-initialization across all live AudioStreamEngine instances."""
+        with _PORTAUDIO_REINIT_LOCK:
+            with _LIVE_ENGINES_LOCK:
+                engines = list(_LIVE_ENGINES)
+            others = [eng for eng in engines if eng is not self]
+            if not stop_others and any(eng._has_active_worker() for eng in others):
+                # Another engine (e.g. YouTube Online Hi-Fi) is actively pumping WASAPI PCM;
+                # skip global PortAudio teardown so Pa_Terminate never races Pa_WriteStream.
+                return False
+            self._stop_active_worker(release_exclusive=True)
+            for eng in others:
+                if eng._has_active_worker():
+                    with eng._lock:
+                        was_playing = bool(eng._playing and not eng._paused)
+                    eng._stop_active_worker(release_exclusive=True)
+                    if was_playing:
+                        with eng._lock:
+                            if eng._playing and not eng._paused and not eng._stream_error:
+                                eng._stream_error = 'PortAudio device table refreshed'
+            for eng in engines:
+                with eng._lock:
+                    eng._last_exclusive_format.clear()
+            try:
+                term = getattr(sd, '_terminate', None)
+                init = getattr(sd, '_initialize', None)
+                if (
+                    callable(term)
+                    and callable(init)
+                    and type(term).__module__ != 'unittest.mock'
+                    and type(init).__module__ != 'unittest.mock'
+                ):
+                    term()
+                    init()
+                return True
+            except Exception:
+                return False
+
     def refresh_devices(self) -> list[str]:
         """Re-enumerate PortAudio WASAPI endpoints safely after USB DAC or Bluetooth hotplug."""
         self._stop_active_worker(release_exclusive=True)
@@ -453,39 +525,14 @@ class AudioStreamEngine:
             self._last_exclusive_format.clear()
         try:
             import sounddevice as sd
-            term = getattr(sd, '_terminate', None)
-            init = getattr(sd, '_initialize', None)
-            with self._lock:
-                if (
-                    callable(term)
-                    and callable(init)
-                    and type(term).__module__ != 'unittest.mock'
-                    and type(init).__module__ != 'unittest.mock'
-                ):
-                    term()
-                    init()
+            self._reinit_portaudio_global(sd, stop_others=False)
         except Exception:
             pass
         return list_wasapi_output_devices()
 
     def _reinit_portaudio_safe(self, sd) -> None:
         """Safely re-initialize PortAudio device table after Windows WASAPI/Bluetooth/DAC invalidation."""
-        with self._lock:
-            self._last_exclusive_format.clear()
-        try:
-            term = getattr(sd, '_terminate', None)
-            init = getattr(sd, '_initialize', None)
-            with self._lock:
-                if (
-                    callable(term)
-                    and callable(init)
-                    and type(term).__module__ != 'unittest.mock'
-                    and type(init).__module__ != 'unittest.mock'
-                ):
-                    term()
-                    init()
-        except Exception:
-            pass
+        self._reinit_portaudio_global(sd, stop_others=True)
 
     @staticmethod
     def _open_shared_wasapi_on_device(sd, dev_idx: int, dev_name: str, dev_sr: int, fallback_reason: str):
@@ -717,6 +764,7 @@ class AudioStreamEngine:
         stream_lock=None,
         stream_closed: list[bool] | None = None,
     ):
+        np = _NP or _load_np()
         frame_bytes = 16  # Stereo 64-bit float (2 * 8 bytes)
         chunk_frames = self._chunk_frames_for_rate(out_sr)
         chunk_bytes = chunk_frames * frame_bytes
@@ -765,7 +813,18 @@ class AudioStreamEngine:
                 if got_bytes < chunk_bytes:
                     break
 
-            if cancel_event.is_set() or op_id != self._op_id or not prebuffer:
+            if cancel_event.is_set() or op_id != self._op_id:
+                return
+            if not prebuffer:
+                rc = proc.poll()
+                if rc is None:
+                    try:
+                        rc = proc.wait(timeout=0.35)
+                    except Exception:
+                        rc = None
+                writer_failed = True
+                writer_err = f'FFmpeg produced 0 audio bytes (rc={rc})'
+                logger.warning('AudioStreamEngine prebuffer empty (%s) — marking for auto-recovery', writer_err)
                 return
 
             with self._lock:
@@ -1041,31 +1100,48 @@ class AudioStreamEngine:
         stream, dev_name, out_sr, out_dtype, actual_mode, fallback_reason = self._open_wasapi_stream(
             profile, source_info, preferred_device_name or ''
         )
-        # Restore saved Windows Volume Mixer level right after Shared WASAPI session is created
-        # (BEFORE stream.start() / first PCM sample hits speakers — zero 100% loud blip!)
-        if actual_mode != 'exclusive':
+        try:
+            # Restore saved Windows Volume Mixer level right after Shared WASAPI session is created
+            # (BEFORE stream.start() / first PCM sample hits speakers — zero 100% loud blip!)
+            if actual_mode != 'exclusive':
+                try:
+                    from core.win_mixer_memory import notify_win_mixer_stream_opened
+                    notify_win_mixer_stream_opened()
+                except Exception:
+                    pass
+            filter_graph, summary = build_realtime_filter_graph(
+                profile,
+                source_info,
+                gain_db,
+                out_sr,
+                playback_rate=max(0.25, min(4.0, float(playback_rate or 1.0))),
+            )
+            proc = self._spawn_ffmpeg(str(source_path), max(0, int(start_ms)), int(track), filter_graph, out_sr=out_sr)
+            cancel_event = threading.Event()
+            stream_lock = threading.Lock()
+            stream_closed = [False]
+            thread = threading.Thread(
+                target=self._writer_loop,
+                args=(op_id, stream, proc, out_sr, out_dtype, cancel_event, stream_lock, stream_closed),
+                name='BoTube-HiFi-WASAPI-Pump',
+                daemon=True,
+            )
+        except Exception:
             try:
-                from core.win_mixer_memory import notify_win_mixer_stream_opened
-                notify_win_mixer_stream_opened()
+                stream.close()
             except Exception:
                 pass
-        filter_graph, summary = build_realtime_filter_graph(
-            profile,
-            source_info,
-            gain_db,
-            out_sr,
-            playback_rate=max(0.25, min(4.0, float(playback_rate or 1.0))),
-        )
-        proc = self._spawn_ffmpeg(str(source_path), max(0, int(start_ms)), int(track), filter_graph, out_sr=out_sr)
-        cancel_event = threading.Event()
-        stream_lock = threading.Lock()
-        stream_closed = [False]
-        thread = threading.Thread(
-            target=self._writer_loop,
-            args=(op_id, stream, proc, out_sr, out_dtype, cancel_event, stream_lock, stream_closed),
-            name='BoTube-HiFi-WASAPI-Pump',
-            daemon=True,
-        )
+            release_excl = False
+            with self._lock:
+                if self._exclusive_held:
+                    self._exclusive_held = False
+                    release_excl = True
+            if release_excl and self._on_after_exclusive is not None:
+                try:
+                    self._on_after_exclusive()
+                except Exception:
+                    pass
+            raise
 
         with self._lock:
             if op_id != self._op_id or not self._playing or self._paused:
@@ -1103,6 +1179,21 @@ class AudioStreamEngine:
                 proc.wait(timeout=1.0)
             except Exception:
                 pass
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            release_excl = False
+            with self._lock:
+                if self._exclusive_held and (not self._playing or self._paused):
+                    self._exclusive_held = False
+                    release_excl = True
+            if release_excl and self._on_after_exclusive is not None:
+                try:
+                    self._on_after_exclusive()
+                except Exception:
+                    pass
             return self.status_info()
 
         thread.start()

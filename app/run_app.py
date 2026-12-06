@@ -89,30 +89,23 @@ if __name__ == "__main__":
 
 def global_exception_handler(exctype, value, traceback):
     logging.error("Unhandled Exception:", exc_info=(exctype, value, traceback))
-    if QApplication.instance():
-        QMessageBox.critical(None, "Lỗi Hệ Thống", f"Đã xảy ra lỗi:\n{value}")
+    try:
+        from PySide6.QtWidgets import QApplication as _QApp, QMessageBox as _QMsg
+        if _QApp.instance():
+            _QMsg.critical(None, "Lỗi Hệ Thống", f"Đã xảy ra lỗi:\n{value}")
+    except Exception:
+        pass
     sys.__excepthook__(exctype, value, traceback)
     sys.exit(1)
 
 sys.excepthook = global_exception_handler
 
-# 4. Imports core (Bây giờ import cực kỳ an toàn vì PATH và PYTHONPATH đã setup xong)
+# 4. Lightweight Qt + path imports first so second-instance handoff exits in ~120ms without loading MainWindow
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 from pipeline.utils import TempFileManager
 from paths import storage_dir, get_icon_path, asset_dir, project_root
-
-# ===== CORE =====
-from core.media_library import MediaLibrary
-from core.subtitle_manager import SubtitleManager
-
-# ===== CONTROLLERS =====
-from control.ai_controller import AIController
-from control.app_controller import AppController
-
-# ===== UI =====
-from ui.main_window import MainWindow
 
 def setup_logging():
     logging.basicConfig(
@@ -152,6 +145,19 @@ def main():
         sys.exit(0)
     instance_bridge.start_listening()
     app.aboutToQuit.connect(instance_bridge.close)
+
+    # Chỉ dọn temp_cache sau khi xác nhận đây là instance chính (không xóa file AI của cửa sổ đang chạy!)
+    try:
+        TempFileManager.initialize()
+    except Exception as e:
+        print(f"⚠️ Lỗi khởi tạo TempFileManager: {e}")
+
+    # Import các module nặng sau khi qua chốt single-instance handoff
+    from core.media_library import MediaLibrary
+    from core.subtitle_manager import SubtitleManager
+    from control.ai_controller import AIController
+    from control.app_controller import AppController
+    from ui.main_window import MainWindow
     
     # Set app icon (for taskbar, dialogs, etc)
     icon_path = get_icon_path("app_icon.ico")
@@ -177,7 +183,8 @@ def main():
         
         # Hiển thị path khác nhau tùy theo mode
         if getattr(sys, 'frozen', False):
-            error_msg += f"   Cho EXE: vào thư mục {asset_folder}"
+            exe_bin = Path(sys.executable).resolve().parent / "bin"
+            error_msg += f"   Cho EXE: vào thư mục {exe_bin}\n   Hoặc: vào thư mục {asset_folder}"
         else:
             error_msg += f"   Cho Dev: vào thư mục {bin_folder}"
             error_msg += f"\n   Hoặc: vào thư mục {asset_folder}"
@@ -242,8 +249,4 @@ def main():
     sys.exit(app.exec())
 
 if __name__ == "__main__":
-    try:
-        TempFileManager.initialize()
-    except Exception as e:
-        print(f"⚠️ Lỗi khởi tạo TempFileManager: {e}")
     main()

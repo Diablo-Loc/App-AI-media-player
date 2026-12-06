@@ -23,6 +23,7 @@ MODEL_BASE_DIR = os.path.join(APP_ROOT, "app_resources", "whisper_models")
 TRANS_MODEL_DIR = os.path.join(APP_ROOT, "app_resources", "translation_models") # Thư mục dịch thuật local
 
 MAJOR_PACKAGES = ["torch", "faster-whisper", "transformers", "ctranslate2", "soundfile", "numpy", "huggingface_hub"]
+_ORPHAN_RESOURCE_WORKERS: set = set()
 
 
 def detect_nvidia_gpu() -> bool:
@@ -139,6 +140,57 @@ def check_resource_status():
 # =====================================================================
 # LUỒNG TẢI TỰ ĐỘNG - TÍCH HỢP KÉP CẢ CPU VÀ GPU TRỌN GÓI
 # =====================================================================
+def _find_compatible_system_python() -> tuple[str | None, str]:
+    """Locate a real Python interpreter matching this app's major.minor ABI (skipping Store stubs)."""
+    want = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    candidates: list[str] = []
+    py_launcher = shutil.which("py")
+    if py_launcher:
+        try:
+            kwargs = {"capture_output": True, "text": True, "timeout": 5}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            res = subprocess.run(
+                [py_launcher, f"-{want}", "-c", "import sys; print(sys.executable)"],
+                **kwargs,
+            )
+            exe = (res.stdout or "").strip().splitlines()[0].strip() if res.returncode == 0 and res.stdout else ""
+            if exe and os.path.isfile(exe):
+                candidates.append(exe)
+        except Exception:
+            pass
+    for cmd_name in ("python", "python3"):
+        found = shutil.which(cmd_name)
+        if found and found not in candidates:
+            candidates.append(found)
+    seen_wrong: list[str] = []
+    for exe in candidates:
+        low = exe.replace("/", "\\").lower()
+        if "\\windowsapps\\" in low:
+            continue
+        try:
+            kwargs = {"capture_output": True, "text": True, "timeout": 5}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            res = subprocess.run(
+                [exe, "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+                **kwargs,
+            )
+            ver = (res.stdout or "").strip()
+            if res.returncode == 0 and ver == want:
+                return exe, ""
+            if ver:
+                seen_wrong.append(f"{exe} (Python {ver})")
+        except Exception:
+            continue
+    if seen_wrong:
+        return None, (
+            f"Cần Python {want} để cài thư viện AI tương thích với BoTube, "
+            f"nhưng chỉ thấy: {', '.join(seen_wrong)}."
+        )
+    return None, f"Không tìm thấy Python {want} trên máy để cài AI runtime."
+
+
 class PipDownloadWorker(QThread):
     status_signal = Signal(str)
     progress_text_signal = Signal(str) 
@@ -152,6 +204,19 @@ class PipDownloadWorker(QThread):
         self.skip_pip = skip_pip
         self.force_clean = force_clean 
         self.download_trans = download_trans # Trạng thái tải thêm NLLB
+        self._cancelled = False
+        self._proc = None
+
+    def cancel(self):
+        self._cancelled = True
+        self.requestInterruption()
+        proc = self._proc
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+            except Exception:
+                pass
 
     def run(self):
         try:
@@ -196,11 +261,11 @@ class PipDownloadWorker(QThread):
                 self.progress_value_signal.emit(current_pct)
                 self.status_signal.emit("🚀 Bước 1/4: Đang cài đặt hệ sinh thái AI (Hỗ trợ cả CPU & GPU)...")
 
-                # Định vị Python EXE an toàn
+                # Định vị Python EXE an toàn (khớp ABI major.minor khi chạy frozen EXE)
                 if getattr(sys, 'frozen', False):
-                    python_exe = shutil.which("python")
+                    python_exe, py_err = _find_compatible_system_python()
                     if python_exe is None:
-                        self.finished_signal.emit(False, "Không tìm thấy Python trên máy để cài AI runtime.")
+                        self.finished_signal.emit(False, py_err)
                         return
                 else:
                     python_exe = sys.executable
@@ -208,10 +273,12 @@ class PipDownloadWorker(QThread):
                 cmd = build_ai_pip_command(python_exe, PORTABLE_LIBS_DIR, self.hardware_mode)
 
                 startupinfo = None
+                creationflags = 0
                 if sys.platform == "win32":
                     startupinfo = subprocess.STARTUPINFO()
                     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                     startupinfo.wShowWindow = subprocess.SW_HIDE
+                    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
                 # 🎯 ĐƯỜNG DẪN FILE LOG DEBUG: Lưu ngay tại thư mục app_resources
                 log_file_path = os.path.join(APP_ROOT, "app_resources", "pip_install_debug.log")
@@ -219,13 +286,17 @@ class PipDownloadWorker(QThread):
 
                 # Mở tiến trình với cấu hình gộp stderr vào stdout
                 process = subprocess.Popen(
-                    cmd, 
-                    stdout=subprocess.PIPE, 
-                    stderr=subprocess.STDOUT, 
-                    text=True, 
-                    startupinfo=startupinfo, 
-                    bufsize=1
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    startupinfo=startupinfo,
+                    creationflags=creationflags,
+                    bufsize=1,
                 )
+                self._proc = process
 
                 detected_packages = set()
 
@@ -237,6 +308,12 @@ class PipDownloadWorker(QThread):
 
                     # Đọc luồng output liên tục từ pip
                     for line in process.stdout:
+                        if self._cancelled or self.isInterruptionRequested():
+                            try:
+                                process.terminate()
+                            except Exception:
+                                pass
+                            break
                         clean_line = line.strip()
                         if not clean_line:
                             continue
@@ -265,8 +342,17 @@ class PipDownloadWorker(QThread):
                             self.progress_value_signal.emit(48 if self.download_trans else 68)
 
                 # Chờ tiến trình kết thúc sạch sẽ
+                try:
+                    if process.stdout:
+                        process.stdout.close()
+                except Exception:
+                    pass
                 return_code = process.wait()
-                
+                self._proc = None
+
+                if self._cancelled or self.isInterruptionRequested():
+                    return
+
                 if return_code != 0:
                     self.finished_signal.emit(
                         False, 
@@ -299,6 +385,8 @@ class PipDownloadWorker(QThread):
                 except Exception as copy_err:
                     print(f"⚠️ Cảnh báo lỗi sao chép DLL: {copy_err}")
             '''
+            if self._cancelled or self.isInterruptionRequested():
+                return
             # ---------------------------------------------------------
             # BƯỚC 3: TẢI MODEL WHISPER AI TỪ HUGGINGFACE
             # ---------------------------------------------------------
@@ -320,6 +408,8 @@ class PipDownloadWorker(QThread):
             )
             shutil.rmtree(os.path.join(whisper_target, ".cache"), ignore_errors=True)
 
+            if self._cancelled or self.isInterruptionRequested():
+                return
             # ---------------------------------------------------------
             # BƯỚC 4: TẢI THÊM MODEL DỊCH THUẬT NLLB LOCAL (NẾU ĐƯỢC CHỌN)
             # ---------------------------------------------------------
@@ -371,8 +461,58 @@ class PipDownloadWorker(QThread):
 class ResourceDownloadDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.worker = None
         self.init_ui()
         self.apply_stylesheets()
+
+    def _stop_worker_cleanly(self):
+        worker = getattr(self, "worker", None)
+        self.worker = None
+        if worker is None:
+            return
+        for sig_name in ("status_signal", "progress_text_signal", "progress_value_signal", "finished_signal"):
+            sig = getattr(worker, sig_name, None)
+            if sig is not None:
+                try:
+                    sig.disconnect()
+                except Exception:
+                    pass
+        if worker.isRunning():
+            worker.cancel()
+            worker.wait(2500)
+        if worker.isRunning():
+            # Retain still-running download thread until exit to prevent QThread C++ abort
+            from PySide6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app is not None:
+                worker.setParent(app)
+                bag = getattr(app, "_orphan_resource_workers", None)
+                if bag is None:
+                    bag = set()
+                    app._orphan_resource_workers = bag
+                bag.add(worker)
+                worker.finished.connect(lambda w=worker, b=bag: (b.discard(w), w.deleteLater()))
+                if not worker.isRunning():
+                    bag.discard(worker)
+                    worker.deleteLater()
+            else:
+                _ORPHAN_RESOURCE_WORKERS.add(worker)
+                worker.finished.connect(lambda w=worker: (_ORPHAN_RESOURCE_WORKERS.discard(w), w.deleteLater()))
+                if not worker.isRunning():
+                    _ORPHAN_RESOURCE_WORKERS.discard(worker)
+                    worker.deleteLater()
+
+    def done(self, result):
+        self._stop_worker_cleanly()
+        super().done(result)
+
+    def reject(self):
+        self._stop_worker_cleanly()
+        super().reject()
+
+    def closeEvent(self, event):
+        self._stop_worker_cleanly()
+        super().closeEvent(event)
         
     def init_ui(self):
         self.setWindowTitle("Trình cài đặt Core AI tự động")
@@ -499,11 +639,13 @@ class ResourceDownloadDialog(QDialog):
         self.setStyleSheet(style)
 
     def is_pip_installed_correctly(self):
-        if not os.path.exists(PORTABLE_LIBS_DIR):
+        if not os.path.isdir(PORTABLE_LIBS_DIR):
             return False
-        existing_dirs = os.listdir(PORTABLE_LIBS_DIR)
-        dir_string = "".join(existing_dirs).lower()
-        return "faster_whisper" in dir_string and "torch" in dir_string and "transformers" in dir_string
+        return (
+            os.path.isdir(os.path.join(PORTABLE_LIBS_DIR, "faster_whisper"))
+            and os.path.isdir(os.path.join(PORTABLE_LIBS_DIR, "torch"))
+            and os.path.isdir(os.path.join(PORTABLE_LIBS_DIR, "transformers"))
+        )
 
     def start_download(self):
         hardware_mode = self.cbo_hardware.currentData()

@@ -1,6 +1,8 @@
 """Commercial Hi-Fi Studio Settings view adapter (unified cards, auto-save & safe VI/EN i18n)."""
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
@@ -197,6 +199,23 @@ class _YtdlpUpdateWorker(QThread):
                 )
 
 
+class _CacheInspectWorker(QThread):
+    report_ready = Signal(object)
+
+    def __init__(self, storage_root, parent: QObject | None = None):
+        super().__init__(parent)
+        self._storage_root = storage_root
+
+    def run(self) -> None:
+        try:
+            from core.cache_manager import inspect_storage_cache
+            rep = inspect_storage_cache(self._storage_root)
+            if not self.isInterruptionRequested():
+                self.report_ready.emit(rep)
+        except Exception:
+            pass
+
+
 class SettingsStudioView(QObject):
     """Commercial single-column card layout around the frozen SettingsPage & VolumeSettings owners."""
 
@@ -208,6 +227,8 @@ class SettingsStudioView(QObject):
         self._syncing_volume = False
         self._syncing_proxies = False
         self._in_scroll_sync = False
+        self._cache_worker: _CacheInspectWorker | None = None
+        self._last_cache_scan_mono: float = 0.0
         self._row_i18n_pairs: list[tuple[QLabel, str, str]] = []
         self._save_pill_timer = QTimer(self)
         self._save_pill_timer.setSingleShot(True)
@@ -293,7 +314,14 @@ class SettingsStudioView(QObject):
         page.btn_reset.setMinimumSize(132, 36)
         page.btn_reset.setMaximumWidth(180)
         page.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(page.btn_reset, 'rotate-ccw', 'Đặt lại tất cả về mặc định', color=MUTED, size=14, icon_only=False)
+        button_icon(
+            page.btn_reset,
+            'rotate-ccw',
+            tr_pair('Đặt lại tất cả về mặc định', 'Reset all settings to defaults'),
+            color=MUTED,
+            size=14,
+            icon_only=False,
+        )
         page.btn_reset.setText(tr_pair('Đặt lại mặc định', 'Reset Defaults'))
         hdr.addWidget(page.btn_reset)
 
@@ -303,11 +331,19 @@ class SettingsStudioView(QObject):
         except (TypeError, RuntimeError):
             pass
         page.btn_save.clicked.connect(self._on_save_button_clicked)
+        page.settings_changed.connect(self._on_page_settings_changed)
         page.btn_save.setProperty('role', 'primary')
         page.btn_save.setMinimumSize(124, 36)
         page.btn_save.setMaximumWidth(168)
         page.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
-        button_icon(page.btn_save, 'save', 'Lưu cài đặt', color=INK, size=14, icon_only=False)
+        button_icon(
+            page.btn_save,
+            'save',
+            tr_pair('Lưu cài đặt', 'Save Settings'),
+            color=INK,
+            size=14,
+            icon_only=False,
+        )
         page.btn_save.setText(tr_pair('Lưu cài đặt', 'Save Settings'))
         hdr.addWidget(page.btn_save)
         root.addLayout(hdr)
@@ -968,7 +1004,7 @@ class SettingsStudioView(QObject):
         button_icon(
             self.btn_check_updates,
             'refresh-cw',
-            'Kiểm tra phiên bản mới nhất trên GitHub Releases',
+            tr_pair('Kiểm tra phiên bản mới nhất trên GitHub Releases', 'Check the latest release on GitHub Releases'),
             color=ACCENT,
             size=14,
             icon_only=False,
@@ -1091,14 +1127,21 @@ class SettingsStudioView(QObject):
             footer_widget=self.lbl_cache_status,
         )
         self.cards_layout.addWidget(self.cache_card)
-        self.refresh_cache_summary()
+        # Defer disk rglob cache inspection until Settings is actually opened (faster startup!)
+        self.lbl_cache_badge.setText('…')
+        self._cache_status_pair = (
+            'Đang chờ đo dung lượng bộ nhớ đệm...',
+            'Ready to measure cache usage...',
+        )
+        self.lbl_cache_status.setText(self._cache_status_pair[1] if get_language() == 'en' else self._cache_status_pair[0])
+        self.lbl_cache_status.show()
 
-    def refresh_cache_summary(self) -> None:
-        if not hasattr(self, 'lbl_cache_badge'):
+    def _apply_cache_report(self, rep) -> None:
+        if rep is None or not hasattr(self, 'lbl_cache_badge'):
             return
-        from core.cache_manager import format_bytes_human, inspect_storage_cache
+        from core.cache_manager import format_bytes_human
 
-        rep = inspect_storage_cache(self._storage_root_path())
+        self._last_cache_scan_mono = time.monotonic()
         self.lbl_cache_badge.setText(format_bytes_human(rep.total_bytes))
         self.lbl_cache_badge.setProperty('tone', 'neutral' if rep.cleanable_files > 0 else 'good')
         self.lbl_cache_badge.style().unpolish(self.lbl_cache_badge)
@@ -1126,6 +1169,44 @@ class SettingsStudioView(QObject):
         self.lbl_cache_status.style().unpolish(self.lbl_cache_status)
         self.lbl_cache_status.style().polish(self.lbl_cache_status)
         self._sync_scroll_geometry()
+
+    def _on_cache_inspect_done(self, rep) -> None:
+        self._apply_cache_report(rep)
+
+    def _on_cache_inspect_finished(self, worker) -> None:
+        if self._cache_worker is worker:
+            self._cache_worker = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def refresh_cache_summary(self, *, async_scan: bool = False, force: bool = False) -> None:
+        if not hasattr(self, 'lbl_cache_badge'):
+            return
+        if async_scan:
+            now = time.monotonic()
+            if not force and self._last_cache_scan_mono > 0.0 and (now - self._last_cache_scan_mono) < 15.0:
+                pair = getattr(self, '_cache_status_pair', None)
+                if pair:
+                    self.lbl_cache_status.setText(pair[1] if get_language() == 'en' else pair[0])
+                return
+            if self._cache_worker is not None:
+                try:
+                    if self._cache_worker.isRunning():
+                        return
+                except RuntimeError:
+                    self._cache_worker = None
+            w = _CacheInspectWorker(self._storage_root_path(), self)
+            w.report_ready.connect(self._on_cache_inspect_done)
+            w.finished.connect(lambda worker=w: self._on_cache_inspect_finished(worker))
+            self._cache_worker = w
+            w.start()
+            return
+
+        from core.cache_manager import inspect_storage_cache
+        rep = inspect_storage_cache(self._storage_root_path())
+        self._apply_cache_report(rep)
 
     def _on_clean_cache_clicked(self) -> None:
         from core.cache_manager import cleanup_safe_cache, format_bytes_human
@@ -1232,15 +1313,16 @@ class SettingsStudioView(QObject):
             self._show_save_pill('✓ Đã cập nhật yt-dlp.exe', '✓ yt-dlp.exe updated')
 
     def shutdown(self) -> None:
-        worker = getattr(self, '_ytdlp_worker', None)
-        if worker is not None:
-            try:
-                worker.requestInterruption()
-                if worker.isRunning():
+        for attr in ('_ytdlp_worker', '_cache_worker'):
+            worker = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if worker is not None:
+                try:
+                    worker.blockSignals(True)
+                    worker.requestInterruption()
                     worker.wait(1500)
-            except RuntimeError:
-                pass
-            self._ytdlp_worker = None
+                except RuntimeError:
+                    pass
 
     def _set_ytdlp_status(self, state: str, vi_msg: str, en_msg: str) -> None:
         self._ytdlp_update_state = state
@@ -1439,6 +1521,8 @@ class SettingsStudioView(QObject):
         )
         spin.setFixedSize(78, 34)
         self._volume_spin_slot.addWidget(spin)
+        from ui.wheel_guard import install_wheel_guard
+        install_wheel_guard(spin)
         spin.show()
         spin.valueChanged.connect(self._on_volume_spin_changed)
         self._on_volume_spin_changed(spin.value())
@@ -1587,6 +1671,7 @@ class SettingsStudioView(QObject):
         yt = getattr(win, 'youtube_online_page', None)
         if yt is not None and hasattr(yt, 'set_ultra_lite_mode'):
             yt.set_ultra_lite_mode(flag)
+        self._sync_yt_audio_mode()
         self._show_save_pill(
             '✓ Đã bật Chế độ Siêu nhẹ cho máy yếu' if flag else '✓ Đã tắt Chế độ Siêu nhẹ YouTube',
             '✓ Ultra-Lite Mode enabled (Low-End PC)' if flag else '✓ YouTube Ultra-Lite Mode disabled',
@@ -1635,6 +1720,11 @@ class SettingsStudioView(QObject):
                 self.btn_check_updates.setText('Checking...' if is_en else 'Đang kiểm tra...')
             else:
                 self.btn_check_updates.setText('Check for Updates' if is_en else 'Kiểm tra cập nhật ngay')
+            self.btn_check_updates.setToolTip(
+                'Check the latest release on GitHub Releases'
+                if is_en
+                else 'Kiểm tra phiên bản mới nhất trên GitHub Releases'
+            )
         if hasattr(self, 'lbl_update_status') and not self.lbl_update_status.isHidden():
             vi_m, en_m = getattr(self, '_update_status_pair', ('', ''))
             self.lbl_update_status.setText(en_m if is_en else vi_m)
@@ -1667,11 +1757,31 @@ class SettingsStudioView(QObject):
             self.lbl_save_status.setText(en_s if is_en else vi_s)
 
         self.page.btn_reset.setText('Reset Defaults' if is_en else 'Đặt lại mặc định')
+        self.page.btn_reset.setToolTip('Reset all settings to defaults' if is_en else 'Đặt lại tất cả về mặc định')
         self.page.btn_save.setText('Save Settings' if is_en else 'Lưu cài đặt')
+        self.page.btn_save.setToolTip('Save Settings' if is_en else 'Lưu cài đặt')
         self.btn_optimal_preset.setText('Optimal' if is_en else 'Tối ưu')
+        self.btn_optimal_preset.setToolTip(
+            'Automatically choose the best listening profile for the active audio device'
+            if is_en
+            else 'Tự động chọn cấu hình nghe tối ưu nhất theo thiết bị đang phát'
+        )
+        self.btn_open_eq.setToolTip(
+            'Open 64-bit Studio Equalizer' if is_en else 'Mở Equalizer phòng thu 64-bit'
+        )
         self.btn_benchmark.setText('Audio Lab' if is_en else 'Đo kiểm âm')
+        self.btn_benchmark.setToolTip(
+            'Open Spectrum Measurement & A/B Listening Lab'
+            if is_en
+            else 'Mở tab Đo kiểm phổ tần số & Nghe đối chiếu A/B'
+        )
         self.page.btn_download_resource.setText(
             'Download / Manage Offline AI Models' if is_en else 'Tải / Cập nhật mô hình && thư viện AI'
+        )
+        self.page.btn_download_resource.setToolTip(
+            'Download or update offline AI models and libraries'
+            if is_en
+            else 'Mở trình tải tài nguyên AI'
         )
         self.page.api_key_input.setPlaceholderText(
             'Enter provider API key...' if is_en else 'Nhập API Key tại đây...'
@@ -1695,6 +1805,9 @@ class SettingsStudioView(QObject):
         self._update_genius_portal_label()
         self.sync_from_controller()
         self._sync_scroll_geometry()
+
+    def _on_page_settings_changed(self, *_):
+        self.sync_from_controller()
 
     def sync_from_controller(self):
         self._adopt_volume_controls()
@@ -1769,8 +1882,10 @@ class SettingsStudioView(QObject):
         if watched is self.page and event.type() in (QEvent.Type.Show, QEvent.Type.Resize):
             self._adopt_volume_controls()
             if event.type() == QEvent.Type.Show:
+                if hasattr(self.controller, 'ensure_wasapi_devices_synced'):
+                    self.controller.ensure_wasapi_devices_synced()
                 self.sync_from_controller()
-                self.refresh_cache_summary()
+                self.refresh_cache_summary(async_scan=True)
             self._sync_scroll_geometry()
         elif hasattr(self, 'scroll') and watched is self.scroll.viewport() and event.type() in (
             QEvent.Type.Resize,

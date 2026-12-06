@@ -44,6 +44,7 @@ from control.audio_volume import AudioVolumeControl
 from control.audio_prefetch import NextAudioPrefetch
 from control.worker_lifecycle import OwnedProcesses
 from ui.audio_effects_panel import AudioEffectsPanel
+from ui.i18n import tr_pair
 from ui.icons import button_icon, TEXT, ACCENT
 
 logger = logging.getLogger(__name__)
@@ -242,7 +243,8 @@ class AudioEffectsController(QObject):
         )
         self.stream.set_user_volume(self.volume(), window.audio_output.isMuted())
 
-        initial_avail = self._available_device_names()
+        self._wasapi_devices_synced = False
+        initial_avail = self._qt_device_names()
         self._last_device_key = self._effective_device_key(initial_avail)
 
         self.panel = AudioEffectsPanel(window)
@@ -269,9 +271,11 @@ class AudioEffectsController(QObject):
         self.panel.dac_phase_changed.connect(self.set_dac_phase)
         self.panel.recommended_requested.connect(self.apply_unified_master_preset)
 
-        self.benchmark_page = None
+        self._benchmark_page = None
+        self._benchmark_back_callbacks = []
         self.btn_settings_benchmark = None
         self.settings_studio = None
+        self._closed = False
         self._install_benchmark_tab()
         if self._migrated_v7:
             self._migrated_v7 = False
@@ -280,7 +284,6 @@ class AudioEffectsController(QObject):
         self.worker = None
         self._pending = False
         self._generation = 0
-        self._closed = False
         self._starting_playback = False
         self._original = self.player.source()
         self._track = 0
@@ -510,12 +513,38 @@ class AudioEffectsController(QObject):
         except OSError:
             self.panel.set_status('Đã đổi cho phiên này; chưa lưu được tùy chọn.')
 
+    @staticmethod
+    def _qt_device_names() -> list[str]:
+        names = []
+        seen = set()
+        try:
+            for dev in QMediaDevices.audioOutputs():
+                clean = str(dev.description() or '').strip()
+                if clean and clean.lower() not in seen:
+                    seen.add(clean.lower())
+                    names.append(clean)
+        except Exception:
+            pass
+        return names
+
+    def ensure_wasapi_devices_synced(self) -> list[str]:
+        """Lazily include WASAPI endpoint names on first Audio panel/Settings open (avoids 399ms PortAudio boot hit)."""
+        if self._wasapi_devices_synced or self._closed:
+            return self._qt_device_names()
+        self._wasapi_devices_synced = True
+        avail = self._available_device_names()
+        self.panel.set_output_devices(avail, self.profile.output_device)
+        if not self._last_device_key:
+            self._last_device_key = self._effective_device_key(avail)
+        return avail
+
     def _available_device_names(self) -> list[str]:
         names = []
         seen = set()
         raw = []
         if self._stream_available:
             raw.extend(list_wasapi_output_devices())
+            self._wasapi_devices_synced = True
         try:
             for dev in QMediaDevices.audioOutputs():
                 raw.append(dev.description())
@@ -648,8 +677,9 @@ class AudioEffectsController(QObject):
         self._record_current_device_profile()
         self._save_profile()
         self._refresh_gain_live()
-        if getattr(self, 'settings_studio', None) is not None:
-            self.settings_studio.sync_from_controller()
+        studio = getattr(self, 'settings_studio', None)
+        if studio is not None and studio.page.isVisible():
+            studio.sync_from_controller()
 
     def set_per_device_memory(self, enabled: bool):
         if self._closed:
@@ -757,6 +787,7 @@ class AudioEffectsController(QObject):
             self.panel.hide()
         else:
             self.window.vol_popup.hide()
+            self.ensure_wasapi_devices_synced()
             self._update_signal_path()
             self.panel.open_at(self.window.playback_bar.btn_audio)
 
@@ -764,7 +795,11 @@ class AudioEffectsController(QObject):
         button = self.window.playback_bar.btn_audio
         button.setProperty('audioEnabled', self.profile.enabled)
         button_icon(button, 'sliders-horizontal', color=ACCENT if self.profile.enabled else TEXT)
-        button.setToolTip('Âm thanh · Đang bật' if self.profile.enabled else 'Âm thanh')
+        button.setToolTip(
+            tr_pair('Âm thanh · Đang bật', 'Audio · Active')
+            if self.profile.enabled
+            else tr_pair('Âm thanh', 'Audio')
+        )
 
     def _active_status_text(self, info=None) -> str:
         if self.profile.youtube_loudness:
@@ -809,15 +844,40 @@ class AudioEffectsController(QObject):
         self.eq_dialog.activateWindow()
         return self.eq_dialog
 
+    def on_benchmark_back(self, callback):
+        """Register a callback invoked when AudioBenchmarkPage emits back_requested (without eager build)."""
+        self._benchmark_back_callbacks.append(callback)
+        if self._benchmark_page is not None and hasattr(self._benchmark_page, 'back_requested'):
+            self._benchmark_page.back_requested.connect(callback)
+
+    @property
+    def benchmark_page(self):
+        """Lazily construct AudioBenchmarkPage on first access (saves ~145 ms at app boot)."""
+        if self._benchmark_page is None and not getattr(self, '_closed', False):
+            stack = getattr(self.window, 'content_stack', None)
+            if stack is not None:
+                from ui.audio_benchmark_page import AudioBenchmarkPage
+                from ui.i18n import get_language
+                page = AudioBenchmarkPage(self, self.window)
+                page.back_requested.connect(self.close_benchmark_tab)
+                for cb in getattr(self, '_benchmark_back_callbacks', ()):
+                    page.back_requested.connect(cb)
+                if get_language() == 'en' and hasattr(page, 'retranslate_ui'):
+                    page.retranslate_ui('en')
+                stack.addWidget(page)
+                self._benchmark_page = page
+        return self._benchmark_page
+
+    @benchmark_page.setter
+    def benchmark_page(self, value):
+        self._benchmark_page = value
+
     def _install_benchmark_tab(self):
         stack = getattr(self.window, 'content_stack', None)
         settings_page = getattr(self.window, 'settings_page', None)
         if stack is None or settings_page is None:
             return
-        from ui.audio_benchmark_page import AudioBenchmarkPage
-        self.benchmark_page = AudioBenchmarkPage(self, self.window)
-        self.benchmark_page.back_requested.connect(self.close_benchmark_tab)
-        stack.addWidget(self.benchmark_page)
+        self._benchmark_page = None
 
         from ui.settings_studio_view import install_settings_studio_view
         self.settings_studio = install_settings_studio_view(self)
@@ -938,22 +998,25 @@ class AudioEffectsController(QObject):
         )
         if self.eq_dialog is not None:
             self.eq_dialog.set_state(profile)
-        if getattr(self, 'settings_studio', None) is not None:
-            self.settings_studio.sync_from_controller()
+        studio = getattr(self, 'settings_studio', None)
+        if studio is not None and studio.page.isVisible():
+            studio.sync_from_controller()
         if save_to_device and profile.enabled:
             self._record_current_device_profile()
         self._save_profile()
         self._update_button()
         self.prefetch.refresh()
 
-        self._sync_qt_audio_routing()
         if not self._use_stream_engine():
+            # Stop stream engine FIRST so WASAPI Exclusive is released before Qt audio unmutes/rebinds.
             self.stream.stop()
             self._sync_timer.stop()
+            self._sync_qt_audio_routing()
             self._apply_qt_normalization(ramp=True)
-            self.panel.set_status('Tắt')
+            self.panel.set_status(tr_pair('Tắt', 'Off'))
             self._update_signal_path()
             return
+        self._sync_qt_audio_routing()
 
         eq_filter_changed = (old.eq_enabled != profile.eq_enabled) or (
             profile.eq_enabled
@@ -1332,6 +1395,7 @@ class AudioEffectsController(QObject):
         raw = []
         if self._stream_available:
             raw.extend(self.stream.refresh_devices())
+            self._wasapi_devices_synced = True
         try:
             for dev in QMediaDevices.audioOutputs():
                 raw.append(dev.description())
@@ -1488,14 +1552,15 @@ class AudioEffectsController(QObject):
             else:
                 mode_short = 'Exclusive' if self.profile.output_mode == 'exclusive' else 'Shared'
                 mode_label = f'WASAPI {mode_short}'
-                dev_label = self.profile.output_device or 'Mặc định hệ thống'
+                dev_label = self.profile.output_device or tr_pair('Mặc định hệ thống', 'System Default')
                 out_text = self.profile.output_device or mode_short
                 out_detail = f'{dev_label} · {mode_label}'
 
         detail_tip = f'Nguồn: {src_detail}\nXử lý: {dsp_detail}\nĐầu ra: {out_detail}'
         self.panel.set_signal_path(src_text, dsp_text, out_text, tooltip=detail_tip)
-        if getattr(self, 'settings_studio', None) is not None:
-            self.settings_studio.sync_from_controller()
+        studio = getattr(self, 'settings_studio', None)
+        if studio is not None and studio.page.isVisible():
+            studio.sync_from_controller()
         stage_cb = getattr(self.window, '_on_audio_signal_path_updated', None)
         if callable(stage_cb):
             stage_cb(src_text, dsp_text, out_text, detail_tip)
@@ -1511,8 +1576,8 @@ class AudioEffectsController(QObject):
         self.stream.shutdown()
         self.prefetch.shutdown()
         self.panel.hide()
-        if self.benchmark_page is not None:
-            self.benchmark_page.shutdown()
+        if self._benchmark_page is not None:
+            self._benchmark_page.shutdown()
         if self.eq_dialog is not None:
             self.eq_dialog.close()
             self.eq_dialog.deleteLater()

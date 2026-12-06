@@ -42,6 +42,16 @@ if (-not $VersionMatch.Success) {
 $AppVersion = $VersionMatch.Groups[1].Value
 Write-Host "BoTube release version: v$AppVersion" -ForegroundColor Cyan
 
+# 1b. Verify Windows EXE version resource matches APP_VERSION (prevents version drift on release)
+$VerInfoFile = Join-Path $RepoRoot "packaging\file_version_info.txt"
+if (Test-Path $VerInfoFile) {
+    $VerInfoRaw = Get-Content -Path $VerInfoFile -Raw -Encoding UTF8
+    if ($VerInfoRaw -notmatch "StringStruct\('FileVersion',\s*'$([regex]::Escape($AppVersion))(\.0)?'\)" -or
+        $VerInfoRaw -notmatch "StringStruct\('ProductVersion',\s*'$([regex]::Escape($AppVersion))(\.0)?'\)") {
+        throw "Version mismatch: packaging\file_version_info.txt does not match APP_VERSION ($AppVersion) in app\version.py"
+    }
+}
+
 # 2. Optionally run build_app.py first
 if ($BuildPortable) {
     $VenvPython = Join-Path $RepoRoot "venv\Scripts\python.exe"
@@ -56,21 +66,28 @@ if ($BuildPortable) {
 # 3. Resolve PyInstaller output directory containing BoTube.exe
 if (-not $SourceDir) {
     $DistRoot = Join-Path $RepoRoot "dist"
-    $Candidates = @()
-    if (Test-Path $DistRoot) {
-        $Candidates += Get-ChildItem -Path $DistRoot -Directory -Filter "release-*" |
-            Sort-Object LastWriteTime -Descending |
-            ForEach-Object { Join-Path $_.FullName "BoTube" } |
-            Where-Object { Test-Path (Join-Path $_ "BoTube.exe") }
-        $DefaultDist = Join-Path $DistRoot "BoTube"
-        if (Test-Path (Join-Path $DefaultDist "BoTube.exe")) {
-            $Candidates += $DefaultDist
+    $DefaultDist = Join-Path $DistRoot "BoTube"
+    if ($BuildPortable -and (Test-Path (Join-Path $DefaultDist "BoTube.exe"))) {
+        $SourceDir = $DefaultDist
+    } else {
+        $Candidates = @()
+        if (Test-Path $DistRoot) {
+            $Candidates += Get-ChildItem -Path $DistRoot -Directory -Filter "release-*" |
+                ForEach-Object { Join-Path $_.FullName "BoTube" } |
+                Where-Object { Test-Path (Join-Path $_ "BoTube.exe") }
+            if (Test-Path (Join-Path $DefaultDist "BoTube.exe")) {
+                $Candidates += $DefaultDist
+            }
         }
+        if ($Candidates.Count -eq 0) {
+            throw "No built BoTube.exe found under $DistRoot. Run with -BuildPortable or specify -SourceDir."
+        }
+        $SourceDir = (
+            $Candidates |
+                Sort-Object { (Get-Item (Join-Path $_ "BoTube.exe")).LastWriteTime } -Descending |
+                Select-Object -First 1
+        )
     }
-    if ($Candidates.Count -eq 0) {
-        throw "No built BoTube.exe found under $DistRoot. Run with -BuildPortable or specify -SourceDir."
-    }
-    $SourceDir = $Candidates[0]
 }
 $SourceDir = (Resolve-Path $SourceDir).Path
 if (-not (Test-Path (Join-Path $SourceDir "BoTube.exe"))) {

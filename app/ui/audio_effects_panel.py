@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QFrame,
     QSizePolicy,
+    QScrollArea,
 )
 
 from core.audio_profile import AudioProfile, FLAT_EQ_BANDS, detect_preset, normalize_peq_filters, preset_profile
@@ -79,9 +80,23 @@ class AudioEffectsPanel(QWidget):
             QFrame#advancedDivider { background: #202B38; max-height: 1px; border: none; }
         ''')
 
-        layout = QVBoxLayout(self)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } QScrollArea > QWidget > QWidget { background: transparent; }")
+        outer_layout.addWidget(self._scroll)
+
+        self._body = QWidget()
+        layout = QVBoxLayout(self._body)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
+        self._scroll.setWidget(self._body)
 
         # Clean header: Title + subtle state + 2 icon buttons
         hdr = QHBoxLayout()
@@ -98,12 +113,14 @@ class AudioEffectsPanel(QWidget):
         self.btn_recommended = QPushButton()
         self.btn_recommended.setObjectName('headerIconBtn')
         self.btn_recommended.setFixedSize(28, 28)
+        self.btn_recommended.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_recommended, 'sparkles', 'Cấu hình khuyên dùng', color=ACCENT, size=15, icon_only=True)
         hdr.addWidget(self.btn_recommended)
 
         self.reset = QPushButton()
         self.reset.setObjectName('headerIconBtn')
         self.reset.setFixedSize(28, 28)
+        self.reset.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.reset, 'rotate-ccw', 'Tắt xử lý (âm thanh gốc)', color=MUTED, size=15, icon_only=True)
         hdr.addWidget(self.reset)
         layout.addLayout(hdr)
@@ -175,6 +192,7 @@ class AudioEffectsPanel(QWidget):
         self.btn_open_eq = QPushButton('Equalizer')
         self.btn_open_eq.setObjectName('openEqBtn')
         self.btn_open_eq.setFixedHeight(34)
+        self.btn_open_eq.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_eq.setToolTip('Mở Equalizer 10 dải, Preamp và Crossfeed.')
         button_icon(self.btn_open_eq, 'sliders-horizontal', color=TEXT, size=15, icon_only=False)
         self.btn_open_eq.clicked.connect(self._request_open_eq)
@@ -201,6 +219,7 @@ class AudioEffectsPanel(QWidget):
         # Collapsible Advanced disclosure (collapsed by default)
         self.btn_advanced = QPushButton('Tùy chọn nâng cao  ▾')
         self.btn_advanced.setObjectName('advancedToggleBtn')
+        self.btn_advanced.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_advanced.clicked.connect(self._toggle_advanced)
         layout.addWidget(self.btn_advanced)
 
@@ -282,6 +301,7 @@ class AudioEffectsPanel(QWidget):
 
         self.btn_open_benchmark = QPushButton('Đo kiểm chất âm…')
         self.btn_open_benchmark.setFixedHeight(30)
+        self.btn_open_benchmark.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_benchmark.setToolTip('Mở tab đo phổ tần số và so sánh file gốc với cấu hình hiện tại.')
         self.btn_open_benchmark.clicked.connect(self._request_open_benchmark)
         adv_layout.addWidget(self.btn_open_benchmark)
@@ -331,10 +351,18 @@ class AudioEffectsPanel(QWidget):
             self.open_at(self._anchor_button)
 
     def retranslate_ui(self, lang: str | None = None):
-        from ui.i18n import translate_text, translate_widget_tree
+        from ui.i18n import translate_text, translate_widget_tree, tr_pair
         translate_widget_tree(self, lang)
         opening = not self.advanced_box.isHidden()
         self.btn_advanced.setText(translate_text('Tùy chọn nâng cao  ▴' if opening else 'Tùy chọn nâng cao  ▾', lang))
+        self.device_combo.blockSignals(True)
+        for i in range(self.device_combo.count()):
+            data = str(self.device_combo.itemData(i) or '')
+            if not data:
+                self.device_combo.setItemText(i, tr_pair('Mặc định hệ thống', 'System Default', lang))
+            elif '(Chưa cắm)' in self.device_combo.itemText(i) or '(Disconnected)' in self.device_combo.itemText(i):
+                self.device_combo.setItemText(i, f"{data} {tr_pair('(Chưa cắm)', '(Disconnected)', lang)}")
+        self.device_combo.blockSignals(False)
         self._refresh_eq_button()
         sig = getattr(self, '_last_signal_args', None)
         if sig is not None:
@@ -346,11 +374,12 @@ class AudioEffectsPanel(QWidget):
         self.output_device_changed.emit(self._output_device)
 
     def set_output_devices(self, devices: list[str], selected_device: str = ''):
+        from ui.i18n import tr_pair
         sel = (selected_device or '').strip()
         self._output_device = sel
         self.device_combo.blockSignals(True)
         self.device_combo.clear()
-        self.device_combo.addItem('Mặc định hệ thống', '')
+        self.device_combo.addItem(tr_pair('Mặc định hệ thống', 'System Default'), '')
         seen = set()
         for dev in devices or ():
             clean = str(dev or '').strip()
@@ -358,7 +387,7 @@ class AudioEffectsPanel(QWidget):
                 seen.add(clean.lower())
                 self.device_combo.addItem(clean, clean)
         if sel and sel.lower() not in seen:
-            self.device_combo.addItem(f'{sel} (Chưa cắm)', sel)
+            self.device_combo.addItem(f"{sel} {tr_pair('(Chưa cắm)', '(Disconnected)')}", sel)
         idx = self.device_combo.findData(sel)
         if idx < 0 and sel:
             for i in range(self.device_combo.count()):
@@ -512,10 +541,11 @@ class AudioEffectsPanel(QWidget):
         for w in widgets:
             w.blockSignals(True)
         if output_device is not None:
+            from ui.i18n import tr_pair
             self._output_device = str(output_device or '').strip()
             idx_d = self.device_combo.findData(self._output_device)
             if idx_d < 0 and self._output_device:
-                self.device_combo.addItem(f'{self._output_device} (Chưa cắm)', self._output_device)
+                self.device_combo.addItem(f"{self._output_device} {tr_pair('(Chưa cắm)', '(Disconnected)')}", self._output_device)
                 idx_d = self.device_combo.findData(self._output_device)
             self.device_combo.setCurrentIndex(max(0, idx_d))
         if isinstance(eq_state, dict):
@@ -587,13 +617,27 @@ class AudioEffectsPanel(QWidget):
 
     def open_at(self, button):
         self._anchor_button = button
-        self.adjustSize()
-        height = self.layout().totalHeightForWidth(self.width())
-        if height >= 0:
-            self.resize(self.width(), height)
-        point = button.mapToGlobal(QPoint(button.width() // 2, 0))
         screen = button.screen().availableGeometry()
-        x = max(screen.left() + 8, min(point.x() - self.width() // 2, screen.right() - self.width() - 8))
-        y = max(screen.top() + 8, point.y() - self.height() - 10)
+        self._body.adjustSize()
+        body_lay = self._body.layout()
+        desired_h = body_lay.totalHeightForWidth(self.width()) if body_lay is not None else self._body.sizeHint().height()
+        if desired_h <= 0:
+            desired_h = self._body.sizeHint().height()
+        max_h = max(240, screen.height() - 20)
+        final_h = min(max(desired_h + 4, 180), max_h)
+        self.resize(self.width(), final_h)
+        top_center = button.mapToGlobal(QPoint(button.width() // 2, 0))
+        bottom_center = button.mapToGlobal(QPoint(button.width() // 2, button.height()))
+        x = max(screen.left() + 8, min(top_center.x() - self.width() // 2, screen.right() - self.width() - 8))
+        # Open above button by default (PlaybackBar); flip cleanly below when anchored near top edge (YouTube top bar)
+        above_y = top_center.y() - final_h - 10
+        below_y = bottom_center.y() + 8
+        if above_y < screen.top() + 8 and below_y + final_h <= screen.bottom() - 8:
+            y = below_y
+        elif above_y < screen.top() + 8 and (screen.bottom() - below_y) > (top_center.y() - screen.top()):
+            y = min(below_y, screen.bottom() - final_h - 8)
+        else:
+            y = max(screen.top() + 8, above_y)
+        y = max(screen.top() + 8, min(y, screen.bottom() - final_h - 8))
         self.move(x, y)
         self.show()

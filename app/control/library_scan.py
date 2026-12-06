@@ -96,17 +96,23 @@ class LibraryScanQueue(QObject):
             self.failed.emit(worker.error)
             return
         result = []
+        changed = False
         with self.library.lock:
             for item in worker.result:
                 current = self.library.items.get(item.id)
                 if current is None:
                     self.library.items[item.id] = current = item
+                    changed = True
                 else:
-                    current.path, current.mtime = item.path, item.mtime
-                    if current.duration == 0:
+                    if current.path != item.path or current.mtime != item.mtime:
+                        current.path, current.mtime = item.path, item.mtime
+                        changed = True
+                    if current.duration == 0 and item.duration:
                         current.duration = item.duration
+                        changed = True
                 result.append(current)
-        self._persist()
+        if changed:
+            self._persist()
         self.completed.emit(result)
 
     def _persist(self):

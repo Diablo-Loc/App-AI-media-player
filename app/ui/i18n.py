@@ -979,6 +979,8 @@ VI_TO_EN: dict[str, str] = {
     'Nhẹ — CRF 23 / CQ 26': 'Compact — CRF 23 / CQ 26',
     'Tự động — Ưu tiên GPU NVIDIA (NVENC ⚡)': 'Auto — Prefer NVIDIA GPU (NVENC ⚡)',
     'GPU NVIDIA — h264_nvenc (Siêu tốc ⚡)': 'NVIDIA GPU — h264_nvenc (Ultra-fast ⚡)',
+    'Tự động — Đang kiểm tra GPU NVENC…': 'Auto — Checking NVIDIA GPU (NVENC)…',
+    'GPU NVIDIA — h264_nvenc (Đang kiểm tra…)': 'NVIDIA GPU — h264_nvenc (Checking…)',
     'Tự động — CPU libx264 (Chưa có NVENC)': 'Auto — CPU libx264 (NVENC unavailable)',
     'GPU NVIDIA — h264_nvenc (Tự chuyển CPU nếu thiếu)': 'NVIDIA GPU — h264_nvenc (Auto CPU fallback)',
     'CPU — libx264 (Chuẩn phần mềm)': 'CPU — libx264 (Software standard)',
@@ -1580,10 +1582,8 @@ class AppLanguageManager(QObject):
         self.window = window
         self._settings = settings
         self._callback = self._on_global_language_changed
+        self._app_filter_installed = False
         register_language_listener(self._callback)
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
         self.destroyed.connect(self._cleanup_on_destroy)
 
         if settings is not None:
@@ -1591,17 +1591,32 @@ class AppLanguageManager(QObject):
             set_language(lang, persist=False)
         else:
             lang = reload_language_from_settings()
+        self._sync_app_event_filter(lang)
         if lang == 'en':
             QTimer.singleShot(0, lambda: self.apply_language('en'))
 
-    def _cleanup_on_destroy(self, *_args) -> None:
-        unregister_language_listener(self._callback)
+    def _sync_app_event_filter(self, lang: str) -> None:
+        """Only hook QApplication events when English translation is active (zero overhead in VI)."""
+        want = normalize_language(lang) == 'en'
+        if want == self._app_filter_installed:
+            return
         app = QApplication.instance()
-        if app is not None:
+        if app is None:
+            self._app_filter_installed = False
+            return
+        if want:
+            app.installEventFilter(self)
+            self._app_filter_installed = True
+        else:
             try:
                 app.removeEventFilter(self)
             except RuntimeError:
                 pass
+            self._app_filter_installed = False
+
+    def _cleanup_on_destroy(self, *_args) -> None:
+        unregister_language_listener(self._callback)
+        self._sync_app_event_filter('vi')
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if _CURRENT_LANG == 'en' and event.type() == QEvent.Type.Show:
@@ -1628,6 +1643,7 @@ class AppLanguageManager(QObject):
 
     def apply_language(self, lang: str) -> None:
         target = normalize_language(lang)
+        self._sync_app_event_filter(target)
         win = self.window
         if win is None:
             return
@@ -1652,7 +1668,7 @@ class AppLanguageManager(QObject):
                     panel.retranslate_ui(target)
                 else:
                     translate_widget_tree(panel, target)
-            bench = getattr(fx, '_benchmark_page', None) or getattr(fx, 'benchmark_page', None)
+            bench = getattr(fx, '_benchmark_page', None)
             if bench is not None and hasattr(bench, 'retranslate_ui'):
                 bench.retranslate_ui(target)
 

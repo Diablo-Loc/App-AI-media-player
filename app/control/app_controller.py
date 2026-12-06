@@ -193,6 +193,9 @@ class AppController(QObject):
                 media_id=media_id,
                 input_path=video_path
             )
+        elif result.status == SubtitleStatus.MISSING:
+            self._reset_ai_progress()
+            self._show_status("⚠️ Không thể đọc tệp phụ đề cho bài này.")
 
     # =========================================================
     # AI CALLBACKS
@@ -210,13 +213,22 @@ class AppController(QObject):
         source_path = str(self.current_media_item.path) if self.current_media_item else None
         
         # ===== 2. LƯU JSON (CỰC QUAN TRỌNG) =====
-        saved_path = self.subtitle_mgr.save_segments(
-            media_id=media_id,
-            segments=segments,
-            source_path=source_path 
-        )
+        try:
+            saved_path = self.subtitle_mgr.save_segments(
+                media_id=media_id,
+                segments=segments,
+                source_path=source_path,
+            )
+        except Exception as save_err:
+            logger.error("❌ Lỗi lưu phụ đề AI: %s", save_err)
+            err_msg = f"❌ Không lưu được phụ đề: {save_err}"
+            self._fail_ai_progress(err_msg)
+            self._show_status(err_msg)
+            return
         if not saved_path:
-            self._show_status("❌ Không lưu được phụ đề. Vui lòng kiểm tra thư mục lưu.")
+            err_msg = "❌ Không lưu được phụ đề. Vui lòng kiểm tra thư mục lưu."
+            self._fail_ai_progress(err_msg)
+            self._show_status(err_msg)
             return
 
         # ===== 3. RENDER ASS =====
@@ -330,7 +342,7 @@ class AppController(QObject):
         if bar is None:
             if hasattr(self.window, "statusBar") and self.window.statusBar():
                 self.window.statusBar().showMessage(message, 5000)
-        elif not bar._running and bar._state == "idle":
+        elif not bar._running and bar._state in ("idle", "notice"):
             bar.show_notice(message, hide_delay_ms=3000)
         logger.info(f"📢 {message}")
 

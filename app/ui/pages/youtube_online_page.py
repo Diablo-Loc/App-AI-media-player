@@ -298,8 +298,9 @@ class YouTubeOnlinePage(QWidget):
         self._ultra_lite_mode: bool = bool(self.profile.get_pref("ultra_lite_mode", False))
         self._rail_anim: QVariantAnimation | None = None
 
-        # Worker tracking with generation counters
+        # Worker tracking with generation counters & full live-worker set for clean shutdown
         self._workers: dict[str, _TaskWorker] = {}
+        self._live_workers: set[_TaskWorker] = set()
         self._gens: dict[str, int] = {}
 
         # Build UI & guard ComboBoxes/Sliders from accidental scroll-wheel changes
@@ -356,6 +357,12 @@ class YouTubeOnlinePage(QWidget):
         self._grid_resize_timer.setSingleShot(True)
         self._grid_resize_timer.setInterval(120)
         self._grid_resize_timer.timeout.connect(self._relayout_home_grid)
+
+        self._channel_resize_timer = QTimer(self)
+        self._channel_resize_timer.setSingleShot(True)
+        self._channel_resize_timer.setInterval(80)
+        self._channel_resize_timer.timeout.connect(lambda: self._reflow_channel_grid(force=False))
+        self._channel_grid_layout_key: tuple[int, int, int] | None = None
 
         # Incremental smooth home-grid card inserter (prevents 40-card GUI freeze on weak CPUs!)
         self._grid_batch_timer = QTimer(self)
@@ -1391,6 +1398,7 @@ class YouTubeOnlinePage(QWidget):
         self.btn_q_shuffle.setObjectName("ytIconBtn")
         self.btn_q_shuffle.setCheckable(True)
         self.btn_q_shuffle.setFixedSize(32, 32)
+        self.btn_q_shuffle.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_q_shuffle, "shuffle", "Shuffle", color=MUTED, size=15)
         self.btn_q_shuffle.toggled.connect(self._on_shuffle_toggled)
 
@@ -1398,6 +1406,7 @@ class YouTubeOnlinePage(QWidget):
         self.btn_q_repeat.setObjectName("ytIconBtn")
         self.btn_q_repeat.setCheckable(True)
         self.btn_q_repeat.setFixedSize(32, 32)
+        self.btn_q_repeat.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_q_repeat, "repeat", "Repeat", color=MUTED, size=15)
         self.btn_q_repeat.toggled.connect(self._on_repeat_toggled)
 
@@ -1478,11 +1487,13 @@ class YouTubeOnlinePage(QWidget):
         self.btn_chan_videos.setCheckable(True)
         self.btn_chan_videos.setChecked(True)
         self.btn_chan_videos.setFixedHeight(30)
+        self.btn_chan_videos.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_chan_videos.clicked.connect(lambda: self._switch_channel_tab("videos"))
         self.btn_chan_playlists = QPushButton()
         self.btn_chan_playlists.setObjectName("ytChipBtn")
         self.btn_chan_playlists.setCheckable(True)
         self.btn_chan_playlists.setFixedHeight(30)
+        self.btn_chan_playlists.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_chan_playlists.clicked.connect(lambda: self._switch_channel_tab("playlists"))
         tab_row.addWidget(self.btn_chan_videos)
         tab_row.addWidget(self.btn_chan_playlists)
@@ -1680,18 +1691,21 @@ class YouTubeOnlinePage(QWidget):
         self.btn_mini_prev = QPushButton()
         self.btn_mini_prev.setObjectName("ytIconBtn")
         self.btn_mini_prev.setFixedSize(34, 34)
+        self.btn_mini_prev.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_mini_prev, "skip-back", "Previous", color=TEXT, size=16)
         self.btn_mini_prev.clicked.connect(self.play_previous)
 
         self.btn_mini_play = QPushButton()
         self.btn_mini_play.setObjectName("ytPlayCircle")
         self.btn_mini_play.setFixedSize(38, 38)
+        self.btn_mini_play.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_mini_play, "play", "Play/Pause", color=INK, size=17)
         self.btn_mini_play.clicked.connect(self.toggle_play_pause)
 
         self.btn_mini_next = QPushButton()
         self.btn_mini_next.setObjectName("ytIconBtn")
         self.btn_mini_next.setFixedSize(34, 34)
+        self.btn_mini_next.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_mini_next, "skip-forward", "Next", color=TEXT, size=16)
         self.btn_mini_next.clicked.connect(self.play_next)
 
@@ -1964,6 +1978,21 @@ class YouTubeOnlinePage(QWidget):
         clr_lbl = tr_pair(" Xóa lịch sử", " Clear History", lg)
         button_icon(self.btn_lib_clear_hist, "trash", clr_lbl.strip(), color=TEXT, size=14, icon_only=False)
         self.btn_lib_clear_hist.setText(clr_lbl)
+        self.btn_toggle_rail.setToolTip(tr_pair("Thu gọn / Mở thanh điều hướng", "Toggle navigation rail", lg))
+        self.btn_sub_style.setToolTip(tr_pair("Cài đặt giao diện Phụ đề BoTube", "BoTube Subtitle Appearance", lg))
+        self.btn_pip_mini.setToolTip(
+            tr_pair("Đang ở Mini-Player (bấm để thu về)", "In Mini-Player (click to restore)", lg)
+            if self._pip_window is not None
+            else tr_pair("Chế độ Mini-Player nổi", "Floating Mini-Player", lg)
+        )
+        self.lbl_audio_badge.setToolTip(
+            tr_pair(
+                "Bấm để mở BoTube Audio Studio (WASAPI Exclusive / EQ / DAC)",
+                "Click to open BoTube Audio Studio (WASAPI Exclusive / EQ / DAC)",
+                lg,
+            )
+        )
+        self._refresh_passthrough_pill()
         self.btn_mini_open.setText(tr_pair("Mở trình phát", "Open Player", lg))
         if getattr(self, "_stage_loading_active", False):
             buf_txt = (
@@ -2229,19 +2258,22 @@ class YouTubeOnlinePage(QWidget):
             self.lbl_busy.setText(busy_text)
 
         worker = _TaskWorker(gen, fn, pass_processes=pass_processes, parent=self)
+        self._live_workers.add(worker)
 
         def _handle_ok(g: int, result: Any) -> None:
-            if g != self._gens.get(slot_name):
+            if self._shutting_down or g != self._gens.get(slot_name):
                 return
-            self._workers.pop(slot_name, None)
+            if self._workers.get(slot_name) is worker:
+                self._workers.pop(slot_name, None)
             if busy_text and self.lbl_busy.text() == busy_text:
                 self.lbl_busy.setText("")
             on_ok(result)
 
         def _handle_err(g: int, msg: str) -> None:
-            if g != self._gens.get(slot_name):
+            if self._shutting_down or g != self._gens.get(slot_name):
                 return
-            self._workers.pop(slot_name, None)
+            if self._workers.get(slot_name) is worker:
+                self._workers.pop(slot_name, None)
             if busy_text and self.lbl_busy.text() == busy_text:
                 self.lbl_busy.setText("")
             if on_err is not None:
@@ -2249,9 +2281,17 @@ class YouTubeOnlinePage(QWidget):
             else:
                 self.status_message.emit(f"YouTube Online: {msg}")
 
+        def _handle_finished(w: _TaskWorker = worker, g: int = gen) -> None:
+            self._live_workers.discard(w)
+            if self._workers.get(slot_name) is w:
+                self._workers.pop(slot_name, None)
+            if g == self._gens.get(slot_name) and busy_text and self.lbl_busy.text() == busy_text:
+                self.lbl_busy.setText("")
+            w.deleteLater()
+
         worker.finished_ok.connect(_handle_ok)
         worker.failed.connect(_handle_err)
-        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(_handle_finished)
         self._workers[slot_name] = worker
         worker.start()
 
@@ -2310,7 +2350,20 @@ class YouTubeOnlinePage(QWidget):
                 button_icon(b, ico_name, b.toolTip() or k, color=ACCENT if (k == "watch" or checked) else MUTED, size=17, icon_only=False)
 
             if record_nav:
-                entry = nav_state or {"view": view_idx}
+                entry = dict(nav_state) if nav_state else {"view": view_idx}
+                entry.setdefault("view", view_idx)
+                if view_idx == self.VIEW_HOME:
+                    entry.setdefault("topic", self._current_topic)
+                    entry.setdefault("search_query", self._current_search_query)
+                    entry.setdefault("search_filter", self._current_search_filter)
+                elif view_idx == self.VIEW_LIBRARY:
+                    entry.setdefault("lib_section", self._active_lib_section)
+                elif view_idx == self.VIEW_CHANNEL and self._active_channel is not None:
+                    entry.setdefault("channel_id", self._active_channel.channel_id)
+                    entry.setdefault("channel_name", self._active_channel.name)
+                elif view_idx == self.VIEW_PLAYLIST and self._active_playlist_url:
+                    entry.setdefault("playlist_url", self._active_playlist_url)
+                    entry.setdefault("playlist_title", self._active_playlist_title)
                 self._nav_history = self._nav_history[: self._nav_index + 1]
                 self._nav_history.append(entry)
                 self._nav_index = len(self._nav_history) - 1
@@ -2347,7 +2400,52 @@ class YouTubeOnlinePage(QWidget):
         self.btn_back.setEnabled(self._nav_index > 0)
         self.btn_forward.setEnabled(self._nav_index + 1 < len(self._nav_history))
         view = int(entry.get("view", self.VIEW_HOME))
-        self._show_view(view, record_nav=False)
+        if view == self.VIEW_HOME:
+            q = str(entry.get("search_query") or "")
+            topic = str(entry.get("topic") or "all")
+            sfilter = str(entry.get("search_filter") or "all")
+            if q:
+                self._current_search_query = q
+                self._current_search_filter = sfilter
+                self.search_input.setText(q)
+                for k, b in self.filter_buttons.items():
+                    b.setChecked(k == sfilter)
+                self._perform_search(q, sfilter, record_nav=False)
+            else:
+                self._current_search_query = ""
+                self.search_input.blockSignals(True)
+                self.search_input.clear()
+                self.search_input.blockSignals(False)
+                self.search_filter_bar.hide()
+                self.chips_scroll.show()
+                self._current_topic = topic
+                for k, b in self.topic_buttons.items():
+                    b.setChecked(k == topic)
+                self._show_view(self.VIEW_HOME, record_nav=False)
+                self._load_home_feed(topic, force_refresh=False)
+        elif view == self.VIEW_LIBRARY:
+            sec = str(entry.get("lib_section") or self._active_lib_section or "playlists")
+            self._active_lib_section = sec
+            self._show_view(self.VIEW_LIBRARY, record_nav=False)
+            self._render_library_section(sec)
+        elif view == self.VIEW_CHANNEL:
+            cid = str(entry.get("channel_id") or "").strip()
+            cname = str(entry.get("channel_name") or "").strip()
+            ctab = str(entry.get("channel_tab") or "videos").strip() or "videos"
+            if cid:
+                self.open_channel(cid, cname, tab=ctab, record_nav=False)
+            else:
+                self._show_view(view, record_nav=False)
+        elif view == self.VIEW_PLAYLIST:
+            purl = str(entry.get("playlist_url") or "").strip()
+            ptitle = str(entry.get("playlist_title") or "").strip()
+            pseed = str(entry.get("seed_video_id") or "").strip()
+            if purl:
+                self.open_playlist(purl, title_hint=ptitle, seed_video_id=pseed, record_nav=False)
+            else:
+                self._show_view(view, record_nav=False)
+        else:
+            self._show_view(view, record_nav=False)
         self.sync_floating_overlays()
 
     def _on_subnav_clicked(self, key: str) -> None:
@@ -2373,13 +2471,15 @@ class YouTubeOnlinePage(QWidget):
         idx = self.stack.currentIndex()
         if idx == self.VIEW_HOME:
             if self._current_search_query:
-                self._perform_search(self._current_search_query, self._current_search_filter)
+                self._perform_search(self._current_search_query, self._current_search_filter, record_nav=False)
             else:
                 self._load_home_feed(self._current_topic, force_refresh=True)
         elif idx == self.VIEW_WATCH and self._current_item is not None:
             self._start_watching_item(self._current_item, force_refresh_stream=True)
         elif idx == self.VIEW_CHANNEL and self._active_channel is not None:
-            self.open_channel(self._active_channel.channel_id, self._active_channel.name)
+            self.open_channel(self._active_channel.channel_id, self._active_channel.name, record_nav=False)
+        elif idx == self.VIEW_PLAYLIST and self._active_playlist_url:
+            self.open_playlist(self._active_playlist_url, title_hint=self._active_playlist_title, record_nav=False)
         elif idx == self.VIEW_LIBRARY:
             active_lib = next((k for k, b in self.lib_tab_btns.items() if b.isChecked()), "playlists")
             if active_lib in self._COOKIE_SECTION_TARGETS and self._has_cookie_connected():
@@ -2480,8 +2580,8 @@ class YouTubeOnlinePage(QWidget):
         if self._current_search_query:
             self._perform_search(self._current_search_query, fkey)
 
-    def _perform_search(self, query: str, filter_key: str) -> None:
-        self._show_view(self.VIEW_HOME, record_nav=True)
+    def _perform_search(self, query: str, filter_key: str, *, record_nav: bool = True) -> None:
+        self._show_view(self.VIEW_HOME, record_nav=record_nav)
         self.chips_scroll.hide()
         self.search_filter_bar.show()
         self.lbl_search_heading.setText(tr_pair(f"Kết quả: “{query}”", f"Results: “{query}”"))
@@ -3119,6 +3219,9 @@ class YouTubeOnlinePage(QWidget):
             return
         now_m = time.monotonic()
         if self._stream_recovery_vid == video_id and (now_m - float(getattr(self, "_stream_recovery_mono", 0.0) or 0.0)) < 30.0:
+            if hasattr(self.player, "cancel_stream_recovery"):
+                self.player.cancel_stream_recovery()
+            self._on_buffering_changed(False)
             return
         self._stream_recovery_vid = video_id
         self._stream_recovery_mono = now_m
@@ -3147,7 +3250,10 @@ class YouTubeOnlinePage(QWidget):
         )
 
     def _on_stream_error(self, msg: str) -> None:
+        if hasattr(self.player, "cancel_stream_recovery"):
+            self.player.cancel_stream_recovery()
         self._on_buffering_changed(False)
+        self.lbl_audio_badge.style().unpolish(self.lbl_audio_badge)
         self.lbl_audio_badge.setObjectName("ytErrorBadge")
         self.lbl_audio_badge.setText(tr_pair("Lỗi kết nối luồng", "Stream Error"))
         self.lbl_audio_badge.style().polish(self.lbl_audio_badge)
@@ -3188,8 +3294,8 @@ class YouTubeOnlinePage(QWidget):
             self._load_comments_async()
         self._emit_media_state(self.player.is_playing)
         # Proactively pre-resolve the #1 next track via fast 0.25s InnerTube IOS (skipped in Ultra-Lite to save RAM/CPU!)
-        if not self._ultra_lite_mode:
-            QTimer.singleShot(1200, self._maybe_preresolve_next)
+        if not self._ultra_lite_mode and not self._shutting_down:
+            QTimer.singleShot(1200, self, self._maybe_preresolve_next)
 
     def _format_description_html(self, desc: str) -> str:
         escaped = html.escape(desc)
@@ -3659,7 +3765,7 @@ class YouTubeOnlinePage(QWidget):
             self._maybe_preresolve_next()
 
     def _maybe_preresolve_next(self) -> None:
-        if self._ultra_lite_mode:
+        if self._shutting_down or self._ultra_lite_mode:
             return
         nxt_item: OnlineVideoItem | None = None
         if self._queue and (self._queue_index + 1) < len(self._queue):
@@ -4302,7 +4408,8 @@ class YouTubeOnlinePage(QWidget):
                 skip_translate=skip_tr,
                 parent=self,
             )
-            worker.progress.connect(self._on_ai_sub_progress)
+            worker._ai_temp_dir = self._ai_temp_dir
+            worker.progress.connect(lambda p, m, w=worker: self._on_ai_sub_progress(p, m, w))
             worker.data_ready.connect(lambda _mid, segs, v=vid, t=title, w=worker: self._on_ai_sub_finished(v, t, segs, w))
             worker.failed.connect(lambda _mid, err, w=worker: self._on_ai_sub_failed(err, w))
             worker.finished.connect(lambda w=worker: self._on_ai_worker_thread_exited(w))
@@ -4310,7 +4417,7 @@ class YouTubeOnlinePage(QWidget):
             self._retiring_ai_workers.add(worker)
             worker.start()
             # Keep Whisper/NLLB at BELOW_NORMAL CPU priority so live 1080p GPU video + WASAPI audio stay silky smooth!
-            QTimer.singleShot(450, lambda w=worker: self._lower_ai_worker_priority(w))
+            QTimer.singleShot(450, self, lambda w=worker: self._lower_ai_worker_priority(w))
         except Exception as err:
             self._on_ai_sub_failed(str(err))
 
@@ -4319,6 +4426,9 @@ class YouTubeOnlinePage(QWidget):
         self._retiring_ai_workers.discard(worker)
         if self._ai_worker is worker:
             self._ai_worker = None
+        w_tmp = getattr(worker, "_ai_temp_dir", None)
+        if w_tmp and w_tmp != self._ai_temp_dir:
+            self._cleanup_ai_temp_dir(w_tmp)
         try:
             worker.deleteLater()
         except RuntimeError:
@@ -4336,16 +4446,23 @@ class YouTubeOnlinePage(QWidget):
         except Exception:
             pass
 
-    def _on_ai_sub_progress(self, percent: int, message: str) -> None:
+    def _on_ai_sub_progress(self, percent: int, message: str, worker=None) -> None:
+        if worker is not None and worker is not self._ai_worker:
+            return
         pct = max(20, min(99, int(percent or 20)))
         self.ai_progress.setValue(pct)
         if message:
             self.lbl_ai_status.setText(f"🤖 {message} ({pct}%)")
+        if not self.ai_sub_bar.isVisible():
+            self.ai_sub_bar.show()
 
     def _on_ai_sub_finished(self, vid: str, title: str, segments: list[Any], worker=None) -> None:
-        if worker is None or self._ai_worker is worker:
-            self._ai_worker = None
-        self._cleanup_ai_temp_dir()
+        if worker is not None and worker is not self._ai_worker:
+            # Stale cancelled worker: clean ONLY its own temp dir; never touch the active job's bar or dir!
+            self._cleanup_ai_temp_dir(getattr(worker, "_ai_temp_dir", None))
+            return
+        self._ai_worker = None
+        self._cleanup_ai_temp_dir(getattr(worker, "_ai_temp_dir", None) or self._ai_temp_dir)
         self.ai_sub_bar.hide()
 
         cues = serialize_ai_segments_to_cues(segments)
@@ -4380,16 +4497,18 @@ class YouTubeOnlinePage(QWidget):
         )
 
     def _on_ai_sub_failed(self, err_msg: str, worker=None) -> None:
-        if worker is None or self._ai_worker is worker:
-            self._ai_worker = None
-        self._cleanup_ai_temp_dir()
+        if worker is not None and worker is not self._ai_worker:
+            self._cleanup_ai_temp_dir(getattr(worker, "_ai_temp_dir", None))
+            return
+        self._ai_worker = None
+        self._cleanup_ai_temp_dir(getattr(worker, "_ai_temp_dir", None) or self._ai_temp_dir)
         self.ai_sub_bar.hide()
         trim_process_memory()
         first_line = str(err_msg or "").strip().splitlines()
         short = first_line[-1][:140] if first_line else "AI Error"
         self.status_message.emit(tr_pair(f"⚠️ Không tạo được AI Sub: {short}", f"⚠️ AI Subtitle failed: {short}"))
 
-    def _cancel_ai_subtitle_job(self) -> None:
+    def _cancel_ai_subtitle_job(self, *, blocking: bool = False) -> None:
         self._ai_gen_vid = ""
         prev_dl = self._workers.pop("ai_audio_dl", None)
         if prev_dl is not None:
@@ -4397,24 +4516,40 @@ class YouTubeOnlinePage(QWidget):
         workers_to_stop = list(self._retiring_ai_workers)
         if self._ai_worker is not None and self._ai_worker not in workers_to_stop:
             workers_to_stop.append(self._ai_worker)
+        self._ai_worker = None
         for w in workers_to_stop:
             try:
-                if hasattr(w, "stop"):
-                    w.stop()
+                if blocking:
+                    if hasattr(w, "stop"):
+                        w.stop()
+                    else:
+                        w.requestInterruption()
+                        w.wait(1500)
                 else:
-                    w.requestInterruption()
-                    w.wait(1500)
+                    if hasattr(w, "cancel"):
+                        w.cancel()
+                    else:
+                        w.requestInterruption()
             except Exception:
                 pass
-        self._ai_worker = None
-        self._retiring_ai_workers.clear()
-        self._cleanup_ai_temp_dir()
+        if blocking:
+            for w in workers_to_stop:
+                self._cleanup_ai_temp_dir(getattr(w, "_ai_temp_dir", None))
+            self._retiring_ai_workers.clear()
+            self._cleanup_ai_temp_dir()
+        else:
+            # Detach current temp dir reference so a newly started job creates a fresh one safely
+            if not workers_to_stop:
+                self._cleanup_ai_temp_dir()
+            else:
+                self._ai_temp_dir = None
         self.ai_sub_bar.hide()
         trim_process_memory()
 
-    def _cleanup_ai_temp_dir(self) -> None:
-        tmp = self._ai_temp_dir
-        self._ai_temp_dir = None
+    def _cleanup_ai_temp_dir(self, target_dir: str | None = None) -> None:
+        tmp = target_dir if target_dir is not None else self._ai_temp_dir
+        if tmp and tmp == self._ai_temp_dir:
+            self._ai_temp_dir = None
         if tmp:
             try:
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -4590,20 +4725,21 @@ class YouTubeOnlinePage(QWidget):
         self._is_pill_mode = False
         if self._pill_window is not None:
             self._pill_window.hide()
-        win = self.window()
-        if win is not None:
-            if getattr(self, "_pre_pill_was_maximized", False):
-                win.showMaximized()
-            else:
-                win.show()
-                if win.isMinimized():
-                    win.showNormal()
-            win.unsetCursor()
-            win.setCursor(Qt.CursorShape.ArrowCursor)
-            win.raise_()
-            win.activateWindow()
-        QTimer.singleShot(0, self._sync_stage_frame_geometry)
-        QTimer.singleShot(60, self.sync_floating_overlays)
+        if not self._shutting_down:
+            win = self.window()
+            if win is not None:
+                if getattr(self, "_pre_pill_was_maximized", False):
+                    win.showMaximized()
+                else:
+                    win.show()
+                    if win.isMinimized():
+                        win.showNormal()
+                win.unsetCursor()
+                win.setCursor(Qt.CursorShape.ArrowCursor)
+                win.raise_()
+                win.activateWindow()
+            QTimer.singleShot(0, self, self._sync_stage_frame_geometry)
+            QTimer.singleShot(60, self, self.sync_floating_overlays)
 
     def toggle_mini_player(self) -> None:
         """Toggle isolated floating always-on-top YouTube PiP Mini-Player (zero video/audio drop!)."""
@@ -4656,21 +4792,22 @@ class YouTubeOnlinePage(QWidget):
         self._watch_left_lay.insertWidget(0, self.stage_frame)
         self.stage_frame.show()
         self._last_stage_target_h = 0
-        self._sync_stage_frame_geometry()
-        self._sync_floating_overlay_owners(self.window())
-        self.apply_subtitle_style(self._sub_style_cfg)
-        button_icon(self.btn_pip_mini, "picture-in-picture-2", tr_pair("Chế độ Mini-Player nổi", "Floating Mini-Player"), color=TEXT, size=15)
-        win = self.window()
-        if win is not None:
-            if win.isMinimized():
-                if bool(win.windowState() & Qt.WindowState.WindowMaximized):
-                    win.showMaximized()
-                else:
-                    win.showNormal()
-            win.raise_()
-            win.activateWindow()
-        QTimer.singleShot(0, self._sync_stage_frame_geometry)
-        QTimer.singleShot(60, self.sync_floating_overlays)
+        if not self._shutting_down:
+            self._sync_stage_frame_geometry()
+            self._sync_floating_overlay_owners(self.window())
+            self.apply_subtitle_style(self._sub_style_cfg)
+            button_icon(self.btn_pip_mini, "picture-in-picture-2", tr_pair("Chế độ Mini-Player nổi", "Floating Mini-Player"), color=TEXT, size=15)
+            win = self.window()
+            if win is not None:
+                if win.isMinimized():
+                    if bool(win.windowState() & Qt.WindowState.WindowMaximized):
+                        win.showMaximized()
+                    else:
+                        win.showNormal()
+                win.raise_()
+                win.activateWindow()
+            QTimer.singleShot(0, self, self._sync_stage_frame_geometry)
+            QTimer.singleShot(60, self, self.sync_floating_overlays)
 
     def _toggle_fullscreen_stage(self) -> None:
         win = self.window()
@@ -4736,21 +4873,38 @@ class YouTubeOnlinePage(QWidget):
         self.ctrl_box.raise_()
         self.unsetCursor()
         self.video_widget.unsetCursor()
+        if hasattr(self.video_widget, "videoWidget"):
+            self.video_widget.videoWidget().setCursor(Qt.CursorShape.PointingHandCursor)
         win = self.window()
         if win is not None:
             win.unsetCursor()
+            bar = getattr(win, "ai_progress_bar", None)
+            if bar is not None and bar._state != "idle":
+                bar.resume_with_controls(animate=True)
         if was_hidden:
-            self.apply_subtitle_style(self._sub_style_cfg)
+            self.sync_floating_overlays()
         self._fs_hide_timer.start()
 
     def _hide_fs_controls_if_idle(self) -> None:
         if not self._is_fullscreen_stage:
             return
-        if self.ctrl_box.underMouse() or QApplication.activePopupWidget() is not None:
+        win = self.window()
+        bar = getattr(win, "ai_progress_bar", None) if win is not None else None
+        if (
+            self.ctrl_box.underMouse()
+            or QApplication.activePopupWidget() is not None
+            or (bar is not None and bar.isVisible() and bar.underMouse())
+        ):
             self._fs_hide_timer.start()
             return
+        if bar is not None:
+            bar.suspend_for_controls_hide()
         self.ctrl_box.hide()
-        self.apply_subtitle_style(self._sub_style_cfg)
+        self.setCursor(Qt.CursorShape.BlankCursor)
+        self.video_widget.setCursor(Qt.CursorShape.BlankCursor)
+        if hasattr(self.video_widget, "videoWidget"):
+            self.video_widget.videoWidget().setCursor(Qt.CursorShape.BlankCursor)
+        self.sync_floating_overlays()
 
     def exit_fullscreen_stage(self) -> None:
         if not self._is_fullscreen_stage:
@@ -4759,6 +4913,8 @@ class YouTubeOnlinePage(QWidget):
         self._fs_hide_timer.stop()
         self.unsetCursor()
         self.video_widget.unsetCursor()
+        if hasattr(self.video_widget, "videoWidget"):
+            self.video_widget.videoWidget().setCursor(Qt.CursorShape.PointingHandCursor)
         try:
             self.video_widget.removeEventFilter(self)
             if hasattr(self.video_widget, "videoWidget"):
@@ -4780,16 +4936,18 @@ class YouTubeOnlinePage(QWidget):
         self._watch_left_lay.insertWidget(1, self.ctrl_box)
         self.ctrl_box.show()
 
-        self.lbl_sub_overlay.setObjectName("ytSubOverlay")
-        self.lbl_sub_overlay.style().polish(self.lbl_sub_overlay)
+        if getattr(self, "lbl_sub_overlay", None) is not None:
+            self.lbl_sub_overlay.setObjectName("ytSubOverlay")
+            self.lbl_sub_overlay.style().polish(self.lbl_sub_overlay)
         self.player.set_subtitle_fullscreen(False)
-        self.apply_subtitle_style(self._sub_style_cfg)
+        if not self._shutting_down:
+            self.apply_subtitle_style(self._sub_style_cfg)
 
         self.top_bar.show()
         self.sub_nav.show()
         self.watch_right_panel.setVisible(not self._cinema_mode)
         self.stack.setCurrentIndex(self.VIEW_WATCH)
-        if win is not None:
+        if win is not None and not self._shutting_down:
             if hasattr(win, "mouse_hide_timer") and win.mouse_hide_timer.isActive():
                 win.mouse_hide_timer.stop()
             if win.isFullScreen():
@@ -4801,10 +4959,14 @@ class YouTubeOnlinePage(QWidget):
                 win.playback_bar.hide()
             win.unsetCursor()
             win.setCursor(Qt.CursorShape.ArrowCursor)
+            bar = getattr(win, "ai_progress_bar", None)
+            if bar is not None and bar._state != "idle":
+                bar.resume_with_controls(animate=False)
         self._last_stage_target_h = 0
-        self._sync_stage_frame_geometry()
-        QTimer.singleShot(0, self._sync_stage_frame_geometry)
-        QTimer.singleShot(60, self.sync_floating_overlays)
+        if not self._shutting_down:
+            self._sync_stage_frame_geometry()
+            QTimer.singleShot(0, self, self._sync_stage_frame_geometry)
+            QTimer.singleShot(60, self, self.sync_floating_overlays)
         button_icon(self.btn_fs, "maximize", "Fullscreen", color=TEXT, size=15)
 
     def _update_mini_bar_visibility(self) -> None:
@@ -4935,7 +5097,10 @@ class YouTubeOnlinePage(QWidget):
         before_lite = self.get_ultra_lite_mode()
         dlg = _YouTubeAccountDialog(self.profile, client=self.client, parent=self)
         dlg.playlist_import_requested.connect(lambda u, t: self.open_playlist(u, title_hint=t))
-        dlg.exec()
+        try:
+            dlg.exec()
+        finally:
+            dlg.deleteLater()
         after_lite = bool(self.profile.get_pref("ultra_lite_mode", False))
         if after_lite != before_lite:
             self.set_ultra_lite_mode(after_lite)
@@ -4961,11 +5126,15 @@ class YouTubeOnlinePage(QWidget):
         if self._current_item and self._current_item.channel_id:
             self.open_channel(self._current_item.channel_id, self._current_item.channel_name)
 
-    def open_channel(self, channel_id: str, name_hint: str = "", tab: str = "videos") -> None:
+    def open_channel(self, channel_id: str, name_hint: str = "", tab: str = "videos", *, record_nav: bool = True) -> None:
         cid = str(channel_id or "").strip()
         if not cid:
             return
-        self._show_view(self.VIEW_CHANNEL, record_nav=True)
+        self._show_view(
+            self.VIEW_CHANNEL,
+            record_nav=record_nav,
+            nav_state={"channel_id": cid, "channel_name": name_hint or cid, "channel_tab": tab},
+        )
         self.lbl_chan_page_name.setText(name_hint or cid)
         self.lbl_chan_page_meta.setText(tr_pair("Đang tải thông tin kênh…", "Loading channel…"))
         self.btn_chan_page_sub.setChecked(self.profile.is_subscribed(cid))
@@ -4993,8 +5162,18 @@ class YouTubeOnlinePage(QWidget):
         self._refresh_subscribe_button_text()
         if info.avatar_url:
             self._thumbs.load(info.avatar_url, self.lbl_chan_page_avatar, QSize(68, 68), radius=34)
-        self._clear_layout(self.channel_grid)
+        self._reflow_channel_grid(force=True)
+
+    def _reflow_channel_grid(self, *, force: bool = True) -> None:
+        info = self._active_channel
+        if info is None:
+            return
         cols, card_w = self._compute_fluid_grid_metrics(self.channel_scroll)
+        layout_key = (id(info), cols, card_w // 12)
+        if not force and self._channel_grid_layout_key == layout_key and self.channel_grid.count() > 0:
+            return
+        self._channel_grid_layout_key = layout_key
+        self._clear_layout(self.channel_grid)
         for idx, it in enumerate(info.items):
             card = _OnlineVideoCard(it, self._thumbs, card_width=card_w)
             card.clicked.connect(self._on_card_clicked)
@@ -5014,12 +5193,26 @@ class YouTubeOnlinePage(QWidget):
         self.btn_chan_page_sub.setChecked(subbed)
         self._refresh_subscribe_button_text()
 
-    def open_playlist(self, playlist_url_or_id: str, *, title_hint: str = "", seed_video_id: str = "") -> None:
+    def open_playlist(
+        self,
+        playlist_url_or_id: str,
+        *,
+        title_hint: str = "",
+        seed_video_id: str = "",
+        record_nav: bool = True,
+    ) -> None:
         raw = str(playlist_url_or_id or "").strip()
         if not raw:
             return
-        self._show_view(self.VIEW_PLAYLIST, record_nav=True)
-        self._active_playlist_url = raw if raw.startswith(("http://", "https://", ":")) else f"https://www.youtube.com/playlist?list={raw}"
+        norm_url = raw if raw.startswith(("http://", "https://", ":")) else f"https://www.youtube.com/playlist?list={raw}"
+        self._active_playlist_url = norm_url
+        if title_hint:
+            self._active_playlist_title = title_hint
+        self._show_view(
+            self.VIEW_PLAYLIST,
+            record_nav=record_nav,
+            nav_state={"playlist_url": norm_url, "playlist_title": title_hint, "seed_video_id": seed_video_id},
+        )
         self.lbl_pl_page_title.setText(title_hint or tr_pair("Đang tải Playlist…", "Loading Playlist…"))
         self.lbl_pl_page_meta.setText("")
         self.lbl_pl_page_meta.setStyleSheet("color: #9AAABC; font-size: 12px;")
@@ -5058,6 +5251,8 @@ class YouTubeOnlinePage(QWidget):
         self.lbl_pl_page_title.setText(title)
         self.lbl_pl_page_meta.setText(tr_pair(f"{len(items)} video/bài hát", f"{len(items)} videos/tracks"))
         self._clear_layout(self.pl_list_lay)
+        video_items = [x for x in self._active_playlist_items if x.video_id]
+        vid_index_map = {id(x): i for i, x in enumerate(video_items)}
         for idx, it in enumerate(self._active_playlist_items):
             row = _CompactRelatedRow(it, self._thumbs, index_num=idx + 1)
             if it.item_type == "playlist" and it.playlist_id:
@@ -5065,10 +5260,11 @@ class YouTubeOnlinePage(QWidget):
                     lambda item_obj: self.open_playlist(item_obj.playlist_id, title_hint=item_obj.title)
                 )
             else:
+                q_idx = vid_index_map.get(id(it), 0)
                 row.clicked.connect(
-                    lambda item_obj, i=idx: self.play_video_item(
+                    lambda item_obj, i=q_idx, q=video_items: self.play_video_item(
                         item_obj,
-                        queue=[x for x in self._active_playlist_items if x.video_id],
+                        queue=list(q),
                         queue_index=i,
                         queue_title=self._active_playlist_title,
                     )
@@ -5077,9 +5273,9 @@ class YouTubeOnlinePage(QWidget):
         self.pl_list_lay.addStretch(1)
 
     def _play_active_playlist(self, *, shuffle: bool = False) -> None:
-        if not self._active_playlist_items:
+        items = [x for x in self._active_playlist_items if x.video_id]
+        if not items:
             return
-        items = list(self._active_playlist_items)
         if shuffle:
             random.shuffle(items)
         self.play_video_item(items[0], queue=items, queue_index=0, queue_title=self._active_playlist_title)
@@ -5533,10 +5729,12 @@ class YouTubeOnlinePage(QWidget):
                 btn_open = QPushButton(tr_pair("Xem Kênh", "Open Channel"))
                 btn_open.setObjectName("ytPrimaryPill")
                 btn_open.setFixedHeight(32)
+                btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_open.clicked.connect(lambda _c=False, cid=s["channel_id"], nm=s.get("name", ""): self.open_channel(cid, nm))
                 btn_unsub = QPushButton(tr_pair("Hủy đăng ký", "Unsubscribe"))
                 btn_unsub.setObjectName("ytActionPill")
                 btn_unsub.setFixedHeight(32)
+                btn_unsub.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_unsub.clicked.connect(lambda _c=False, cid=s["channel_id"], nm=s.get("name", ""): self._unsub_from_list(cid, nm))
                 row.addWidget(btn_open)
                 row.addWidget(btn_unsub)
@@ -5672,6 +5870,8 @@ class YouTubeOnlinePage(QWidget):
         cur = self.stack.currentIndex()
         if cur == self.VIEW_HOME and self._grid_items:
             self._grid_resize_timer.start()
+        elif cur == self.VIEW_CHANNEL and self._active_channel is not None:
+            self._channel_resize_timer.start()
         elif cur == self.VIEW_WATCH:
             self._sync_stage_frame_geometry()
         self._last_sub_anchor_rect = None
@@ -5693,6 +5893,7 @@ class YouTubeOnlinePage(QWidget):
         unregister_language_listener(self.retranslate)
         self._suggest_timer.stop()
         self._grid_resize_timer.stop()
+        self._channel_resize_timer.stop()
         self._grid_batch_timer.stop()
         self._grid_pending_items.clear()
         self._vol_save_timer.stop()
@@ -5707,8 +5908,12 @@ class YouTubeOnlinePage(QWidget):
             self._rail_anim = None
         if getattr(self, "seek_slider", None) is not None and hasattr(self.seek_slider, "cleanup"):
             self.seek_slider.cleanup()
-        self._cancel_ai_subtitle_job()
+        self._cancel_ai_subtitle_job(blocking=True)
         self._cleanup_bench_temp_dir()
+        # Exit Pill/PiP/Fullscreen BEFORE tearing down floating overlay widgets
+        self.exit_pill_mode()
+        self.exit_mini_player()
+        self.exit_fullscreen_stage()
         self.hide_floating_overlays()
         if self._window_filter_host is not None:
             try:
@@ -5742,23 +5947,26 @@ class YouTubeOnlinePage(QWidget):
             except RuntimeError:
                 pass
             self.stage_hud = None
-        self.exit_pill_mode()
         if self._pill_window is not None:
             self._pill_window.deleteLater()
             self._pill_window = None
-        self.exit_mini_player()
         if self._pip_window is not None:
             self._pip_window.deleteLater()
             self._pip_window = None
-        self.exit_fullscreen_stage()
-        for worker in list(self._workers.values()):
+        if hasattr(self.client, "close"):
+            self.client.close()
+        all_workers = list(self._live_workers | set(self._workers.values()))
+        for worker in all_workers:
             try:
                 worker.cancel()
+            except Exception:
+                pass
+        for worker in all_workers:
+            try:
                 worker.wait(1200)
             except Exception:
                 pass
         self._workers.clear()
+        self._live_workers.clear()
         self._thumbs.shutdown()
         self.player.shutdown()
-        if hasattr(self.client, "close"):
-            self.client.close()

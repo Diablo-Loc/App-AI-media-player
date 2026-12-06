@@ -192,6 +192,11 @@ class SettingsPage(QWidget):
         if downloader.exec():
             self.refresh_model_list()
             self.load_settings()
+            try:
+                from ui.i18n import get_language, translate_widget_tree
+                translate_widget_tree(self.combo_model, get_language())
+            except Exception:
+                pass
 
 
     # --- LOGIC LƯU TRỮ ---
@@ -246,10 +251,15 @@ class SettingsPage(QWidget):
         self.genius_key_input.setText(self.settings.value("genius_key", ""))
 
     def reset_to_defaults(self):
+        from ui.i18n import tr_pair
         # 🔥 HIỆN CỬA SỔ XÁC NHẬN TRƯỚC KHI RESET
         confirm = QMessageBox.question(
-            self, "Xác nhận", 
-            "Bạn có chắc chắn muốn đưa tất cả cài đặt về mặc định không?",
+            self,
+            tr_pair("Xác nhận", "Confirm Reset"),
+            tr_pair(
+                "Bạn có chắc chắn muốn đưa tất cả cài đặt về mặc định không?",
+                "Are you sure you want to reset all settings to defaults?",
+            ),
             QMessageBox.Yes | QMessageBox.No
         )
         if confirm == QMessageBox.Yes:
@@ -269,7 +279,11 @@ class SettingsPage(QWidget):
             if hasattr(self, 'volume_percent'):
                 self.volume_percent.setValue(50)
             self.save_settings_silent()
-            QMessageBox.information(self, "Hoàn tất", "🔄 Đã reset cài đặt về mặc định!")
+            QMessageBox.information(
+                self,
+                tr_pair("Hoàn tất", "Completed"),
+                tr_pair("🔄 Đã reset cài đặt về mặc định!", "🔄 All settings have been reset to defaults!"),
+            )
 
     # Hàm phụ để lưu mà không hiện pop-up (tránh làm phiền khi Reset)
     def save_settings_silent(self):

@@ -34,20 +34,23 @@ def extract_audio(input_path: str, output_path: str):
         # nhưng ở đây list cmd là đủ an toàn.
         # Cấu hình ẩn cửa sổ CMD trên Windows
         startupinfo = None
+        creationflags = 0
         if os.name == 'nt': # Nếu là Windows
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startupinfo.wShowWindow = subprocess.SW_HIDE # Ẩn cửa sổ
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
         subprocess.run(
-            cmd, 
-            check=True, 
-            capture_output=True, 
-            startupinfo=startupinfo
+            cmd,
+            check=True,
+            capture_output=True,
+            startupinfo=startupinfo,
+            creationflags=creationflags,
         )
         return True
     except subprocess.CalledProcessError as e:
-        error_msg = e.stderr.decode()
+        error_msg = (e.stderr or b"").decode("utf-8", errors="replace")
         print(f"❌ Lỗi FFmpeg: {error_msg}")
         return False
 

@@ -73,13 +73,18 @@ class ContentController:
         # 1. Chuyển trang
         self.main.content_stack.setCurrentIndex(PAGE_FORYOU)
 
-        # 2. Chuyển chế độ Normal
-        # [FIX 2] Tăng Timer lên 1 chút hoặc dùng Nested Timer để đảm bảo UI vẽ xong
+        # 2. Chuyển chế độ Normal (có kiểm tra vẫn còn ở tab For You để chống timer cũ đè tab khác)
         def safe_switch():
+            if self.main.content_stack.currentIndex() != PAGE_FORYOU:
+                return
             self._set_video_mode("normal")
-            # Sau khi set mode xong, đợi thêm 1 xíu để window maximize hẳn rồi mới hiện sub
             if hasattr(self.main, 'foryou_page'):
-                QTimer.singleShot(150, self.main.foryou_page.video_container.update_layout)
+                QTimer.singleShot(
+                    150,
+                    lambda: self.main.foryou_page.video_container.update_layout()
+                    if self.main.content_stack.currentIndex() == PAGE_FORYOU
+                    else None,
+                )
 
         QTimer.singleShot(50, safe_switch)
 

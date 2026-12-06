@@ -34,7 +34,7 @@ class VolumePopup(QWidget):
         # 3. Label hiển thị số
         self.lbl_value = QLabel("50")
         self.lbl_value.setStyleSheet("color: white; font-size: 14px; margin-left: 8px; border: none; background: transparent;")
-        self.lbl_value.setFixedWidth(30)
+        self.lbl_value.setFixedWidth(42)
 
         # Thêm vào layout
         self.container_layout.addWidget(self.lbl_icon)

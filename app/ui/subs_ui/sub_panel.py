@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QScrollArea,
 )
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtGui import QColor
 from subtitle.mode import SubtitleMode
 from ui.icons import ACCENT, MUTED, button_icon, label_icon
@@ -64,6 +64,7 @@ class SettingsPanel(QWidget):
         self._active_profile_key = None
         self._current_outline_color = "#090D16"
         self._current_font_color = "#FFFF00"
+        self._current_bg_color = "#000000"
 
         # --- BoTube Fluent Dark Dashboard (unified with ui.design_system Obsidian Slate + Mint) ---
         self.setStyleSheet("""
@@ -382,7 +383,7 @@ class SettingsPanel(QWidget):
         body.setSpacing(12)
 
         # LEFT CARD: Core Subtitle Display Controls
-        left_card = QFrame(content)
+        left_card = self._left_card = QFrame(content)
         left_card.setObjectName("subCoreCard")
         left_card.setFixedWidth(342)
         left = QVBoxLayout(left_card)
@@ -729,8 +730,13 @@ class SettingsPanel(QWidget):
         self.bg_opacity_changed.emit(val)
 
     def _open_color_dialog(self, target_type):
-        """Gộp chung hàm chọn màu an toàn, không bị chìm bên dưới video"""
-        dialog = QColorDialog(self)
+        """Gộp chung hàm chọn màu an toàn, khởi tạo đúng màu hiện tại."""
+        cur_hex = {
+            "font": getattr(self, "_current_font_color", "#FFFF00"),
+            "bg": getattr(self, "_current_bg_color", "#000000"),
+            "outline": getattr(self, "_current_outline_color", "#000000"),
+        }.get(target_type, "#FFFFFF")
+        dialog = QColorDialog(QColor(cur_hex), self)
         title_map = {"font": "Chọn màu chữ", "bg": "Chọn màu nền", "outline": "Chọn màu viền"}
         dialog.setWindowTitle(title_map.get(target_type, "Chọn màu"))
         dialog.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
@@ -744,6 +750,7 @@ class SettingsPanel(QWidget):
                     self.font_color_changed.emit(hex_c)
                     self._set_btn_color(self.btn_font_color, hex_c)
                 elif target_type == "bg":
+                    self._current_bg_color = hex_c
                     self.bg_color_changed.emit(hex_c)
                     self._set_btn_color(self.btn_bg_color, hex_c, is_dark_bg=True)
                 elif target_type == "outline":
@@ -772,7 +779,15 @@ class SettingsPanel(QWidget):
     def _on_reset_clicked(self):
         self.effects_panel.sync_options(None)
         self._sync_active_indicator(None)
-        self.blockSignals(True)
+        blockers = [
+            QSignalBlocker(w)
+            for w in (
+                self, self.combo_mode, self.slider_size, self.combo_opacity,
+                self.chk_lock, self.chk_fade, self.chk_phonetic, self.chk_word_karaoke,
+                self.chk_outline, self.slider_out_width, self.chk_shadow, self.slider_sha_alpha,
+                *self.speed_btns,
+            )
+        ]
 
         idx_en_vi = self.combo_mode.findData(SubtitleMode.EN_VI)
         if idx_en_vi != -1:
@@ -780,17 +795,20 @@ class SettingsPanel(QWidget):
 
         self.slider_size.setValue(24)
         self.lbl_size_val.setText("24 px")
+        self._current_font_color = "#FFFF00"
         self._set_btn_color(self.btn_font_color, "#FFFF00")
 
         idx_half = self.combo_opacity.findData(0.5)
         self.combo_opacity.setCurrentIndex(idx_half if idx_half != -1 else 4)
+        self._current_bg_color = "#000000"
         self._set_btn_color(self.btn_bg_color, "#000000", is_dark_bg=True)
 
         self.chk_lock.setChecked(False)
         self.chk_fade.setChecked(True)
         self.chk_phonetic.setChecked(False)
         self.chk_word_karaoke.setChecked(False)
-        self.speed_btns[2].setChecked(True)
+        for i_sp, btn_sp in enumerate(self.speed_btns):
+            btn_sp.setChecked(i_sp == 2)
 
         self.chk_outline.setChecked(True)
         self.slider_out_width.setValue(4)
@@ -802,9 +820,10 @@ class SettingsPanel(QWidget):
         self.slider_sha_alpha.setValue(160)
         self.lbl_shadow_val.setText("160")
 
-        self.blockSignals(False)
+        del blockers
         self.set_karaoke_recommendations(False)
 
+        self.playback_speed_changed.emit(1.0)
         self.reset_requested.emit()
 
     def sync_ui(self, config):
@@ -814,7 +833,14 @@ class SettingsPanel(QWidget):
         if not config:
             return
 
-        self.blockSignals(True)
+        blockers = [
+            QSignalBlocker(w)
+            for w in (
+                self, self.combo_mode, self.slider_size, self.combo_opacity,
+                self.chk_lock, self.chk_fade, self.chk_phonetic, self.chk_word_karaoke,
+                self.chk_outline, self.slider_out_width, self.chk_shadow, self.slider_sha_alpha,
+            )
+        ]
 
         saved_mode_raw = config.get("mode")
         found_mode = False
@@ -834,14 +860,16 @@ class SettingsPanel(QWidget):
         size_val = config.get("font_size", 24)
         self.slider_size.setValue(size_val)
         self.lbl_size_val.setText(f"{size_val} px")
-        self._set_btn_color(self.btn_font_color, config.get("font_color", "#FFFF00"))
+        self._current_font_color = config.get("font_color", "#FFFF00")
+        self._set_btn_color(self.btn_font_color, self._current_font_color)
 
         saved_op = config.get("bg_opacity", 0.5)
         for i in range(self.combo_opacity.count()):
             if abs(self.combo_opacity.itemData(i) - saved_op) < 0.01:
                 self.combo_opacity.setCurrentIndex(i)
                 break
-        self._set_btn_color(self.btn_bg_color, config.get("bg_color", "#000000"), is_dark_bg=True)
+        self._current_bg_color = config.get("bg_color", "#000000")
+        self._set_btn_color(self.btn_bg_color, self._current_bg_color, is_dark_bg=True)
 
         self.chk_outline.setChecked(config.get("outline_enabled", True))
         out_w = config.get("outline_width", 4)
@@ -861,11 +889,9 @@ class SettingsPanel(QWidget):
         karaoke_flag = bool(config.get("word_karaoke_enabled", False))
         self.chk_word_karaoke.setChecked(karaoke_flag)
 
-        self.blockSignals(False)
+        del blockers
         self.set_karaoke_recommendations(karaoke_flag)
         self._sync_active_indicator(saved_fx)
-
-        self._emit_style_update()
 
     def get_current_mode(self):
         return self.combo_mode.currentData()
@@ -889,6 +915,8 @@ class SettingsPanel(QWidget):
                 max(screen.left() + 8, min(self.x(), screen.right() - self.width() - 4)),
                 max(screen.top() + 8, min(self.y(), screen.bottom() - self.height() - 8)),
             )
+        if hasattr(self, "_left_card"):
+            self._left_card.setFixedWidth(min(342, max(250, int(self.width() * 0.42))))
         super().showEvent(event)
         if self._active_profile_key and self._active_profile_key in self.profile_btns and hasattr(self, "profile_scroll"):
             self.profile_scroll.ensureWidgetVisible(self.profile_btns[self._active_profile_key], 0, 2)

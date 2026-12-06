@@ -40,10 +40,6 @@ class WheelGuardFilter(QObject):
             if not widget.property("_botube_wheel_guarded"):
                 widget.setProperty("_botube_wheel_guarded", True)
                 widget.installEventFilter(self)
-        elif isinstance(widget, QWidget):
-            if not widget.property("_botube_wheel_container"):
-                widget.setProperty("_botube_wheel_container", True)
-                widget.installEventFilter(self)
 
     def protect_tree(self, root: QWidget) -> None:
         if root is None:
@@ -53,8 +49,7 @@ class WheelGuardFilter(QObject):
             self._protect_widget(child)
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        etype = event.type()
-        if etype == QEvent.Type.Wheel and _is_guarded_control(obj):
+        if event.type() == QEvent.Type.Wheel and _is_guarded_control(obj):
             if bool(obj.property("_allow_wheel")):
                 return False
             # Never hijack scroll wheels when hovering closed combos, sliders, or spinboxes.
@@ -70,15 +65,11 @@ class WheelGuardFilter(QObject):
                     finally:
                         self._forwarding = False
             return True
-        if etype == QEvent.Type.ChildAdded:
-            child = event.child() if hasattr(event, "child") else None
-            if isinstance(child, QWidget):
-                self.protect_tree(child)
         return False
 
 
 def install_wheel_guard(root: QWidget | None) -> WheelGuardFilter | None:
-    """Install recursive mouse-wheel protection on `root` and all current/future descendant controls."""
+    """Install mouse-wheel protection on guarded descendant controls under `root`."""
     if root is None:
         return None
     existing = getattr(root, _FILTER_ATTR, None)

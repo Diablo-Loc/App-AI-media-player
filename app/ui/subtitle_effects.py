@@ -1126,7 +1126,12 @@ class SubtitleEffects(QObject):
         if not self.options['enabled']:
             return False
         painter.save()
-        bounds = path.boundingRect()
+        plan = getattr(self.label, '_cached_plan', None)
+        bounds = (
+            plan.full_bounds
+            if (plan is not None and not plan.full_bounds.isNull())
+            else path.boundingRect()
+        )
         p = self.progress
         eased = 1 - (1 - p) ** 3
         remaining = 1 - eased

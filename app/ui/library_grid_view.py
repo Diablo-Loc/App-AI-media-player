@@ -2,7 +2,7 @@
 import math
 from collections import deque
 from pathlib import Path
-from PySide6.QtCore import QObject, QEvent, QRect, QTimer
+from PySide6.QtCore import QObject, QEvent, QRect, Qt, QTimer
 from .media_card import MediaCard
 
 _AUDIO_EXTENSIONS = frozenset({
@@ -163,6 +163,35 @@ class LibraryGridView(QObject):
             self.window.grid_widgets = live
             self.window.card_map = {card.id: card for card in live}
 
+    def _sync_empty_state(self, viewport):
+        lbl = getattr(self, '_empty_label', None)
+        if len(self.visible) > 0:
+            if lbl is not None and lbl.isVisible():
+                lbl.hide()
+            return
+        if lbl is None:
+            from PySide6.QtWidgets import QLabel
+            lbl = QLabel(self.page.grid_container)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet(
+                "QLabel { color: #8FA2B7; font-size: 14px; font-weight: 500; "
+                "background: transparent; border: none; padding: 28px; }"
+            )
+            self._empty_label = lbl
+        from ui.i18n import tr_pair
+        has_any = len(self.order) > 0
+        has_query = bool(self.query.strip() or self.media_type != 'all')
+        if has_any and has_query:
+            lbl.setText(tr_pair("Không tìm thấy video/nhạc nào phù hợp với bộ lọc hiện tại.", "No matching media files found for the current filter."))
+        else:
+            lbl.setText(tr_pair("Chưa có tệp media nào — bấm “Mở thư mục” phía trên để bắt đầu.", "No media files yet — click “Open Folder” above to get started."))
+        w = max(240, viewport.width() - 32)
+        h = max(140, min(260, viewport.height() - 40))
+        lbl.setGeometry(16, 24, w, h)
+        lbl.show()
+        lbl.raise_()
+
     def render(self):
         if self.closed or not self.page.isVisible():
             return
@@ -173,25 +202,52 @@ class LibraryGridView(QObject):
         pitch = 210 + gap
         row_count = math.ceil(len(self.visible)/columns)
         height = margins.top() + margins.bottom() + max(0, row_count*pitch-gap)
+        if len(self.visible) == 0:
+            height = max(height, max(180, viewport.height() - 16))
         self.page.grid_container.setMinimumHeight(height)
         self.page.grid_container.setMinimumWidth(0)
         top = self.page.scroll_area.verticalScrollBar().value()
         first = max(0, (top-margins.top())//pitch-1)
         last = min(row_count, math.ceil((top+viewport.height()-margins.top())/pitch)+1)
         indices = range(first*columns, min(len(self.visible), last*columns))
-        needed = len(indices)
-        while len(self.cards) > needed:
-            card = self.cards.pop()
-            card.hide()
-            self.layout.removeWidget(card)
-            card.deleteLater()
-        while len(self.cards) < needed:
-            card = MediaCard(self.visible[indices[len(self.cards)]], self.page.grid_container)
-            card.clicked.connect(self.window.on_media_clicked)
-            card.clicked.connect(self.window.sync_to_foryou)
-            # Keep the established grid/widget API; geometry is managed here.
-            self.layout.addWidget(card)
-            self.cards.append(card)
+        prev_by_key = {}
+        spare_cards = []
+        for card in self.cards:
+            key = getattr(card, '_row_signature', None)
+            if key is not None and key not in prev_by_key:
+                prev_by_key[key] = card
+            else:
+                spare_cards.append(card)
+
+        # Retain already-bound cards for items still in viewport (avoids rebinding 80%+ cards per scrolled row)
+        ordered_cards = [None] * len(indices)
+        wanted_keys = set()
+        for pos, index in enumerate(indices):
+            item = self.visible[index]
+            sig = (id(item), item.id, item.title, item.mtime, item.thumbnail)
+            if sig in prev_by_key and sig not in wanted_keys:
+                ordered_cards[pos] = prev_by_key.pop(sig)
+                wanted_keys.add(sig)
+        spare_cards.extend(prev_by_key.values())
+
+        for pos, index in enumerate(indices):
+            if ordered_cards[pos] is None:
+                if spare_cards:
+                    ordered_cards[pos] = spare_cards.pop()
+                else:
+                    card = MediaCard(self.visible[index], self.page.grid_container)
+                    card.clicked.connect(self.window.on_media_clicked)
+                    card.clicked.connect(self.window.sync_to_foryou)
+                    # Keep the established grid/widget API; geometry is managed here.
+                    self.layout.addWidget(card)
+                    ordered_cards[pos] = card
+
+        for extra in spare_cards:
+            extra.hide()
+            self.layout.removeWidget(extra)
+            extra.deleteLater()
+
+        self.cards = ordered_cards
         available = max(0, viewport.width()-margins.left()-margins.right()-gap*(columns-1))
         width, remainder = divmod(available, columns)
         for card, index in zip(self.cards, indices):
@@ -205,6 +261,7 @@ class LibraryGridView(QObject):
             card.setGeometry(QRect(x, margins.top()+row*pitch,
                                    max(200, width+(column < remainder)), 210))
             card.show()
+        self._sync_empty_state(viewport)
         self._publish()
 
     def clear(self):
@@ -218,6 +275,10 @@ class LibraryGridView(QObject):
         for card in self.cards:
             card.hide()
             card.thumb_label.clear()
+            card._row_signature = None
+            card._is_loaded = False
+            card._attempt_key = None
+            card._missing_thumb_path = None
         self.page.grid_container.setMinimumHeight(0)
         self._publish()
 

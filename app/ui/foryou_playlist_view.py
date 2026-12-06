@@ -69,8 +69,8 @@ class PlaylistViewport(QObject):
         p.search_timer.stop()
         query = p.search_input.text().strip().lower()
         p.all_items_data = [item for item in self.playback_order
-                            if not query or query in getattr(item, 'title', '').lower()
-                            or query in getattr(item, 'artist', '').lower()]
+                            if not query or query in (getattr(item, 'title', None) or '').lower()
+                            or query in (getattr(item, 'artist', None) or '').lower()]
         p.playlist_scroll.verticalScrollBar().setValue(0)
         self.refresh()
 
@@ -124,8 +124,8 @@ class PlaylistViewport(QObject):
         try:
             for i in range(job['offset'], end):
                 item = job['source'][i]
-                if (not query or query in getattr(item, 'title', '').lower()
-                        or query in getattr(item, 'artist', '').lower()):
+                if (not query or query in item.title.lower()
+                        or query in (getattr(item, 'artist', None) or '').lower()):
                     job['indices'][item.id] = len(job['results'])
                     job['results'].append(item)
         except (AttributeError, TypeError, RuntimeError):

@@ -173,23 +173,36 @@ class LoudnessCache:
             if not isinstance(old, dict) or old.get('owner') != MEASUREMENT_OWNER or old.get('key') != key:
                 raise ValueError('Unowned loudness cache target')
         atomic_bytes(target, json.dumps(record).encode('utf-8'))
-        candidates = [
-            path for path in self.root.glob('*.json')
-            if not path.is_symlink() and re.fullmatch(r'[0-9a-f]{64}\.json', path.name)
-        ]
+        candidates = []
+        with os.scandir(self.root) as it:
+            for entry in it:
+                if not re.fullmatch(r'[0-9a-f]{64}\.json', entry.name):
+                    continue
+                try:
+                    if entry.is_symlink():
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    candidates.append((st.st_mtime_ns, entry.name, Path(entry.path)))
+                except OSError:
+                    pass
         if len(candidates) <= self.limit:
             return
-        owned = []
-        for path in candidates:
+        # Evict oldest owned entries by mtime without parsing every cache file; batch-trim large caches (~12%)
+        target_keep = int(self.limit * 0.88) if self.limit >= 64 else self.limit
+        to_evict = max(0, len(candidates) - target_keep)
+        evicted = 0
+        for _, _, path in sorted(candidates):
+            if evicted >= to_evict:
+                break
+            if path == target:
+                continue
             try:
                 data = json.loads(path.read_text(encoding='utf-8'))
                 if isinstance(data, dict) and data.get('owner') == MEASUREMENT_OWNER and data.get('key') == path.stem:
-                    owned.append((path.stat().st_mtime_ns, path.name, path))
+                    path.unlink()
+                    evicted += 1
             except (OSError, ValueError):
                 pass
-        for _, _, path in sorted(owned)[:max(0, len(owned) - self.limit)]:
-            if path != target:
-                path.unlink()
 
 
 def probe_audio_stream(source_path, track, processes, cancelled):

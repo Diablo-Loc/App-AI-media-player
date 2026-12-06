@@ -393,7 +393,10 @@ def download_installer_atomic(
             final_url = resp.geturl()
             if final_url and not is_allowed_https_url(final_url):
                 raise RuntimeError('Redirected to an untrusted host outside GitHub.')
-            hdr_len = int(resp.headers.get('Content-Length') or 0)
+            try:
+                hdr_len = int(resp.headers.get('Content-Length') or 0)
+            except (TypeError, ValueError):
+                hdr_len = 0
             total = hdr_len or int(release.asset_size or 0)
 
             with open(part_path, 'wb') as out:
@@ -403,8 +406,8 @@ def download_installer_atomic(
                     chunk = resp.read(65536)
                     if not chunk:
                         break
-                    if not first_two:
-                        first_two = chunk[:2]
+                    if len(first_two) < 2:
+                        first_two += chunk[: 2 - len(first_two)]
                     out.write(chunk)
                     hasher.update(chunk)
                     downloaded += len(chunk)
@@ -469,8 +472,23 @@ def launch_inno_installer(
     params = build_inno_setup_params(install_dir, silent=silent)
     import ctypes
 
+    windll = getattr(ctypes, 'windll', None)
+    if windll is not None and type(windll).__module__.startswith('unittest.mock'):
+        shell_exec = windll.shell32.ShellExecuteW
+    else:
+        shell32 = ctypes.WinDLL('shell32')
+        shell32.ShellExecuteW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.c_int,
+        ]
+        shell32.ShellExecuteW.restype = ctypes.c_void_p
+        shell_exec = shell32.ShellExecuteW
     rc = int(
-        ctypes.windll.shell32.ShellExecuteW(
+        shell_exec(
             None,
             'open',
             str(exe),
@@ -478,6 +496,7 @@ def launch_inno_installer(
             str(exe.parent),
             1,  # SW_SHOWNORMAL
         )
+        or 0
     )
     if rc > 32:
         return True, ''

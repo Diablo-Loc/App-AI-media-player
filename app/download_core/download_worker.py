@@ -57,13 +57,18 @@ class DownloadWorker(QThread):
         try:
             update_proc = self._processes.track(subprocess.Popen(
                 [self.ytdlp_exe, "-U"],
-                stdout=subprocess.PIPE, 
-                stderr=subprocess.STDOUT, 
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
-                creationflags=subprocess.CREATE_NO_WINDOW # Ẩn cửa sổ đen của Windows
+                encoding="utf-8",
+                errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ))
             # Đọc log update theo thời gian thực
             for line in iter(update_proc.stdout.readline, ''):
+                if not self.is_running:
+                    update_proc.terminate()
+                    break
                 if line:
                     self.log_signal.emit(line.strip())
             update_proc.stdout.close()

@@ -246,7 +246,7 @@ class DownloadStudioView(QObject):
         if page.btn_toggle_path.isChecked():
             path = page.combo_path.currentText().strip()
             if not path:
-                return None, "Vui lòng chọn hoặc nhập thư mục riêng."
+                return None, tr_pair("Vui lòng chọn hoặc nhập thư mục riêng.", "Please select or enter a custom save folder.")
             return path, path
         last_folder = str(ConfigManager.get_last_folder() or "").strip()
         if last_folder and os.path.isdir(last_folder):
@@ -254,7 +254,10 @@ class DownloadStudioView(QObject):
         default_video = project_root() / "video"
         if default_video.is_dir():
             return str(default_video), str(default_video)
-        return None, "Chưa có thư mục gốc! Hãy mở thư mục video hoặc bật nút chọn thư mục riêng."
+        return None, tr_pair(
+            "Chưa có thư mục gốc! Hãy mở thư mục video hoặc bật nút chọn thư mục riêng.",
+            "No root folder set! Please open a media folder or enable a custom save folder.",
+        )
 
     def _update_target_hint_status(self):
         if (getattr(self.page, "download_thread", None) and self.page.download_thread.isRunning()) or (
@@ -308,8 +311,14 @@ class DownloadStudioView(QObject):
 
     def _persist_extended_menu_options(self):
         page = self.page
+        from core.atomic_json import read_json_utf8, write_json_atomic
+        disk_cfg = read_json_utf8(page.settings_file, default=None)
         if not isinstance(page.full_config, dict):
             page.full_config = {}
+        if isinstance(disk_cfg, dict):
+            for k, v in disk_cfg.items():
+                if k != "download":
+                    page.full_config[k] = v
         dl = page.full_config.setdefault("download", {})
         dl["quality"] = normalize_quality_choice(dl.get("quality", ORIGINAL))
         cookie = str(self.combo_cookies.currentData() or "")
@@ -318,7 +327,6 @@ class DownloadStudioView(QObject):
         dl["auto_refresh"] = bool(self.auto_refresh_cb.isChecked())
         page.setting_menu.settings = page.full_config
         try:
-            from core.atomic_json import write_json_atomic
             write_json_atomic(page.settings_file, page.full_config, indent=4, ensure_ascii=False)
         except OSError:
             pass
@@ -340,8 +348,14 @@ class DownloadStudioView(QObject):
             menu.format_combo.blockSignals(False)
             menu.quality_combo.blockSignals(False)
 
+        from core.atomic_json import read_json_utf8, write_json_atomic
+        disk_cfg = read_json_utf8(page.settings_file, default=None)
         if not isinstance(page.full_config, dict):
             page.full_config = {}
+        if isinstance(disk_cfg, dict):
+            for k, v in disk_cfg.items():
+                if k != "download":
+                    page.full_config[k] = v
         dl = page.full_config.setdefault("download", {})
         dl["format"] = "Video MKV"
         dl["quality"] = ORIGINAL
@@ -350,16 +364,20 @@ class DownloadStudioView(QObject):
         dl["auto_refresh"] = bool(self.auto_refresh_cb.isChecked())
         menu.settings = page.full_config
         try:
-            from core.atomic_json import write_json_atomic
             write_json_atomic(page.settings_file, page.full_config, indent=4, ensure_ascii=False)
         except OSError as exc:
             self._set_status_style("err")
-            page.lbl_status.setText(f"❌ Lỗi lưu cấu hình: {exc}")
+            page.lbl_status.setText(tr_pair(f"❌ Lỗi lưu cấu hình: {exc}", f"❌ Failed to save config: {exc}"))
             return
 
         self._sync_hifi_pill()
         self._set_status_style("ok")
-        page.lbl_status.setText("✅ Đã chọn Chuẩn Hi-Fi (MKV · Original 48 kHz Opus, 0% nén lại).")
+        page.lbl_status.setText(
+            tr_pair(
+                "✅ Đã chọn Chuẩn Hi-Fi (MKV · Original 48 kHz Opus, 0% nén lại).",
+                "✅ Hi-Fi Standard selected (MKV · Original 48 kHz Opus, 0% re-encoding).",
+            )
+        )
 
     def _on_cleared(self):
         self._row_results.clear()
@@ -367,13 +385,14 @@ class DownloadStudioView(QObject):
             editor.setCurrentCharFormat(QTextCharFormat())
         self._set_status_style("ok")
 
-    def _set_running_ui(self, running: bool, *, label: str = "Đang tải..."):
+    def _set_running_ui(self, running: bool, *, label: str | None = None):
         page = self.page
         page.btn_start.setEnabled(not running)
         page.btn_get_name.setEnabled(not running)
         page.btn_clear.setEnabled(not running)
         page.btn_stop.setEnabled(running)
-        page.btn_start.setText(label if running else "Bắt đầu")
+        running_lbl = label if label is not None else tr_pair("Đang tải...", "Downloading...")
+        page.btn_start.setText(running_lbl if running else tr_pair("Bắt đầu", "Start"))
 
     def _set_main_refresh_paused(self, paused: bool):
         win = self.page.window()
@@ -385,13 +404,19 @@ class DownloadStudioView(QObject):
         links = [l.strip() for l in page.txt_links.toPlainText().splitlines() if l.strip()]
         if not links:
             self._set_status_style("err")
-            page.lbl_status.setText("Lỗi: Vui lòng dán ít nhất 1 link trước khi lấy tên!")
+            page.lbl_status.setText(
+                tr_pair(
+                    "Lỗi: Vui lòng dán ít nhất 1 link trước khi lấy tên!",
+                    "Error: Please paste at least 1 link before fetching titles!",
+                )
+            )
             return
         self._row_results.clear()
         for editor in (page.txt_links, page.txt_names):
             editor.setCurrentCharFormat(QTextCharFormat())
         self._clear_editor_highlights()
-        self._set_running_ui(True, label="Đang lấy...")
+        self._set_running_ui(True, label=tr_pair("Bắt đầu", "Start"))
+        page.btn_get_name.setText(tr_pair("Đang lấy...", "Fetching..."))
         page.txt_names.clear()
         cookies = str(self.combo_cookies.currentData() or "")
         worker = StudioTitleWorker(links, cookies_browser=cookies)
@@ -410,7 +435,7 @@ class DownloadStudioView(QObject):
 
     def _on_titles_finished(self, ok_count: int, total: int):
         self._set_running_ui(False)
-        self.page.btn_get_name.setText("Lấy tên")
+        self.page.btn_get_name.setText(tr_pair("Lấy tên", "Fetch titles"))
         self._set_status_style("ok" if ok_count == total else "warn")
 
     def _on_row_title_fetched(self, row_index: int, title: str, ok: bool):
@@ -464,26 +489,36 @@ class DownloadStudioView(QObject):
 
         if not links:
             self._set_status_style("err")
-            page.lbl_status.setText("Lỗi: Vui lòng dán link video hoặc nhạc cần tải!")
+            page.lbl_status.setText(
+                tr_pair(
+                    "Lỗi: Vui lòng dán link video hoặc nhạc cần tải!",
+                    "Error: Please paste video or audio links to download!",
+                )
+            )
             return
         if has_any_name and len(raw_names) != len(links):
             self._set_status_style("err")
             page.lbl_status.setText(
-                f"Lỗi: Số link ({len(links)}) và số dòng Tên ({len(raw_names)}) không khớp! (Để trống Tên nếu muốn tự lấy tiêu đề)"
+                tr_pair(
+                    f"Lỗi: Số link ({len(links)}) và số dòng Tên ({len(raw_names)}) không khớp! (Để trống Tên nếu muốn tự lấy tiêu đề)",
+                    f"Error: Link count ({len(links)}) and Title line count ({len(raw_names)}) do not match! (Leave Titles empty to auto-fetch)",
+                )
             )
             return
 
         save_path, display = self._resolve_save_path()
         if not save_path:
             self._set_status_style("err")
-            page.lbl_status.setText(f"Lỗi: {display}")
+            page.lbl_status.setText(tr_pair(f"Lỗi: {display}", f"Error: {display}"))
             return
         if not os.path.exists(save_path):
             try:
                 os.makedirs(save_path, exist_ok=True)
             except OSError:
                 self._set_status_style("err")
-                page.lbl_status.setText("Lỗi: Đường dẫn thư mục không hợp lệ!")
+                page.lbl_status.setText(
+                    tr_pair("Lỗi: Đường dẫn thư mục không hợp lệ!", "Error: Invalid destination folder path!")
+                )
                 return
 
         self._row_results.clear()
@@ -529,15 +564,26 @@ class DownloadStudioView(QObject):
         if success_count > 0:
             page.btn_refresh_all.setEnabled(True)
             self._set_status_style("ok")
-            page.lbl_status.setText(f"🎉 Hoàn tất! Tải thành công {success_count} tệp.")
+            page.lbl_status.setText(
+                tr_pair(
+                    f"🎉 Hoàn tất! Tải thành công {success_count} tệp.",
+                    f"🎉 Done! Successfully downloaded {success_count} file(s).",
+                )
+            )
             if self.auto_refresh_cb.isChecked():
-                page.trigger_manual_refresh()
+                page.manual_refresh_signal.emit()
+                page.btn_refresh_all.setEnabled(False)
             else:
                 self._set_main_refresh_paused(False)
         else:
             self._set_main_refresh_paused(False)
             self._set_status_style("warn")
-            page.lbl_status.setText("⚠️ Chưa tải được tệp nào. Kiểm tra link hoặc bật Cookie trong ⚙️.")
+            page.lbl_status.setText(
+                tr_pair(
+                    "⚠️ Chưa tải được tệp nào. Kiểm tra link hoặc bật Cookie trong ⚙️.",
+                    "⚠️ No files downloaded. Check the links or enable Cookies in ⚙️.",
+                )
+            )
 
     def stop_download(self):
         page = self.page
@@ -549,7 +595,7 @@ class DownloadStudioView(QObject):
                 stopped = True
         if stopped:
             self._set_status_style("err")
-            page.lbl_status.setText("⏹️ Đang hủy quá trình tải...")
+            page.lbl_status.setText(tr_pair("⏹️ Đang dừng tác vụ...", "⏹️ Stopping task..."))
             page.btn_stop.setEnabled(False)
             self._set_main_refresh_paused(False)
 

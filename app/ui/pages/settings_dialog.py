@@ -123,7 +123,15 @@ class SettingMenu(QFrame):
             
     def save_settings(self):
         try:
-            if "download" not in self.settings:
+            filename = getattr(self.parent(), 'settings_file', "settings.json")
+            from core.atomic_json import read_json_utf8, write_json_atomic
+            disk_cfg = read_json_utf8(filename, default=None)
+            if isinstance(disk_cfg, dict):
+                # Merge fresh disk config so subtitle appearance edits during the session are never wiped
+                for k, v in disk_cfg.items():
+                    if k != "download":
+                        self.settings[k] = v
+            if "download" not in self.settings or not isinstance(self.settings["download"], dict):
                 self.settings["download"] = {}
 
             self.settings["download"].update({
@@ -132,14 +140,13 @@ class SettingMenu(QFrame):
                 "resolution": self.res_combo.currentText(),
                 "auto_update": self.auto_update_cb.isChecked()
             })
-            
-            # SỬA Ở ĐÂY: Dùng đường dẫn từ lúc khởi tạo (nếu có) hoặc biến class
-            filename = getattr(self.parent(), 'settings_file', "settings.json")
-            from core.atomic_json import write_json_atomic
+
             write_json_atomic(filename, self.settings, indent=4, ensure_ascii=False)
             
-            self.settings_saved.emit("✅ Đã lưu cấu hình thành công!")
+            from ui.i18n import tr_pair
+            self.settings_saved.emit(tr_pair("✅ Đã lưu cấu hình thành công!", "✅ Download settings saved!"))
             self.hide()
 
         except Exception as e:
-            self.settings_saved.emit(f"❌ Lỗi lưu file: {str(e)}")
+            from ui.i18n import tr_pair
+            self.settings_saved.emit(tr_pair(f"❌ Lỗi lưu file: {str(e)}", f"❌ Failed to save file: {str(e)}"))

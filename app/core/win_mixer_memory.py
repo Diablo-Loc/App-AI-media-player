@@ -90,24 +90,35 @@ class MixerSessionBackend(Protocol):
 class _WinCoreAudioBackend:
     """Direct, dependency-free Windows Core Audio COM backend scoped strictly to `pid`."""
 
-    @staticmethod
-    def _co_init():
-        ole32 = ctypes.windll.ole32
-        ole32.CoInitializeEx.argtypes = [c_void_p, ctypes.c_uint32]
-        ole32.CoInitializeEx.restype = ctypes.c_long
-        ole32.CoUninitialize.argtypes = []
-        ole32.CoUninitialize.restype = None
-        ole32.CoCreateInstance.argtypes = [
-            POINTER(_GUID),
-            c_void_p,
-            ctypes.c_uint32,
-            POINTER(_GUID),
-            POINTER(c_void_p),
-        ]
-        ole32.CoCreateInstance.restype = ctypes.c_long
-        ole32.CoTaskMemFree.argtypes = [c_void_p]
-        ole32.CoTaskMemFree.restype = None
+    _OLE32 = None
+    _OLE32_LOCK = threading.Lock()
 
+    @classmethod
+    def _get_ole32(cls):
+        if cls._OLE32 is None:
+            with cls._OLE32_LOCK:
+                if cls._OLE32 is None:
+                    ole32 = ctypes.WinDLL("ole32")
+                    ole32.CoInitializeEx.argtypes = [c_void_p, ctypes.c_uint32]
+                    ole32.CoInitializeEx.restype = ctypes.c_long
+                    ole32.CoUninitialize.argtypes = []
+                    ole32.CoUninitialize.restype = None
+                    ole32.CoCreateInstance.argtypes = [
+                        POINTER(_GUID),
+                        c_void_p,
+                        ctypes.c_uint32,
+                        POINTER(_GUID),
+                        POINTER(c_void_p),
+                    ]
+                    ole32.CoCreateInstance.restype = ctypes.c_long
+                    ole32.CoTaskMemFree.argtypes = [c_void_p]
+                    ole32.CoTaskMemFree.restype = None
+                    cls._OLE32 = ole32
+        return cls._OLE32
+
+    @classmethod
+    def _co_init(cls):
+        ole32 = cls._get_ole32()
         hr = ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
         if hr in (_S_OK, _S_FALSE):
             return ole32, True
@@ -199,6 +210,7 @@ class _WinCoreAudioBackend:
                 return
 
             target_pid = int(pid)
+            pending: list[tuple[int, c_void_p]] = []
             for i in range(min(int(scount.value), 128)):
                 ctrl1 = c_void_p()
                 ctrl2 = c_void_p()
@@ -208,6 +220,11 @@ class _WinCoreAudioBackend:
                         sess_enum, 4, ctypes.c_long, c_int, POINTER(c_void_p)
                     )(sess_enum, i, byref(ctrl1))
                     if hr < 0 or not ctrl1.value:
+                        continue
+                    # IAudioSessionControl::GetState (vtable slot 3): 0=Inactive, 1=Active, 2=Expired
+                    sess_state = c_int(0)
+                    hr_st = _com_vcall(ctrl1, 3, ctypes.c_long, POINTER(c_int))(ctrl1, byref(sess_state))
+                    if hr_st >= 0 and int(sess_state.value) == 2:
                         continue
                     # IUnknown::QueryInterface -> IAudioSessionControl2 (vtable slot 0)
                     hr = _com_vcall(
@@ -227,10 +244,20 @@ class _WinCoreAudioBackend:
                         ctrl1, 0, ctypes.c_long, POINTER(_GUID), POINTER(c_void_p)
                     )(ctrl1, byref(_IID_ISIMPLE_AUDIO_VOLUME), byref(vol_ptr))
                     if hr >= 0 and vol_ptr.value:
-                        yield vol_ptr
+                        # Prefer Active (state=1) sessions ahead of Inactive (state=0)
+                        prio = 0 if (hr_st >= 0 and int(sess_state.value) == 1) else 1
+                        pending.append((prio, vol_ptr))
                 finally:
                     _com_release(ctrl2)
                     _com_release(ctrl1)
+            pending.sort(key=lambda item: item[0])
+            try:
+                while pending:
+                    _, vp = pending.pop(0)
+                    yield vp
+            finally:
+                for _, leftover in pending:
+                    _com_release(leftover)
         finally:
             _com_release(sess_enum)
             _com_release(mgr_ptr)
@@ -375,13 +402,14 @@ class WindowsMixerMemory:
         if not self._enabled or not self.has_pending_restore():
             return 0
         now = time.monotonic()
-        if min_interval_sec > 0.0 and (now - self._last_probe_mono) < float(min_interval_sec):
-            return 0
-        self._last_probe_mono = now
+        with self._lock:
+            if min_interval_sec > 0.0 and (now - self._last_probe_mono) < float(min_interval_sec):
+                return 0
+            self._last_probe_mono = now
         sessions = self._backend.read_process_sessions(self._pid)
         if not sessions:
             return 0
-        restored = 0
+        to_write: list[tuple[str, float, bool]] = []
         with self._lock:
             for dev_id, (cur_vol, cur_muted) in sessions.items():
                 if dev_id in self._restored_devices:
@@ -396,8 +424,11 @@ class WindowsMixerMemory:
                 needs_restore = (saved_vol < 0.99 or saved_muted)
                 windows_was_reset = (cur_vol >= 0.995 and not cur_muted)
                 if needs_restore and windows_was_reset:
-                    if self._backend.write_process_session(dev_id, saved_vol, saved_muted, self._pid):
-                        restored += 1
+                    to_write.append((dev_id, saved_vol, saved_muted))
+        restored = 0
+        for dev_id, saved_vol, saved_muted in to_write:
+            if self._backend.write_process_session(dev_id, saved_vol, saved_muted, self._pid):
+                restored += 1
         return restored
 
     def snapshot_and_save(self) -> bool:

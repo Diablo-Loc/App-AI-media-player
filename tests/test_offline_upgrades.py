@@ -275,6 +275,126 @@ class OfflineUpgradesIntegrationTests(unittest.TestCase):
             finally:
                 set_language("vi")
 
+    def test_overlay_ai_progress_bar_zero_layout_shift_and_auto_collapse_hover_sidebar(self):
+        with isolated_window() as (w, _root):
+            w.resize(1200, 800)
+            w.showNormal()
+            pump(120)
+
+            # --- PART 1: AIProgressBar floats flush above PlaybackBar with 0px layout shift ---
+            self.assertEqual(w.root_layout.indexOf(w.ai_progress_bar), -1)
+            self.assertIs(w.ai_progress_bar.parentWidget(), w.central_widget)
+            self.assertTrue(w.ai_progress_bar.isHidden())
+
+            pb_geo_idle = w.playback_bar.geometry()
+            main_geo_idle = w.main_area.geometry()
+            w.sync_subtitle_margin()
+            sub_margin_idle = w.sub_layer._current_margin
+
+            w.ai_progress_bar.start_job("🤖 Đang xử lý AI phụ đề...")
+            pump(250)
+            self.assertTrue(w.ai_progress_bar.isVisible())
+            self.assertEqual(w.playback_bar.geometry(), pb_geo_idle)
+            self.assertEqual(w.main_area.geometry(), main_geo_idle)
+            self.assertLessEqual(w.ai_progress_bar.width(), w.central_widget.width())
+            pb_top_global = w.playback_bar.mapToGlobal(QPoint(0, 0)).y()
+            self.assertEqual(w.ai_progress_bar.y() + w.ai_progress_bar.height(), pb_top_global)
+            pb_global_rect = w.playback_bar.rect().translated(w.playback_bar.mapToGlobal(QPoint(0, 0)))
+            self.assertFalse(w.ai_progress_bar.geometry().intersects(pb_global_rect))
+            w.sync_subtitle_margin()
+            self.assertEqual(w.sub_layer._current_margin, sub_margin_idle + w.ai_progress_bar.height())
+
+            # Resizing window keeps overlay centered & flush above PlaybackBar without overlap
+            w.resize(1020, 740)
+            pump(60)
+            self.assertLessEqual(w.ai_progress_bar.width(), w.central_widget.width())
+            pb_top_global_resized = w.playback_bar.mapToGlobal(QPoint(0, 0)).y()
+            self.assertEqual(w.ai_progress_bar.y() + w.ai_progress_bar.height(), pb_top_global_resized)
+
+            # Finishing job smoothly slides overlay back down and hides cleanly
+            w.ai_progress_bar.finish_job("✨ Hoàn tất (12 câu)", hide_delay_ms=500)
+            pump(800)
+            self.assertTrue(w.ai_progress_bar.isHidden())
+            w.sync_subtitle_margin()
+            self.assertEqual(w.sub_layer._current_margin, sub_margin_idle)
+
+            # --- PART 2: Auto-collapse slim BoTube sidebar + hover overlay (0px push) + pin button ---
+            self.assertFalse(w._nav_pinned)
+            self.assertFalse(w._nav_expanded)
+            self.assertEqual(w.sidebar_container.width(), 70)
+            self.assertEqual(w._sidebar_rail_slot.width(), 70)
+            self.assertTrue(w.brand_label.isHidden())
+            self.assertFalse(bool(w.btn_menu.property("pinned")))
+
+            grid_geo_before = w.grid_main_page.geometry()
+            sidebar_y_before = w.sidebar.y()
+
+            # Hover expand slides overlay to 160px over content without moving grid_main_page or sidebar icons vertically
+            w._set_nav_hover_expanded(True, animate=True)
+            pump(260)
+            self.assertEqual(w.sidebar_container.width(), 160)
+            self.assertFalse(w.brand_label.isHidden())
+            self.assertTrue(bool(w.sidebar_container.property("overlayExpanded")))
+            self.assertEqual(w._sidebar_rail_slot.width(), 70)
+            self.assertEqual(w.grid_main_page.geometry(), grid_geo_before)
+            self.assertEqual(w.sidebar.y(), sidebar_y_before)
+
+            # Selecting a page while unpinned automatically collapses sidebar back to 70px
+            lib_row = w.sidebar.row_for_page("library")
+            w.sidebar.setCurrentRow(lib_row)
+            w.handle_sidebar_click(w.sidebar.item(lib_row))
+            pump(260)
+            self.assertEqual(w.sidebar_container.width(), 70)
+            self.assertTrue(w.brand_label.isHidden())
+            self.assertEqual(w.grid_main_page.geometry(), grid_geo_before)
+
+            # Clicking ☰ pins sidebar open at 160px (docked) and persists across page clicks
+            w.btn_menu.click()
+            pump(260)
+            self.assertTrue(w._nav_pinned)
+            self.assertEqual(w.sidebar_container.width(), 160)
+            self.assertEqual(w._sidebar_rail_slot.width(), 160)
+            self.assertTrue(bool(w.btn_menu.property("pinned")))
+            self.assertFalse(w.brand_label.isHidden())
+            home_row = w.sidebar.row_for_page("home")
+            w.sidebar.setCurrentRow(home_row)
+            w.handle_sidebar_click(w.sidebar.item(home_row))
+            pump(120)
+            self.assertEqual(w.sidebar_container.width(), 160)
+
+            # Clicking ☰ again unpins & collapses cleanly back to 70px
+            w.btn_menu.click()
+            pump(260)
+            self.assertFalse(w._nav_pinned)
+            self.assertEqual(w.sidebar_container.width(), 70)
+            self.assertEqual(w._sidebar_rail_slot.width(), 70)
+            self.assertFalse(bool(w.btn_menu.property("pinned")))
+            self.assertTrue(w.brand_label.isHidden())
+
+            # Switching to YouTube Online hides both sidebar_container and its 70px slot (0px blank left gap)
+            yt_row = w.sidebar.row_for_page("youtube_online")
+            w.sidebar.setCurrentRow(yt_row)
+            w.handle_sidebar_click(w.sidebar.item(yt_row))
+            pump(80)
+            self.assertTrue(w.sidebar_container.isHidden())
+            self.assertTrue(w._sidebar_rail_slot.isHidden())
+
+            # Notice overlay on YouTube tab (where PlaybackBar is hidden) anchors cleanly at bottom edge
+            w.ai_progress_bar.show_notice("⬇ Đã chuyển sang Tải về", hide_delay_ms=600)
+            pump(250)
+            self.assertTrue(w.ai_progress_bar.isVisible())
+            cw_bottom_global = w.central_widget.mapToGlobal(QPoint(0, w.central_widget.height())).y()
+            self.assertEqual(w.ai_progress_bar.y() + w.ai_progress_bar.height(), cw_bottom_global)
+            w.ai_progress_bar.reset_idle()
+
+            # Returning to Home restores both sidebar_container and its 70px slot cleanly
+            w.sidebar.setCurrentRow(home_row)
+            w.handle_sidebar_click(w.sidebar.item(home_row))
+            pump(80)
+            self.assertFalse(w.sidebar_container.isHidden())
+            self.assertFalse(w._sidebar_rail_slot.isHidden())
+            self.assertEqual(w.sidebar_container.width(), 70)
+
 
 if __name__ == "__main__":
     unittest.main()
