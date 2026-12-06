@@ -207,7 +207,12 @@ class SubtitleToolsDialogLogic:
 
         self.editor_orig.setPlainText("\n".join(lines_orig))
         self._update_combined_table_ui(segments)
-        self.lbl_info.setText(f"<b>📂 Bài hiện tại:</b> {media_id or 'Đã nạp'}")
+        import html as _html
+        parent = self.parent()
+        cur_item = getattr(getattr(parent, "app_controller", None), "current_media_item", None) if parent else None
+        display_name = getattr(cur_item, "title", None) or media_id or "Đã nạp"
+        self.lbl_info.setText(f"<b>📂 Bài hiện tại:</b> {_html.escape(str(display_name))}")
+        self._loaded_media_id = media_id
         return True
 
     def on_reload_clicked(self):
@@ -407,13 +412,9 @@ class SubtitleToolsDialogLogic:
             self._seek_to_row(row)
 
     def _hide_and_return(self):
+        self._hidden_for_return = True
         try:
-            if getattr(self, '_connected_player', None):
-                try:
-                    self._connected_player.positionChanged.disconnect(self._on_player_position_changed)
-                except Exception:
-                    pass
-                self._connected_player = None
+            self._disconnect_player_signals()
         except Exception:
             pass
 
@@ -426,38 +427,39 @@ class SubtitleToolsDialogLogic:
         self.hide()
 
     def _on_table_context_menu(self, point: QPoint):
+        from ui.i18n import tr_pair
         idx = self.table_combined.indexAt(point)
         row = idx.row() if idx.isValid() else -1
         menu = QMenu(self)
 
-        act_seek = QAction("Seek to Start", self)
+        act_seek = QAction(tr_pair("Tua đến đầu câu", "Seek to Start"), self)
         act_seek.triggered.connect(lambda: self._seek_to_row(row) if row >= 0 else None)
         menu.addAction(act_seek)
 
-        act_split = QAction("Split Row (mid)", self)
+        act_split = QAction(tr_pair("Tách dòng (giữa)", "Split Row (mid)"), self)
         act_split.triggered.connect(lambda: self._action_split(row))
         menu.addAction(act_split)
 
-        act_merge = QAction("Merge with Next", self)
+        act_merge = QAction(tr_pair("Gộp với dòng kế", "Merge with Next"), self)
         act_merge.triggered.connect(lambda: self._action_merge(row))
         menu.addAction(act_merge)
 
         menu.addSeparator()
 
-        act_shift_plus = QAction("Shift +0.5s", self)
+        act_shift_plus = QAction(tr_pair("Dịch +0.5 giây", "Shift +0.5s"), self)
         act_shift_plus.triggered.connect(lambda: self._action_shift_selected(0.5))
         menu.addAction(act_shift_plus)
 
-        act_shift_minus = QAction("Shift -0.5s", self)
+        act_shift_minus = QAction(tr_pair("Dịch -0.5 giây", "Shift -0.5s"), self)
         act_shift_minus.triggered.connect(lambda: self._action_shift_selected(-0.5))
         menu.addAction(act_shift_minus)
 
-        act_batch = QAction("Batch Shift...", self)
+        act_batch = QAction(tr_pair("Dịch thời gian hàng loạt...", "Batch Shift..."), self)
         act_batch.triggered.connect(self._action_batch_shift)
         menu.addAction(act_batch)
 
         menu.addSeparator()
-        act_delete = QAction("Delete Row", self)
+        act_delete = QAction(tr_pair("Xóa dòng", "Delete Row"), self)
         act_delete.triggered.connect(self._delete_table_row)
         menu.addAction(act_delete)
 
@@ -531,7 +533,16 @@ class SubtitleToolsDialogLogic:
             self._push_undo(before, after, f"Shift {delta_seconds}s")
 
     def _action_batch_shift(self):
-        ok, val = QInputDialog.getDouble(self, "Batch Shift", "Shift seconds (use negative to move earlier):", 0.5, -3600.0, 3600.0, 2)
+        from ui.i18n import tr_pair
+        val, ok = QInputDialog.getDouble(
+            self,
+            tr_pair("Dịch thời gian hàng loạt", "Batch Shift"),
+            tr_pair("Số giây dịch (nhập số âm để sớm hơn):", "Shift seconds (use negative to move earlier):"),
+            0.5,
+            -3600.0,
+            3600.0,
+            2,
+        )
         if not ok:
             return
         delta = float(val)
@@ -555,17 +566,33 @@ class SubtitleToolsDialogLogic:
         except Exception:
             self._push_undo(before, after, f"Batch Shift {delta}s")
 
+    def _can_run_table_shortcut(self) -> bool:
+        if hasattr(self, "tabs") and self.tabs.currentIndex() != 1:
+            return False
+        fw = QApplication.focusWidget()
+        if fw is not None:
+            from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QTextEdit
+            if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit)):
+                return False
+        return True
+
     def _shortcut_split_current(self):
+        if not self._can_run_table_shortcut():
+            return
         idx = self.table_combined.currentIndex()
         row = idx.row() if idx.isValid() else -1
         self._action_split(row)
 
     def _shortcut_merge_current(self):
+        if not self._can_run_table_shortcut():
+            return
         idx = self.table_combined.currentIndex()
         row = idx.row() if idx.isValid() else -1
         self._action_merge(row)
 
     def _shortcut_shift_current(self, delta: float):
+        if not self._can_run_table_shortcut():
+            return
         self._action_shift_selected(delta)
 
     def _reset_row_style(self, row: int):
@@ -625,18 +652,30 @@ class SubtitleToolsDialogLogic:
             self.paste_to_table()
 
     def paste_to_table(self):
+        from ui.i18n import tr_pair
         text = QApplication.clipboard().text().strip()
         if not text:
             return
 
         parsed_segments = self._parse_text_to_segments(text)
         if not parsed_segments:
-            QMessageBox.warning(self, "Cảnh báo", "Nội dung dán không hợp lệ hoặc không nhận diện được phụ đề!")
+            QMessageBox.warning(
+                self,
+                tr_pair("Cảnh báo", "Warning"),
+                tr_pair(
+                    "Nội dung dán không hợp lệ hoặc không nhận diện được phụ đề!",
+                    "Pasted content is invalid or no subtitle lines were recognized!",
+                ),
+            )
             return
 
         reply = QMessageBox.question(
-            self, "Xác nhận dán",
-            f"Bạn có muốn THAY THẾ toàn bộ bảng bằng {len(parsed_segments)} dòng phụ đề từ Clipboard không?\n\n(Chọn No để CHÈN Nối Tiếp vào cuối bảng)",
+            self,
+            tr_pair("Xác nhận dán", "Confirm Paste"),
+            tr_pair(
+                f"Bạn có muốn THAY THẾ toàn bộ bảng bằng {len(parsed_segments)} dòng phụ đề từ Clipboard không?\n\n(Chọn No để CHÈN Nối Tiếp vào cuối bảng)",
+                f"Do you want to REPLACE the entire table with {len(parsed_segments)} subtitle line(s) from the Clipboard?\n\n(Choose No to APPEND to the end of the table)",
+            ),
             QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel
         )
 
@@ -669,17 +708,23 @@ class SubtitleToolsDialogLogic:
                 self._push_undo(before, after, "Paste Segments")
 
     def _import_subs(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Import Subtitles", "", "Subtitle Files (*.json *.lrc *.srt *.ass);;All Files (*)")
+        from ui.i18n import tr_pair
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr_pair("Nhập phụ đề", "Import Subtitles"),
+            "",
+            tr_pair("Tệp phụ đề (*.json *.lrc *.srt *.ass);;Tất cả tệp (*)", "Subtitle Files (*.json *.lrc *.srt *.ass);;All Files (*)"),
+        )
         if not path:
             return
         try:
             segments = load_subs(path)
         except Exception:
-            QMessageBox.warning(self, "Lỗi", "Không thể đọc file phụ đề.")
+            QMessageBox.warning(self, tr_pair("Lỗi", "Error"), tr_pair("Không thể đọc file phụ đề.", "Could not read subtitle file."))
             return
 
         if not segments:
-            QMessageBox.warning(self, "Lỗi", "File không chứa phụ đề hợp lệ.")
+            QMessageBox.warning(self, tr_pair("Lỗi", "Error"), tr_pair("File không chứa phụ đề hợp lệ.", "File does not contain valid subtitles."))
             return
 
         before = self.table_model.snapshot()
@@ -689,14 +734,20 @@ class SubtitleToolsDialogLogic:
         self._push_undo(before, after, "Import Subtitles")
 
     def _export_subs(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Export Subtitles", "", "Subtitle Files (*.json *.lrc *.srt *.ass);;All Files (*)")
+        from ui.i18n import tr_pair
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            tr_pair("Xuất phụ đề", "Export Subtitles"),
+            "",
+            tr_pair("Tệp phụ đề (*.json *.lrc *.srt *.ass);;Tất cả tệp (*)", "Subtitle Files (*.json *.lrc *.srt *.ass);;All Files (*)"),
+        )
         if not path:
             return
         try:
             segments = self.table_model.get_segments()
             save_subs(path, segments)
         except Exception:
-            QMessageBox.warning(self, "Lỗi", "Không thể lưu file phụ đề.")
+            QMessageBox.warning(self, tr_pair("Lỗi", "Error"), tr_pair("Không thể lưu file phụ đề.", "Could not save subtitle file."))
 
     def _parse_text_to_segments(self, text: str) -> list:
         normalized_text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -747,15 +798,17 @@ class SubtitleToolsDialogLogic:
 
     def load_subtitle_content(self):
         if self.sub_path and os.path.exists(self.sub_path):
+            from ui.i18n import tr_pair
             try:
                 with open(self.sub_path, "r", encoding="utf-8-sig", errors="ignore") as f:
                     content = f.read()
                 self.editor_orig.setPlainText(content)
-                self.lbl_info.setText(f"<b>📂 File phụ đề:</b> {self.sub_path}")
+                self.lbl_info.setText(tr_pair(f"<b>📂 File phụ đề:</b> {self.sub_path}", f"<b>📂 Subtitle file:</b> {self.sub_path}"))
             except Exception as e:
-                QMessageBox.warning(self, "Lỗi đọc file", f"Không thể đọc file: {e}")
+                QMessageBox.warning(self, tr_pair("Lỗi đọc file", "Read Error"), tr_pair(f"Không thể đọc file: {e}", f"Could not read file: {e}"))
 
     def start_auto_translation(self):
+        from ui.i18n import tr_pair
         # Always translate from the active tab (Table when on Tab 2 after edits/import, Orig when on Tab 1)
         if self.tabs.currentIndex() == 1:
             parsed_orig = self._parse_table_combined() or self._parse_tab_orig()
@@ -764,27 +817,23 @@ class SubtitleToolsDialogLogic:
         else:
             parsed_orig = self._parse_tab_orig() or self._parse_table_combined()
         if not parsed_orig:
-            QMessageBox.warning(self, "Cảnh báo", "Không có dữ liệu phụ đề để dịch!")
+            QMessageBox.warning(
+                self,
+                tr_pair("Cảnh báo", "Warning"),
+                tr_pair("Không có dữ liệu phụ đề để dịch!", "No subtitle data available to translate!"),
+            )
             return
 
         settings = QSettings("MyStudio", "AI_Music_Player")
+        online_provider = str(settings.value("online_provider", "Local Default") or "Local Default").strip()
         api_key = ""
         parent = self.parent()
         if parent and hasattr(parent, 'app_controller'):
             ctrl = parent.app_controller
-            api_key = getattr(ctrl, 'api_key', '')
+            online_provider = str(getattr(ctrl, 'online_provider', online_provider) or online_provider).strip()
+            api_key = str(getattr(ctrl, 'api_key', '') or '').strip()
         if not api_key:
-            api_key = (
-                settings.value("api_key", "").strip()
-                or settings.value("gemini_key", "").strip()
-                or settings.value("openai_key", "").strip()
-                or settings.value("claude_key", "").strip()
-            )
-
-        online_provider = settings.value("online_provider", "Local Default")
-        if parent and hasattr(parent, 'app_controller'):
-            ctrl = parent.app_controller
-            online_provider = getattr(ctrl, 'online_provider', online_provider)
+            api_key = self._resolve_provider_api_key(settings, online_provider)
 
         app_settings = {
             "use_online_translation": bool(api_key and online_provider != "Local Default"),
@@ -796,7 +845,7 @@ class SubtitleToolsDialogLogic:
         }
 
         self.btn_translate.setEnabled(False)
-        self.btn_translate.setText("⏳ Đang Dịch Thuật...")
+        self.btn_translate.setText(tr_pair("Đang dịch...", "Translating..."))
         self.progress_bar.show()
 
         self.trans_worker = TranslationWorker(parsed_orig, app_settings, self)
@@ -807,8 +856,9 @@ class SubtitleToolsDialogLogic:
 
     def _on_translation_finished(self, updated_segments):
         if getattr(self, '_workers_closed', False): return
+        from ui.i18n import tr_pair
         self.btn_translate.setEnabled(True)
-        self.btn_translate.setText("🤖 Tự Động Dịch (AI)")
+        self.btn_translate.setText(tr_pair("Tự động dịch (AI)", "Auto Translate (AI)"))
         self.progress_bar.hide()
 
         self._update_combined_table_ui(updated_segments)
@@ -816,18 +866,28 @@ class SubtitleToolsDialogLogic:
         self.tabs.setCurrentIndex(1)
 
         QMessageBox.information(
-            self, "Dịch Hoàn Tất",
-            "✅ Đã tự động dịch xong!\nKết quả đã được cập nhật lên Bảng Phụ Đề.\n\nHãy nhấn 'Lưu & Cập Nhật' để hoàn tất."
+            self,
+            tr_pair("Dịch Hoàn Tất", "Translation Complete"),
+            tr_pair(
+                "✅ Đã tự động dịch xong!\nKết quả đã được cập nhật lên Bảng Phụ Đề.\n\nHãy nhấn 'Lưu & Cập Nhật' để hoàn tất.",
+                "✅ Auto translation finished!\nResults have been updated in the Subtitle Table.\n\nClick 'Save & Update' to apply changes.",
+            ),
         )
 
     def _on_translation_error(self, err_msg):
         if getattr(self, '_workers_closed', False): return
+        from ui.i18n import tr_pair
         self.btn_translate.setEnabled(True)
-        self.btn_translate.setText("🤖 Tự Động Dịch (AI)")
+        self.btn_translate.setText(tr_pair("Tự động dịch (AI)", "Auto Translate (AI)"))
         self.progress_bar.hide()
-        QMessageBox.critical(self, "Lỗi Dịch Thuật", f"Không thể hoàn tất dịch thuật:\n{err_msg}")
+        QMessageBox.critical(
+            self,
+            tr_pair("Lỗi Dịch Thuật", "Translation Error"),
+            tr_pair(f"Không thể hoàn tất dịch thuật:\n{err_msg}", f"Could not complete translation:\n{err_msg}"),
+        )
 
     def copy_text(self):
+        from ui.i18n import tr_pair
         if self.tabs.currentIndex() == 0:
             text = self.editor_orig.toPlainText()
         else:
@@ -843,7 +903,11 @@ class SubtitleToolsDialogLogic:
             text = "\n\n".join(lines)
 
         QApplication.clipboard().setText(text)
-        QMessageBox.information(self, "Thông báo", "📋 Đã copy nội dung tab vào Clipboard!")
+        QMessageBox.information(
+            self,
+            tr_pair("Thông báo", "Copied"),
+            tr_pair("📋 Đã copy nội dung tab vào Clipboard!", "📋 Copied current tab content to Clipboard!"),
+        )
 
     def _parse_tab_orig(self) -> list:
         raw_text = self.editor_orig.toPlainText().strip()
@@ -911,7 +975,12 @@ class SubtitleToolsDialogLogic:
             if not parsed_data:
                 parsed_data = self._parse_tab_orig()
         if not parsed_data:
-            QMessageBox.warning(self, "Cảnh báo", "Không có dữ liệu phụ đề để lưu!")
+            from ui.i18n import tr_pair
+            QMessageBox.warning(
+                self,
+                tr_pair("Cảnh báo", "Warning"),
+                tr_pair("Không có dữ liệu phụ đề để lưu!", "No subtitle data to save!"),
+            )
             return
         parent = self.parent()
         subtitle_mgr = None
@@ -941,8 +1010,16 @@ class SubtitleToolsDialogLogic:
             raw['segments'] = new_segments
             raw['language'] = self.detected_lang if self.detected_lang != "auto" else "en"
             try:
+                from ui.i18n import tr_pair
                 if subtitle_mgr.save_raw_data(media_id, raw) is not True:
-                    QMessageBox.warning(self, "Không lưu được", "Không thể lưu phụ đề. Bản đã lưu trước đó được giữ nguyên; hãy thử lại.")
+                    QMessageBox.warning(
+                        self,
+                        tr_pair("Không lưu được", "Save Failed"),
+                        tr_pair(
+                            "Không thể lưu phụ đề. Bản đã lưu trước đó được giữ nguyên; hãy thử lại.",
+                            "Could not save subtitles. The previously saved copy was preserved; please try again.",
+                        ),
+                    )
                     return
                 if hasattr(subtitle_mgr, 'cache'):
                     subtitle_mgr.cache.pop(media_id, None)
@@ -961,13 +1038,26 @@ class SubtitleToolsDialogLogic:
                             except Exception:
                                 pass
                         ctrl.sub_layer.update()
-                QMessageBox.information(self, "Thành công", f"✅ Đã lưu và cập nhật {len(new_segments)} câu phụ đề thành công!")
+                QMessageBox.information(
+                    self,
+                    tr_pair("Thành công", "Saved"),
+                    tr_pair(
+                        f"✅ Đã lưu và cập nhật {len(new_segments)} câu phụ đề thành công!",
+                        f"✅ Saved and updated {len(new_segments)} subtitle line(s) successfully!",
+                    ),
+                )
                 self.accept()
                 return
             except Exception as e:
-                QMessageBox.warning(self, "Không lưu được", f"Không thể lưu phụ đề: {e}")
+                from ui.i18n import tr_pair
+                QMessageBox.warning(
+                    self,
+                    tr_pair("Không lưu được", "Save Failed"),
+                    tr_pair(f"Không thể lưu phụ đề: {e}", f"Could not save subtitles: {e}"),
+                )
                 return
         if self.sub_path:
+            from ui.i18n import tr_pair
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(self.sub_path)), exist_ok=True)
                 if self.sub_path.endswith('.json'):
@@ -977,10 +1067,18 @@ class SubtitleToolsDialogLogic:
                 else:
                     from core.subtitle_persistence import atomic_bytes
                     atomic_bytes(self.sub_path, self.editor_orig.toPlainText().encode('utf-8'))
-                QMessageBox.information(self, "Thành công", "✅ Đã ghi file phụ đề thành công!")
+                QMessageBox.information(
+                    self,
+                    tr_pair("Thành công", "Saved"),
+                    tr_pair("✅ Đã ghi file phụ đề thành công!", "✅ Subtitle file saved successfully!"),
+                )
                 self.accept()
             except Exception as e:
-                QMessageBox.critical(self, "Lỗi ghi file", f"Không thể lưu file: {e}")
+                QMessageBox.critical(
+                    self,
+                    tr_pair("Lỗi ghi file", "Write Error"),
+                    tr_pair(f"Không thể lưu file: {e}", f"Could not save file: {e}"),
+                )
 
     def show_above_widget(self, target_widget=None):
         self.sync_context_from_parent()
@@ -997,30 +1095,46 @@ class SubtitleToolsDialogLogic:
         self.move(x, y)
         self.exec()
 
+    @staticmethod
+    def _resolve_provider_api_key(settings, online_provider: str) -> str:
+        prov_l = str(online_provider or "Local Default").strip().lower()
+        if "gemini" in prov_l:
+            key_name = "gemini_key"
+        elif "openai" in prov_l or "gpt" in prov_l:
+            key_name = "openai_key"
+        elif "claude" in prov_l or "anthropic" in prov_l:
+            key_name = "claude_key"
+        else:
+            return ""
+        specific = str(settings.value(key_name, "") or "").strip()
+        if specific:
+            return specific
+        return str(settings.value("api_key", "") or "").strip()
+
     def align_whisper_with_reference(self):
+        from ui.i18n import tr_pair
         whisper_lines = self._parse_tab_orig()
         if not whisper_lines:
-            QMessageBox.warning(self, "Cảnh báo", "Tab Phụ Đề Gốc đang rỗng!")
+            QMessageBox.warning(
+                self,
+                tr_pair("Cảnh báo", "Warning"),
+                tr_pair("Tab Phụ Đề Gốc đang rỗng!", "Original Subtitles tab is empty!"),
+            )
             return
 
         default_ref = getattr(self, "reference_lyric", "") or ""
         ref_text, ok = QInputDialog.getMultiLineText(
             self,
-            "✨ Khớp & Sửa Lời Chuẩn",
-            "Dán Lời Bài Hát Chuẩn vào đây:",
+            tr_pair("✨ Khớp & Sửa Lời Chuẩn", "✨ Align & Fix Lyrics"),
+            tr_pair("Dán Lời Bài Hát Chuẩn vào đây:", "Paste official reference lyrics here:"),
             default_ref
         )
         if not ok or not ref_text.strip():
             return
 
         settings = QSettings("MyStudio", "AI_Music_Player")
-        provider = settings.value("online_provider", "Local Default")
-        api_key = (
-            settings.value("api_key", "").strip()
-            or settings.value("gemini_key", "").strip()
-            or settings.value("openai_key", "").strip()
-            or settings.value("claude_key", "").strip()
-        )
+        provider = str(settings.value("online_provider", "Local Default") or "Local Default").strip()
+        api_key = self._resolve_provider_api_key(settings, provider)
         # Instant offline/local DP lyric snapping works with ZERO API key!
         if provider == "Local Default" or not api_key:
             from pipeline.lyric_reference_snap import snap_asr_cues_to_reference
@@ -1046,13 +1160,16 @@ class SubtitleToolsDialogLogic:
                 self._update_combined_table_ui(merged_table)
             QMessageBox.information(
                 self,
-                "✅ Hoàn tất (Local)",
-                f"Đã khớp chuẩn {snap_rep.get('snapped_cues', 0)}/{len(snapped)} dòng theo Lời Chuẩn (giữ nguyên 100% mốc giờ)!"
+                tr_pair("✅ Hoàn tất (Local)", "✅ Completed (Local)"),
+                tr_pair(
+                    f"Đã khớp chuẩn {snap_rep.get('snapped_cues', 0)}/{len(snapped)} dòng theo Lời Chuẩn (giữ nguyên 100% mốc giờ)!",
+                    f"Aligned {snap_rep.get('snapped_cues', 0)}/{len(snapped)} line(s) to reference lyrics (100% original timestamps preserved)!",
+                ),
             )
             return
 
         self.btn_align.setEnabled(False)
-        self.btn_align.setText("⏳ Đang Khớp Lời...")
+        self.btn_align.setText(tr_pair("Đang khớp lời...", "Aligning..."))
         self.progress_bar.show()
 
         self.align_worker = AlignWorker(whisper_lines, ref_text, provider, api_key, self)
@@ -1063,8 +1180,9 @@ class SubtitleToolsDialogLogic:
 
     def _on_align_finished(self, lines_output, count_updated):
         if getattr(self, '_workers_closed', False): return
+        from ui.i18n import tr_pair
         self.btn_align.setEnabled(True)
-        self.btn_align.setText("✨ Khớp & Sửa Lời Chuẩn (Align Lyrics)")
+        self.btn_align.setText(tr_pair("Khớp & Sửa Lời Chuẩn", "Align & Fix Lyrics"))
         self.progress_bar.hide()
         self.editor_orig.setPlainText("\n".join(lines_output))
         parsed_new = self._parse_tab_orig()
@@ -1079,17 +1197,21 @@ class SubtitleToolsDialogLogic:
             self._update_combined_table_ui(merged_table)
         QMessageBox.information(
             self,
-            "✅ Hoàn tất",
-            f"Đã sửa {count_updated}/{len(lines_output)} dòng theo Lời Chuẩn!"
+            tr_pair("✅ Hoàn tất", "✅ Completed"),
+            tr_pair(
+                f"Đã sửa {count_updated}/{len(lines_output)} dòng theo Lời Chuẩn!",
+                f"Updated {count_updated}/{len(lines_output)} line(s) from reference lyrics!",
+            ),
         )
 
     def _on_align_error(self, err_msg):
         if getattr(self, '_workers_closed', False): return
+        from ui.i18n import tr_pair
         self.btn_align.setEnabled(True)
-        self.btn_align.setText("✨ Khớp & Sửa Lời Chuẩn (Align Lyrics)")
+        self.btn_align.setText(tr_pair("Khớp & Sửa Lời Chuẩn", "Align & Fix Lyrics"))
         self.progress_bar.hide()
         QMessageBox.critical(
             self,
-            "❌ Lỗi Align Lyrics",
-            f"Không thể xử lý:\n{err_msg}"
+            tr_pair("❌ Lỗi Align Lyrics", "❌ Align Lyrics Error"),
+            tr_pair(f"Không thể xử lý:\n{err_msg}", f"Could not process:\n{err_msg}"),
         )

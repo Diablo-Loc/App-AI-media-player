@@ -53,8 +53,9 @@ class VideoInfoPopup(QDialog):
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
 
-        btn_close = QPushButton("Đóng Tâm Bảo")
-        btn_close.setFixedSize(110, 32)
+        btn_close = QPushButton("Đóng")
+        btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.setFixedSize(96, 32)
         btn_close.clicked.connect(self.close)
         btn_layout.addWidget(btn_close)
         main_layout.addLayout(btn_layout)
@@ -147,32 +148,42 @@ class VideoInfoPopup(QDialog):
         layout.addWidget(self.description_edit)
 
     def update_info(self, item_data):
+        from ui.i18n import get_language, tr_pair, translate_text
         self._last_item_data = item_data
         self._info_requests.cancel()
+        lang = get_language()
+        unknown_txt = translate_text(UNKNOWN, lang) if lang == 'en' else UNKNOWN
         if not item_data:
-            self.lbl_main_title.setText("Không có bài hát")
+            self.lbl_main_title.setText(tr_pair("Không có bài hát", "No track selected", lang))
             for label in (*self.fields_gen.values(), *self.fields_stream.values()):
-                label.setText(UNKNOWN)
-            self.description_edit.setPlainText("Không có mô tả")
+                label.setText(unknown_txt)
+            self.description_edit.setPlainText(tr_pair("Không có mô tả", "No description", lang))
             return
         item = item_snapshot(item_data)
-        self.lbl_main_title.setText(f"🎬 {item['title'] or 'Không có tiêu đề'}")
+        self.lbl_main_title.setText(f"🎬 {item['title'] or tr_pair('Không có tiêu đề', 'Untitled', lang)}")
+        reading_txt = tr_pair("Đang đọc…", "Reading…", lang)
         for label in (*self.fields_gen.values(), *self.fields_stream.values()):
-            label.setText("Đang đọc…")
+            label.setText(reading_txt)
             label.setToolTip("")
         for key in ('path', 'artist', 'id'):
-            self.fields_gen[key].setText(str(item[key] or UNKNOWN))
-        self.description_edit.setPlainText(item['description'] or "Đang đọc mô tả…")
+            val = str(item[key] or UNKNOWN)
+            self.fields_gen[key].setText(translate_text(val, lang) if lang == 'en' and val == UNKNOWN else val)
+        self.description_edit.setPlainText(item['description'] or tr_pair("Đang đọc mô tả…", "Reading description…", lang))
         self._info_requests.request(item)
 
     def _apply_info(self, result):
+        from ui.i18n import get_language, tr_pair, translate_text
+        lang = get_language()
+        err_tip = translate_text(result['error'], lang) if (lang == 'en' and result['error']) else result['error']
         for key, label in self.fields_stream.items():
-            label.setText(result['stream'].get(key, UNKNOWN))
-            label.setToolTip(result['error'])
+            raw = result['stream'].get(key, UNKNOWN)
+            label.setText(translate_text(raw, lang) if lang == 'en' else raw)
+            label.setToolTip(err_tip)
         for key in ('filename', 'ext', 'size', 'duration', 'mtime'):
-            self.fields_gen[key].setText(result['general'].get(key, UNKNOWN))
-            self.fields_gen[key].setToolTip(result['error'])
-        self.description_edit.setPlainText(result['description'] or "Không có mô tả")
+            raw = result['general'].get(key, UNKNOWN)
+            self.fields_gen[key].setText(translate_text(raw, lang) if (lang == 'en' and key != 'filename') else raw)
+            self.fields_gen[key].setToolTip(err_tip)
+        self.description_edit.setPlainText(result['description'] or tr_pair("Không có mô tả", "No description", lang))
 
     def get_description_for_item(self, item):
         """Synchronous compatibility API; popup updates use the owned worker instead."""

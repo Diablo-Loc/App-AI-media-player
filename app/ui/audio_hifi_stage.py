@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QImage,
+    QImageReader,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -128,15 +129,24 @@ class _HiFiCoverWidget(QWidget):
         if self._pixmap is not None and not self._pixmap.isNull():
             p.save()
             p.setClipPath(clip)
-            scaled = self._pixmap.scaled(
-                int(rect.width() * self.devicePixelRatioF()),
-                int(rect.height() * self.devicePixelRatioF()),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            scaled.setDevicePixelRatio(self.devicePixelRatioF())
-            sx = (scaled.width() / self.devicePixelRatioF() - rect.width()) / 2.0
-            sy = (scaled.height() / self.devicePixelRatioF() - rect.height()) / 2.0
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            tw = max(1, int(round(rect.width() * dpr)))
+            th = max(1, int(round(rect.height() * dpr)))
+            ckey = (self._pixmap.cacheKey(), tw, th, round(dpr, 3))
+            cached = getattr(self, "_scaled_cover_cache", None)
+            if cached is not None and cached[0] == ckey:
+                scaled = cached[1]
+            else:
+                scaled = self._pixmap.scaled(
+                    tw,
+                    th,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                scaled.setDevicePixelRatio(dpr)
+                self._scaled_cover_cache = (ckey, scaled)
+            sx = (scaled.width() / dpr - rect.width()) / 2.0
+            sy = (scaled.height() / dpr - rect.height()) / 2.0
             p.drawPixmap(QPointF(rect.left() - sx, rect.top() - sy), scaled)
             p.restore()
         else:
@@ -371,7 +381,13 @@ class AudioHiFiStage(QWidget):
         self._ambient_cache_size = (0, 0)
 
         if clean:
-            pm = QPixmap(clean)
+            reader = QImageReader(clean)
+            reader.setAutoTransform(True)
+            src_sz = reader.size()
+            if src_sz.isValid() and (src_sz.width() > 640 or src_sz.height() > 640):
+                reader.setScaledSize(src_sz.scaled(640, 640, Qt.AspectRatioMode.KeepAspectRatio))
+            img = reader.read()
+            pm = QPixmap.fromImage(img) if not img.isNull() else QPixmap(clean)
             self._cover_pixmap = pm if not pm.isNull() else None
         else:
             self._cover_pixmap = None
@@ -451,11 +467,10 @@ class AudioHiFiStage(QWidget):
     def _ensure_ambient_backdrop(self) -> QPixmap | None:
         if self._cover_pixmap is None or self._cover_pixmap.isNull():
             return None
-        w, h = max(1, self.width()), max(1, self.height())
-        if self._ambient_cache is not None and self._ambient_cache_size == (w, h):
+        if self._ambient_cache is not None:
             return self._ambient_cache
 
-        # Fast GPU-friendly soft ambient blur via two-stage low-res smooth resampling
+        # Keep a tiny 128x128 smooth ambient texture (~64 KB vs 14-33 MB) and scale smoothly in paintEvent
         tiny: QImage = self._cover_pixmap.toImage().scaled(
             48,
             48,
@@ -463,18 +478,19 @@ class AudioHiFiStage(QWidget):
             Qt.TransformationMode.SmoothTransformation,
         )
         soft = QPixmap.fromImage(tiny).scaled(
-            w,
-            h,
+            128,
+            128,
             Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
         self._ambient_cache = soft
-        self._ambient_cache_size = (w, h)
+        self._ambient_cache_size = (128, 128)
         return soft
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         rect = self.rect()
 
         ambient = self._ensure_ambient_backdrop()
@@ -504,8 +520,6 @@ class AudioHiFiStage(QWidget):
         p.end()
 
     def resizeEvent(self, event) -> None:
-        self._ambient_cache = None
-        self._ambient_cache_size = (0, 0)
         super().resizeEvent(event)
 
     def mousePressEvent(self, event) -> None:

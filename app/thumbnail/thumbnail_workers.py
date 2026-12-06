@@ -26,10 +26,8 @@ class ThumbnailWorker(QThread):
         for item in self.queue:
             if not self.is_running: break
             
-            # 1. TỐI ƯU: Nếu trong Metadata đã có đường dẫn & file tồn tại -> Emit luôn
-            # (Không cần gọi Manager làm gì cho tốn hàm)
+            # 1. TỐI ƯU: Nếu trong Metadata đã có đường dẫn & file tồn tại -> bỏ qua (card tự load từ cache, tránh bão tín hiệu O(N) lúc boot)
             if item.thumbnail and os.path.exists(item.thumbnail):
-                self.thumbnail_ready.emit(item.id, item.thumbnail)
                 continue
 
             # 2. Nếu chưa có -> Gọi Manager để tìm/tạo ảnh

@@ -14,6 +14,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import queue
 import re
 import subprocess
 import tempfile
@@ -1146,8 +1147,8 @@ def _dpapi_protect(raw: bytes) -> bytes:
                 ("pbData", ctypes.POINTER(ctypes.c_char)),
             ]
 
-        crypt32 = ctypes.windll.crypt32
-        kernel32 = ctypes.windll.kernel32
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         crypt32.CryptProtectData.argtypes = [
             ctypes.POINTER(_DATA_BLOB),
             wintypes.LPCWSTR,
@@ -1215,8 +1216,8 @@ def _dpapi_unprotect(blob: bytes) -> bytes:
                 ("pbData", ctypes.POINTER(ctypes.c_char)),
             ]
 
-        crypt32 = ctypes.windll.crypt32
-        kernel32 = ctypes.windll.kernel32
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         crypt32.CryptUnprotectData.argtypes = [
             ctypes.POINTER(_DATA_BLOB),
             ctypes.c_void_p,
@@ -2042,10 +2043,12 @@ class YouTubeOnlineClient:
     _STREAM_CACHE_TTL_SEC = 2400.0
     _VISITOR_TTL_SEC = 1200.0
 
+    _SESSION_POOL_MAX = 4
+
     def __init__(self, profile_store: YouTubeOnlineProfileStore | None = None):
         self.profile = profile_store
-        self._session = None
-        self._session_lock = threading.Lock()
+        self._session_pool: queue.LifoQueue[Any] = queue.LifoQueue(maxsize=self._SESSION_POOL_MAX)
+        self._closed = False
         self._visitor_lock = threading.Lock()
         self._visitor_data = ""
         self._visitor_mono = 0.0
@@ -2055,28 +2058,74 @@ class YouTubeOnlineClient:
         self._feed_cache: dict[str, tuple[float, Any]] = {}
         self._stream_cache: dict[str, ResolvedStream] = {}
 
+    def _create_session(self):
+        import requests
+        from requests.adapters import HTTPAdapter
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        sess.headers.update({
+            "User-Agent": _USER_AGENT,
+            "Origin": "https://www.youtube.com",
+            "Referer": "https://www.youtube.com/",
+            "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+        })
+        return sess
+
     def _get_session(self):
-        if self._session is None:
-            with self._session_lock:
-                if self._session is None:
-                    import requests
-                    from requests.adapters import HTTPAdapter
-                    sess = requests.Session()
-                    adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
-                    sess.mount("https://", adapter)
-                    sess.mount("http://", adapter)
-                    sess.headers.update({
-                        "User-Agent": _USER_AGENT,
-                        "Origin": "https://www.youtube.com",
-                        "Referer": "https://www.youtube.com/",
-                        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
-                    })
-                    self._session = sess
-        return self._session
+        """Checkout a warm reusable session from the bounded pool (or create one if pool is empty)."""
+        try:
+            return self._session_pool.get_nowait()
+        except queue.Empty:
+            return self._create_session()
+
+    def _drain_session_pool(self) -> None:
+        while True:
+            try:
+                pooled = self._session_pool.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                pooled.close()
+            except Exception:
+                pass
+
+    def _release_session(self, sess) -> None:
+        if sess is None:
+            return
+        if self._closed:
+            try:
+                sess.close()
+            except Exception:
+                pass
+            return
+        try:
+            self._session_pool.put_nowait(sess)
+        except queue.Full:
+            try:
+                sess.close()
+            except Exception:
+                pass
+            return
+        # Re-check after put_nowait() to close any TOCTOU window with concurrent close().
+        if self._closed:
+            self._drain_session_pool()
+
+    @contextlib.contextmanager
+    def _borrow_session(self):
+        """Thread-safe exclusive checkout/return of a pooled requests.Session with Keep-Alive reuse."""
+        patched = "_get_session" in getattr(self, "__dict__", {})
+        sess = self._get_session()
+        try:
+            yield sess
+        finally:
+            if not patched:
+                self._release_session(sess)
 
     def clear_home_cache(self) -> None:
         with self._cache_lock:
-            for k in [k for k in self._feed_cache if k.startswith("home:")]:
+            for k in [k for k in self._feed_cache if k.startswith(("home:", "home_page:"))]:
                 self._feed_cache.pop(k, None)
 
     def trim_caches(self, *, keep_feeds: int = 8, keep_streams: int = 6) -> None:
@@ -2095,10 +2144,12 @@ class YouTubeOnlineClient:
                     self._stream_cache.pop(k, None)
 
     def close(self) -> None:
-        with self._session_lock:
-            sess = self._session
-            self._session = None
-        if sess is not None:
+        self._closed = True
+        while True:
+            try:
+                sess = self._session_pool.get_nowait()
+            except queue.Empty:
+                break
             try:
                 sess.close()
             except Exception:
@@ -2131,14 +2182,15 @@ class YouTubeOnlineClient:
 
     def _innertube_post(self, endpoint: str, body: dict[str, Any], *, timeout: float = 12.0) -> dict[str, Any]:
         self._pace()
-        resp = self._get_session().post(
-            f"{_INNERTUBE_BASE}/{endpoint}?prettyPrint=false",
-            json=body,
-            timeout=timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        return data if isinstance(data, dict) else {}
+        with self._borrow_session() as sess:
+            resp = sess.post(
+                f"{_INNERTUBE_BASE}/{endpoint}?prettyPrint=false",
+                json=body,
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, dict) else {}
 
     def _cache_get(self, key: str, ttl: float = _FEED_CACHE_TTL_SEC) -> Any:
         with self._cache_lock:
@@ -2161,13 +2213,14 @@ class YouTubeOnlineClient:
         if not q:
             return []
         try:
-            resp = self._get_session().get(
-                _SUGGEST_URL,
-                params={"client": "youtube", "ds": "yt", "hl": "en" if lang == "en" else "vi", "q": q},
-                timeout=4.0,
-            )
-            resp.raise_for_status()
-            txt = resp.text.strip()
+            with self._borrow_session() as sess:
+                resp = sess.get(
+                    _SUGGEST_URL,
+                    params={"client": "youtube", "ds": "yt", "hl": "en" if lang == "en" else "vi", "q": q},
+                    timeout=4.0,
+                )
+                resp.raise_for_status()
+                txt = resp.text.strip()
             start = txt.find("(")
             end = txt.rfind(")")
             if start < 0 or end <= start:
@@ -2468,16 +2521,21 @@ class YouTubeOnlineClient:
                 if item is not None:
                     info.mix_items.append(item)
 
-        # Comments continuation token
+        # Comments continuation token (avoid expensive full json.dumps of engagement panels)
         for panel in data.get("engagementPanels") or []:
             if not isinstance(panel, dict):
                 continue
             p_renderer = panel.get("engagementPanelSectionListRenderer", {})
             target_id = str(p_renderer.get("targetId") or "")
+            panel_id = str(p_renderer.get("panelIdentifier") or "")
+            sec_id = ""
+            content_sec = p_renderer.get("content", {}).get("sectionListRenderer", {}).get("contents") or []
+            if content_sec and isinstance(content_sec[0], dict):
+                sec_id = str(content_sec[0].get("itemSectionRenderer", {}).get("sectionIdentifier") or "")
             if (
                 target_id == "engagement-panel-comments-section"
-                or p_renderer.get("panelIdentifier") == "comment-item-section"
-                or "comment-item-section" in json.dumps(p_renderer)
+                or panel_id == "comment-item-section"
+                or sec_id == "comment-item-section"
             ):
                 conts: list[tuple[str, dict[str, Any]]] = []
                 _walk_nodes(p_renderer, {"continuationCommand"}, conts, limit=2)
@@ -2770,22 +2828,28 @@ class YouTubeOnlineClient:
                     json={**self._context(lang), "browseId": bid},
                     timeout=9.0,
                 )
-                # Persist any rotated Set-Cookie (e.g. __Secure-1PSIDTS / SIDCC) right back into DPAPI Vault!
-                if resp.cookies and str(cookies_file).strip() == COOKIE_VAULT_SENTINEL:
-                    rot_lines = ["# Netscape HTTP Cookie File"]
-                    for ck in resp.cookies:
-                        if ck.name and ck.value:
-                            dom = ck.domain or ".youtube.com"
-                            sub = "TRUE" if dom.startswith(".") else "FALSE"
-                            sec = "TRUE" if ck.secure else "FALSE"
-                            exp = str(int(ck.expires)) if getattr(ck, "expires", None) else "0"
-                            rot_lines.append(f"#HttpOnly_{dom}\t{sub}\t{ck.path or '/'}\t{sec}\t{exp}\t{ck.name}\t{ck.value}")
-                    if len(rot_lines) > 1:
-                        merge_rotated_cookie_bytes(("\n".join(rot_lines) + "\n").encode("utf-8"))
+                try:
+                    # Persist any rotated Set-Cookie (e.g. __Secure-1PSIDTS / SIDCC) right back into DPAPI Vault!
+                    if resp.cookies and str(cookies_file).strip() == COOKIE_VAULT_SENTINEL:
+                        rot_lines = ["# Netscape HTTP Cookie File"]
+                        for ck in resp.cookies:
+                            if ck.name and ck.value:
+                                dom = ck.domain or ".youtube.com"
+                                sub = "TRUE" if dom.startswith(".") else "FALSE"
+                                sec = "TRUE" if ck.secure else "FALSE"
+                                exp = str(int(ck.expires)) if getattr(ck, "expires", None) else "0"
+                                rot_lines.append(f"#HttpOnly_{dom}\t{sub}\t{ck.path or '/'}\t{sec}\t{exp}\t{ck.name}\t{ck.value}")
+                        if len(rot_lines) > 1:
+                            merge_rotated_cookie_bytes(("\n".join(rot_lines) + "\n").encode("utf-8"))
 
-                if resp.status_code != 200:
-                    continue
-                data = resp.json()
+                    if resp.status_code != 200:
+                        continue
+                    data = resp.json()
+                finally:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
                 if not isinstance(data, dict):
                     continue
                 # Verify response is genuinely logged in (reject logged_out=1 guest fallback!)
@@ -2954,7 +3018,11 @@ class YouTubeOnlineClient:
                 out, err = proc.communicate(timeout=35)
                 return proc.returncode, out, err
             except subprocess.TimeoutExpired:
-                proc.kill()
+                _kill_process_tree(proc.pid)
+                try:
+                    proc.communicate(timeout=2)
+                except Exception:
+                    pass
                 raise TimeoutError("Hết thời gian tải danh sách phát YouTube.")
             finally:
                 if processes is not None:
@@ -3075,19 +3143,19 @@ class YouTubeOnlineClient:
             if not force_refresh and self._visitor_data and (now - self._visitor_mono) < self._VISITOR_TTL_SEC:
                 return self._visitor_data
             try:
-                sess = self._get_session()
                 vid = seed_vid if _RE_VIDEO_ID.match(str(seed_vid or "")) else "5d0lbdl58ME"
-                resp = sess.get(
-                    f"https://www.youtube.com/watch?v={vid}&bpctr=9999999999&has_verified=1",
-                    headers={"Cookie": "PREF=hl=en&tz=UTC; SOCS=CAI"},
-                    timeout=7.0,
-                )
-                if resp.status_code == 200:
-                    m = re.search(r'"visitorData"\s*:\s*"([^"]+)"', resp.text)
-                    if m and m.group(1):
-                        self._visitor_data = m.group(1)
-                        self._visitor_mono = time.monotonic()
-                        return self._visitor_data
+                with self._borrow_session() as sess:
+                    resp = sess.get(
+                        f"https://www.youtube.com/watch?v={vid}&bpctr=9999999999&has_verified=1",
+                        headers={"Cookie": "PREF=hl=en&tz=UTC; SOCS=CAI"},
+                        timeout=7.0,
+                    )
+                    if resp.status_code == 200:
+                        m = re.search(r'"visitorData"\s*:\s*"([^"]+)"', resp.text)
+                        if m and m.group(1):
+                            self._visitor_data = m.group(1)
+                            self._visitor_mono = time.monotonic()
+                            return self._visitor_data
             except Exception as err:
                 logger.debug("YouTube visitor session warm-up failed: %s", err)
         return self._visitor_data
@@ -3099,40 +3167,40 @@ class YouTubeOnlineClient:
             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
         )
         try:
-            sess = self._get_session()
             for attempt in range(2):
                 visitor_id = self._ensure_visitor_session(vid, force_refresh=(attempt == 1))
                 if not visitor_id:
                     return None
-                resp = sess.post(
-                    f"{_INNERTUBE_BASE}/player?prettyPrint=false",
-                    headers={
-                        "User-Agent": vis_ua,
-                        "Origin": "https://www.youtube.com",
-                        "X-Youtube-Client-Name": "101",
-                        "X-Youtube-Client-Version": "1.02",
-                        "X-Goog-Visitor-Id": visitor_id,
-                    },
-                    json={
-                        "context": {
-                            "client": {
-                                "clientName": "VISIONOS",
-                                "clientVersion": "1.02",
-                                "deviceMake": "Apple",
-                                "deviceModel": "RealityDevice17,1",
-                                "userAgent": vis_ua,
-                                "osName": "visionOS",
-                                "osVersion": "26.5.23O471",
-                                "hl": "vi",
-                                "gl": "VN",
-                            }
+                with self._borrow_session() as sess:
+                    resp = sess.post(
+                        f"{_INNERTUBE_BASE}/player?prettyPrint=false",
+                        headers={
+                            "User-Agent": vis_ua,
+                            "Origin": "https://www.youtube.com",
+                            "X-Youtube-Client-Name": "101",
+                            "X-Youtube-Client-Version": "1.02",
+                            "X-Goog-Visitor-Id": visitor_id,
                         },
-                        "videoId": vid,
-                        "contentCheckOk": True,
-                        "racyCheckOk": True,
-                    },
-                    timeout=6.0,
-                )
+                        json={
+                            "context": {
+                                "client": {
+                                    "clientName": "VISIONOS",
+                                    "clientVersion": "1.02",
+                                    "deviceMake": "Apple",
+                                    "deviceModel": "RealityDevice17,1",
+                                    "userAgent": vis_ua,
+                                    "osName": "visionOS",
+                                    "osVersion": "26.5.23O471",
+                                    "hl": "vi",
+                                    "gl": "VN",
+                                }
+                            },
+                            "videoId": vid,
+                            "contentCheckOk": True,
+                            "racyCheckOk": True,
+                        },
+                        timeout=6.0,
+                    )
                 if resp.status_code != 200:
                     continue
                 data = resp.json()
@@ -3293,7 +3361,11 @@ class YouTubeOnlineClient:
                 out, err = proc.communicate(timeout=30)
                 return proc.returncode, out, err
             except subprocess.TimeoutExpired:
-                proc.kill()
+                _kill_process_tree(proc.pid)
+                try:
+                    proc.communicate(timeout=2)
+                except Exception:
+                    pass
                 raise TimeoutError("Hết thời gian kết nối luồng YouTube.")
             finally:
                 if processes is not None:
@@ -3558,17 +3630,17 @@ class YouTubeOnlineClient:
 
         cues: list[OnlineSubtitleCue] = []
         last_err: Exception | None = None
-        sess = self._get_session()
-        for url_try, ext_hint in attempts:
-            try:
-                resp = sess.get(url_try, timeout=10.0)
-                resp.raise_for_status()
-                cues = _parse_any(resp.text, ext_hint)
-                if cues:
-                    break
-            except Exception as err:
-                last_err = err
-                continue
+        with self._borrow_session() as sess:
+            for url_try, ext_hint in attempts:
+                try:
+                    resp = sess.get(url_try, timeout=10.0)
+                    resp.raise_for_status()
+                    cues = _parse_any(resp.text, ext_hint)
+                    if cues:
+                        break
+                except Exception as err:
+                    last_err = err
+                    continue
         if not cues and last_err is not None:
             raise last_err
         if cues:
@@ -3653,7 +3725,11 @@ class YouTubeOnlineClient:
             try:
                 _out, _err = proc.communicate(timeout=120)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                _kill_process_tree(proc.pid)
+                try:
+                    proc.communicate(timeout=2)
+                except Exception:
+                    pass
             finally:
                 if processes is not None:
                     processes.release(proc)
@@ -3690,7 +3766,11 @@ class YouTubeOnlineClient:
             try:
                 _out, stderr = proc.communicate(timeout=150)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                _kill_process_tree(proc.pid)
+                try:
+                    proc.communicate(timeout=2)
+                except Exception:
+                    pass
                 raise TimeoutError("Hết thời gian tải audio nền cho AI Sub.")
             finally:
                 if processes is not None:
@@ -3845,8 +3925,13 @@ def _yt_ai_process_wrapper(
         if os.name == "nt":
             try:
                 import ctypes as _ct
+                from ctypes import wintypes as _wt
                 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
-                _k32 = _ct.windll.kernel32
+                _k32 = _ct.WinDLL("kernel32", use_last_error=True)
+                _k32.GetCurrentProcess.argtypes = []
+                _k32.GetCurrentProcess.restype = _ct.c_void_p
+                _k32.SetPriorityClass.argtypes = [_ct.c_void_p, _wt.DWORD]
+                _k32.SetPriorityClass.restype = _wt.BOOL
                 _k32.SetPriorityClass(_k32.GetCurrentProcess(), _BELOW_NORMAL_PRIORITY_CLASS)
             except Exception:
                 pass

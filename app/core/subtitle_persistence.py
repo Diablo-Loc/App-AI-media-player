@@ -18,7 +18,7 @@ def _lock(root):
         return _locks.setdefault(str(Path(root).resolve()), threading.RLock())
 
 
-def atomic_bytes(path, data):
+def atomic_bytes(path, data, *, sync: bool = True):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -26,7 +26,8 @@ def atomic_bytes(path, data):
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
-            os.fsync(stream.fileno())
+            if sync:
+                os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)

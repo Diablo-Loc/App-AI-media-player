@@ -5,7 +5,7 @@ and maintainable with zero behavior changes and zero eager heavy network/AI impo
 """
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from typing import Any, Callable
 import weakref
 
@@ -869,6 +869,7 @@ class _OnlineThumbnailLoader(QObject):
     MAX_CACHE = 76
     MAX_RENDERED = 92
     MAX_DECODE_WIDTH = 440
+    MAX_INFLIGHT_HTTP = 8
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
@@ -884,6 +885,7 @@ class _OnlineThumbnailLoader(QObject):
         self._pending: dict[str, list[tuple[weakref.ref, QSize, int, Callable[[QPixmap], None] | None]]] = {}
         self._decoding_targets: dict[str, list[tuple[weakref.ref, QSize, int, Callable[[QPixmap], None] | None]]] = {}
         self._active_replies: set[QNetworkReply] = set()
+        self._http_queue: deque[str] = deque()
 
     def load(
         self,
@@ -928,11 +930,26 @@ class _OnlineThumbnailLoader(QObject):
             self._pending[u].append((ref, target_size, radius, on_loaded))
             return
         self._pending[u] = [(ref, target_size, radius, on_loaded)]
-        req = QNetworkRequest(QUrl(u))
-        req.setRawHeader(b"User-Agent", b"Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-        reply = self._nam.get(req)
-        self._active_replies.add(reply)
-        reply.finished.connect(lambda r=reply, key=u: self._on_finished(r, key))
+        self._http_queue.append(u)
+        self._pump_http_queue()
+
+    def _pump_http_queue(self) -> None:
+        if self._closed:
+            return
+        while len(self._active_replies) < self.MAX_INFLIGHT_HTTP and self._http_queue:
+            u = self._http_queue.popleft()
+            targets = self._pending.get(u)
+            if not targets:
+                continue
+            # Skip queued requests whose UI labels were already destroyed before download started
+            if not any(t[0]() is not None for t in targets):
+                self._pending.pop(u, None)
+                continue
+            req = QNetworkRequest(QUrl(u))
+            req.setRawHeader(b"User-Agent", b"Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+            reply = self._nam.get(req)
+            self._active_replies.add(reply)
+            reply.finished.connect(lambda r=reply, key=u: self._on_finished(r, key))
 
     def _on_finished(self, reply: QNetworkReply, url: str) -> None:
         self._active_replies.discard(reply)
@@ -959,6 +976,7 @@ class _OnlineThumbnailLoader(QObject):
                 self._pool.start(task)
         finally:
             reply.deleteLater()
+            self._pump_http_queue()
 
     def _on_decoded(self, gen: int, url: str, base_img: Any, rendered_map: Any) -> None:
         targets = self._decoding_targets.pop(url, [])
@@ -1071,6 +1089,7 @@ class _OnlineThumbnailLoader(QObject):
             except Exception:
                 pass
         self._active_replies.clear()
+        self._http_queue.clear()
         self._pending.clear()
         self._decoding_targets.clear()
         try:
@@ -1253,8 +1272,9 @@ class _ClickSeekSlider(QSlider):
         self.update()
 
     def _value_at_x(self, x: float) -> int:
-        w = max(1, self.width())
-        ratio = max(0.0, min(1.0, float(x) / float(w)))
+        pad = 7.0
+        track_w = max(1.0, float(self.width()) - 2.0 * pad)
+        ratio = max(0.0, min(1.0, (float(x) - pad) / track_w))
         return int(round(self.minimum() + ratio * (self.maximum() - self.minimum())))
 
     def enterEvent(self, event) -> None:
@@ -1271,8 +1291,14 @@ class _ClickSeekSlider(QSlider):
         super().leaveEvent(event)
 
     def hideEvent(self, event) -> None:
+        self._dragging = False
+        self._hovered = False
         self._hide_bubble()
         super().hideEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._dragging = False
+        super().focusOutEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self.maximum() > 0:
@@ -1418,15 +1444,15 @@ class _StageSpinnerOverlay(QWidget):
         self._angle = 0.0
         self._ultra_lite = False
         self._timer = QTimer(self)
-        self._timer.setInterval(16)
+        self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
 
     def set_ultra_lite(self, enabled: bool) -> None:
         self._ultra_lite = bool(enabled)
-        self._timer.setInterval(90 if self._ultra_lite else 16)
+        self._timer.setInterval(90 if self._ultra_lite else 33)
 
     def _tick(self) -> None:
-        step = 30.0 if self._ultra_lite else 6.8
+        step = 30.0 if self._ultra_lite else 13.6
         self._angle = (self._angle + step) % 360.0
         self.update()
 

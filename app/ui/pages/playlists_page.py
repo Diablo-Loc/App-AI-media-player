@@ -44,7 +44,7 @@ from ui.collection_menus import (
     show_media_context_menu,
 )
 from ui.elided_label import ElidedLabel
-from ui.i18n import tr_pair, translate_text
+from ui.i18n import get_language, tr_pair, translate_text
 from ui.icons import ACCENT, HEART_COLOR, INK, MUTED, TEXT, button_icon, icon, label_icon
 from ui.pages.for_you import LazyThumb
 
@@ -489,14 +489,33 @@ class _CollectionTrackViewport(QObject):
                     row = free.pop() if free else self._create_row()
                 mid = getattr(media, "id", "")
                 is_fav = store.is_favorite(mid) if store is not None else False
-                row.bind(
-                    index_num=idx + 1,
-                    media=media,
-                    is_playing=(mid == playing_id),
-                    is_fav=is_fav,
-                    in_favorites_view=in_fav_view,
-                    top_view=self.top_map.get(mid),
+                tv = self.top_map.get(mid)
+                tv_sig = (
+                    (tv.rank, tv.play_count, tv.total_listen_sec, tv.last_played_at, tv.share_ratio)
+                    if tv is not None
+                    else None
                 )
+                row_sig = (
+                    id(media),
+                    mid,
+                    idx + 1,
+                    mid == playing_id,
+                    is_fav,
+                    in_fav_view,
+                    tv_sig,
+                    getattr(media, "thumbnail", None),
+                    get_language(),
+                )
+                if getattr(row, "_row_bind_sig", None) != row_sig:
+                    row.bind(
+                        index_num=idx + 1,
+                        media=media,
+                        is_playing=(mid == playing_id),
+                        is_fav=is_fav,
+                        in_favorites_view=in_fav_view,
+                        top_view=tv,
+                    )
+                    row._row_bind_sig = row_sig
                 y = self.TOP_PAD + idx * self.PITCH
                 row.setGeometry(self.SIDE_PAD, y, vp_w, self.ROW_H)
                 row.show()
@@ -1159,7 +1178,7 @@ class PlaylistsPage(QWidget):
             filtered = [
                 t
                 for t in self._full_tracks
-                if q in getattr(t, "title", "").lower() or q in getattr(t, "artist", "").lower()
+                if q in (getattr(t, "title", None) or "").lower() or q in (getattr(t, "artist", None) or "").lower()
             ]
             filtered_ids = {getattr(t, "id", "") for t in filtered}
             top_views = [tv for tv in self._top_views_full if tv.media.id in filtered_ids] if is_top else []
@@ -1303,10 +1322,10 @@ class PlaylistsPage(QWidget):
         if self.store is None:
             return
         dlg = TextPromptDialog(
-            title="Tạo Playlist cá nhân",
-            label_text="Đặt tên cho Playlist mới:",
-            placeholder="VD: Nhạc Học Bài, Ballad Buồn, EDM Tập Gym...",
-            confirm_label="Tạo Playlist",
+            title=tr_pair("Tạo Playlist cá nhân", "Create Personal Playlist"),
+            label_text=tr_pair("Đặt tên cho Playlist mới:", "Name your new Playlist:"),
+            placeholder=tr_pair("VD: Nhạc Học Bài, Ballad Buồn, EDM Tập Gym...", "e.g. Study Focus, Late Night Acoustic, Gym Mix..."),
+            confirm_label=tr_pair("Tạo Playlist", "Create Playlist"),
             parent=self,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -1315,7 +1334,7 @@ class PlaylistsPage(QWidget):
                 self.selected_collection_id = created["id"]
                 self.refresh_all()
                 if self._notify:
-                    self._notify(f"✨ Đã tạo Playlist mới: “{created['name']}”")
+                    self._notify(tr_pair(f"✨ Đã tạo Playlist mới: “{created['name']}”", f"✨ Created new Playlist: “{created['name']}”"))
 
     def _on_rename_playlist(self) -> None:
         if self.store is None or self.selected_collection_id in (FAVORITES_COLLECTION_ID, MOST_PLAYED_COLLECTION_ID):
@@ -1324,15 +1343,15 @@ class PlaylistsPage(QWidget):
         if not pl:
             return
         dlg = TextPromptDialog(
-            title="Đổi tên Playlist",
-            label_text="Nhập tên mới cho Playlist:",
+            title=tr_pair("Đổi tên Playlist", "Rename Playlist"),
+            label_text=tr_pair("Nhập tên mới cho Playlist:", "Enter a new name for the Playlist:"),
             initial_text=pl["name"],
-            confirm_label="Lưu tên mới",
+            confirm_label=tr_pair("Lưu tên mới", "Save Name"),
             parent=self,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             if self.store.rename_playlist(self.selected_collection_id, dlg.value()) and self._notify:
-                self._notify(f"✎ Đã đổi tên Playlist thành “{dlg.value()}”")
+                self._notify(tr_pair(f"✎ Đã đổi tên Playlist thành “{dlg.value()}”", f"✎ Renamed Playlist to “{dlg.value()}”"))
 
     def _on_delete_playlist(self) -> None:
         if self.store is None or self.selected_collection_id in (FAVORITES_COLLECTION_ID, MOST_PLAYED_COLLECTION_ID):
@@ -1341,9 +1360,12 @@ class PlaylistsPage(QWidget):
         if not pl:
             return
         dlg = ConfirmActionDialog(
-            title="Xóa Playlist",
-            message=f"Bạn có muốn xóa Playlist “{pl['name']}” ({pl['count']} bài)?\nCác file video/nhạc gốc trên ổ cứng không bị ảnh hưởng.",
-            confirm_label="Xóa Playlist",
+            title=tr_pair("Xóa Playlist", "Delete Playlist"),
+            message=tr_pair(
+                f"Bạn có muốn xóa Playlist “{pl['name']}” ({pl['count']} bài)?\nCác file video/nhạc gốc trên ổ cứng không bị ảnh hưởng.",
+                f"Delete Playlist “{pl['name']}” ({pl['count']} track(s))?\nOriginal media files on disk will not be affected.",
+            ),
+            confirm_label=tr_pair("Xóa Playlist", "Delete Playlist"),
             danger=True,
             parent=self,
         )
@@ -1352,7 +1374,7 @@ class PlaylistsPage(QWidget):
             self.selected_collection_id = FAVORITES_COLLECTION_ID
             self.store.delete_playlist(pid)
             if self._notify:
-                self._notify(f"🗑 Đã xóa Playlist “{pl['name']}”")
+                self._notify(tr_pair(f"🗑 Đã xóa Playlist “{pl['name']}”", f"🗑 Deleted Playlist “{pl['name']}”"))
 
     def _on_open_song_picker(self) -> None:
         if self.store is None or self.selected_collection_id in (FAVORITES_COLLECTION_ID, MOST_PLAYED_COLLECTION_ID):
@@ -1372,7 +1394,10 @@ class PlaylistsPage(QWidget):
             chosen = dlg.selected_items()
             added = self.store.add_many_to_playlist(self.selected_collection_id, chosen)
             if added > 0 and self._notify:
-                self._notify(f"🎶 Đã thêm {added} bài hát vào Playlist “{pl['name']}”")
+                self._notify(tr_pair(
+                    f"🎶 Đã thêm {added} bài hát vào Playlist “{pl['name']}”",
+                    f"🎶 Added {added} track(s) to Playlist “{pl['name']}”",
+                ))
 
     def _on_play_all(self) -> None:
         if self._filtered_tracks:
@@ -1395,9 +1420,9 @@ class PlaylistsPage(QWidget):
         now_fav = self.store.toggle_favorite(media_item)
         if self._notify:
             self._notify(
-                f"❤️ Đã thêm “{media_item.title}” vào Yêu thích"
+                tr_pair(f"❤️ Đã thêm “{media_item.title}” vào Yêu thích", f"❤️ Added “{media_item.title}” to Favorites")
                 if now_fav
-                else f"💔 Đã bỏ “{media_item.title}” khỏi Yêu thích"
+                else tr_pair(f"💔 Đã bỏ “{media_item.title}” khỏi Yêu thích", f"💔 Removed “{media_item.title}” from Favorites")
             )
 
     def _on_add_playlist_clicked(self, media_item: Any, global_pos: QPoint) -> None:
@@ -1416,16 +1441,19 @@ class PlaylistsPage(QWidget):
         if self.store is None or self.store.play_stats_count() == 0:
             return
         dlg = ConfirmActionDialog(
-            title="Đặt lại Top nghe nhiều nhất",
-            message="Bạn có chắc chắn muốn đặt lại toàn bộ thống kê lượt nghe và thời gian nghe? Yêu thích, Playlist và Lịch sử xem không bị ảnh hưởng.",
-            confirm_label="Đặt lại thống kê",
+            title=tr_pair("Đặt lại Top nghe nhiều nhất", "Reset Most Played"),
+            message=tr_pair(
+                "Bạn có chắc chắn muốn đặt lại toàn bộ thống kê lượt nghe và thời gian nghe? Yêu thích, Playlist và Lịch sử xem không bị ảnh hưởng.",
+                "Are you sure you want to reset all play counts and listening time stats? Favorites, Playlists, and History will not be affected.",
+            ),
+            confirm_label=tr_pair("Đặt lại thống kê", "Reset Stats"),
             danger=True,
             parent=self,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.store.reset_play_stats()
             if self._notify:
-                self._notify("🔄 Đã đặt lại bảng xếp hạng nghe nhiều nhất")
+                self._notify(tr_pair("🔄 Đã đặt lại bảng xếp hạng nghe nhiều nhất", "🔄 Most Played rankings reset"))
 
     def _on_remove_from_playlist(self, media_item: Any) -> None:
         if self.store is None or self.selected_collection_id == FAVORITES_COLLECTION_ID:
@@ -1433,10 +1461,16 @@ class PlaylistsPage(QWidget):
         mid = getattr(media_item, "id", "")
         if self.selected_collection_id == MOST_PLAYED_COLLECTION_ID:
             if self.store.remove_play_stat(mid) and self._notify:
-                self._notify(f"➖ Đã gỡ “{media_item.title}” khỏi Top nghe nhiều nhất")
+                self._notify(tr_pair(
+                    f"➖ Đã gỡ “{media_item.title}” khỏi Top nghe nhiều nhất",
+                    f"➖ Removed “{media_item.title}” from Most Played",
+                ))
             return
         if self.store.remove_from_playlist(self.selected_collection_id, mid) and self._notify:
-            self._notify(f"➖ Đã gỡ “{media_item.title}” khỏi Playlist")
+            self._notify(tr_pair(
+                f"➖ Đã gỡ “{media_item.title}” khỏi Playlist",
+                f"➖ Removed “{media_item.title}” from Playlist",
+            ))
 
     def _on_context_menu(self, media_item: Any, global_pos: QPoint) -> None:
         show_media_context_menu(
@@ -1451,7 +1485,7 @@ class PlaylistsPage(QWidget):
     def _on_add_folder(self) -> None:
         if self.store is None:
             return
-        folder = QFileDialog.getExistingDirectory(self, "Chọn thêm thư mục nhạc / video")
+        folder = QFileDialog.getExistingDirectory(self, tr_pair("Chọn thêm thư mục nhạc / video", "Add Media Folder"))
         if not folder:
             return
         added = self.store.add_folder(folder)
@@ -1461,10 +1495,13 @@ class PlaylistsPage(QWidget):
             ConfigManager.save_last_folder(folder)
             self.folders_scan_requested.emit(folders)
             if self._notify:
-                self._notify(f"📂 Đã thêm nguồn thư mục: {Path(folder).name or folder}")
+                self._notify(tr_pair(
+                    f"📂 Đã thêm nguồn thư mục: {Path(folder).name or folder}",
+                    f"📂 Added folder source: {Path(folder).name or folder}",
+                ))
         else:
             if self._notify:
-                self._notify("ℹ️ Thư mục này đã có trong danh sách nguồn")
+                self._notify(tr_pair("ℹ️ Thư mục này đã có trong danh sách nguồn", "ℹ️ This folder is already in your library sources"))
 
     def _on_remove_folder(self, folder_path: str) -> None:
         if self.store is None:
@@ -1475,7 +1512,10 @@ class PlaylistsPage(QWidget):
             ConfigManager.save_last_folder(folders[0] if folders else "")
             self.folders_scan_requested.emit(folders)
             if self._notify:
-                self._notify(f"📂 Đã gỡ nguồn thư mục: {Path(folder_path).name or folder_path}")
+                self._notify(tr_pair(
+                    f"📂 Đã gỡ nguồn thư mục: {Path(folder_path).name or folder_path}",
+                    f"📂 Removed folder source: {Path(folder_path).name or folder_path}",
+                ))
 
     def _on_rescan_folders(self) -> None:
         if self.store is None:
@@ -1484,4 +1524,7 @@ class PlaylistsPage(QWidget):
         if folders:
             self.folders_scan_requested.emit(folders)
             if self._notify:
-                self._notify(f"🔄 Đang quét lại {len(folders)} thư mục nguồn...")
+                self._notify(tr_pair(
+                    f"🔄 Đang quét lại {len(folders)} thư mục nguồn...",
+                    f"🔄 Rescanning {len(folders)} folder source(s)...",
+                ))

@@ -64,16 +64,18 @@ class GetTitleWorker(QThread):
 
         # 3. Cấu hình ydl_opts (Gom lại 1 lần duy nhất)
         import yt_dlp
+        from download_core.studio_download_engine import resolve_ffmpeg_dir
         ydl_opts = {
             'socket_timeout': 10,
             'quiet': True,
             'no_warnings': True,
             'extract_flat': True,
             'nocheckcertificate': True,
-            'encoding': 'utf-8', 
-            # Mẹo: Ép thư viện Python dùng file EXE vừa update làm engine xử lý chính
-            'ffmpeg_location': self.ytdlp_exe, 
+            'encoding': 'utf-8',
         }
+        ffmpeg_dir = resolve_ffmpeg_dir()
+        if ffmpeg_dir:
+            ydl_opts['ffmpeg_location'] = ffmpeg_dir
 
         for i, link in enumerate(self.links):
             if not self.is_running: break

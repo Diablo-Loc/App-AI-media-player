@@ -13,6 +13,7 @@ SHELL_STYLE = """
 QMainWindow { background: #0D1118; }
 QWidget#applicationShell { background: #0D1118; }
 QWidget#navigationRail { background: #101722; border-right: 1px solid #273445; }
+QWidget#navigationRail[overlayExpanded="true"] { background: #121B28; border-right: 1px solid #3B526D; }
 QWidget#applicationShell QLabel { color: #EDF3FA; background: transparent; border: none; }
 QWidget#applicationShell QLineEdit {
     background: #151C26; color: #EDF3FA; selection-background-color: #30584F;
@@ -47,6 +48,8 @@ ICON_BUTTON_STYLE = """
 QPushButton { background: transparent; border: none; border-radius: 9px; padding: 4px; }
 QPushButton:hover { background: #253243; }
 QPushButton:pressed { background: #304052; }
+QPushButton[pinned="true"] { background: #19372F; border: 1px solid #2E6456; }
+QPushButton[pinned="true"]:hover { background: #21493E; border: 1px solid #3B7C6B; }
 """
 
 PLAYBACK_STYLE = """
@@ -85,6 +88,31 @@ QPushButton[role="primary"] { background: #77E0BE; color: #0D1118; border-color:
 QPushButton[role="primary"]:hover { background: #9AEDD3; }
 QPushButton[role="primary"]:disabled { background: #273445; border-color: #273445; color: #526173; }
 QMessageBox { background: #151C26; }
+QMenu {
+    background-color: #151C26;
+    color: #EDF3FA;
+    border: 1px solid #273445;
+    border-radius: 8px;
+    padding: 4px;
+}
+QMenu::item {
+    color: #EDF3FA;
+    padding: 6px 22px 6px 12px;
+    border-radius: 5px;
+    background: transparent;
+}
+QMenu::item:selected {
+    background-color: #253647;
+    color: #FFFFFF;
+}
+QMenu::item:disabled {
+    color: #526173;
+}
+QMenu::separator {
+    height: 1px;
+    background: #273445;
+    margin: 4px 8px;
+}
 """
 
 DIALOG_STYLE = FORM_STYLE + """

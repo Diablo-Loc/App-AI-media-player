@@ -578,16 +578,51 @@ class UpdateDialog(QDialog):
 
     def shutdown_worker(self) -> None:
         worker = self._download_worker
-        if worker is not None and worker.isRunning():
+        self._download_worker = None
+        if worker is None:
+            return
+        for sig_name in ("progress_changed", "download_succeeded", "download_failed"):
+            sig = getattr(worker, sig_name, None)
+            if sig is not None:
+                try:
+                    sig.disconnect()
+                except Exception:
+                    pass
+        if worker.isRunning():
             worker.requestInterruption()
             worker.wait(1500)
-        self._download_worker = None
+        if worker.isRunning():
+            # Retain timed-out worker at app scope until it exits so dialog deletion never aborts Qt
+            from PySide6.QtWidgets import QApplication
+            app = QApplication.instance()
+            worker.setParent(app)
+            if app is not None:
+                bag = getattr(app, "_orphan_update_workers", None)
+                if bag is None:
+                    bag = set()
+                    app._orphan_update_workers = bag
+                bag.add(worker)
+                worker.finished.connect(lambda w=worker, b=bag: (b.discard(w), w.deleteLater()))
+                if not worker.isRunning():
+                    bag.discard(worker)
+                    worker.deleteLater()
+            else:
+                worker.finished.connect(worker.deleteLater)
+                if not worker.isRunning():
+                    worker.deleteLater()
 
-    def closeEvent(self, event) -> None:
+    def _cleanup_on_close(self) -> None:
         self.shutdown_worker()
         if self._listener_active:
             unregister_language_listener(self._on_language_changed)
             self._listener_active = False
+
+    def done(self, result: int) -> None:
+        self._cleanup_on_close()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_on_close()
         super().closeEvent(event)
 
 

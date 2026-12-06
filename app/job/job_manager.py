@@ -46,12 +46,14 @@ class ThumbnailWorker(QRunnable):
                     "-q:v", "2",
                     self.output_path
                 ]
-                subprocess.run(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=True
-                )
+                run_kwargs = {
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL,
+                    "check": True,
+                }
+                if os.name == "nt":
+                    run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.run(cmd, **run_kwargs)
             self.signals.finished.emit(self.output_path)
         except Exception as e:
             logger.error(f"Thumbnail error: {e}")

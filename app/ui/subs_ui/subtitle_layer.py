@@ -82,6 +82,7 @@ class DraggableSubtitle(QLabel):
         self.sweep_row_groups = ()
         self.phonetic_top_group: int | None = None
         self._cached_phonetic_top: int | None = None
+        self._cue_text_cache = None
 
         self.update_style()
 
@@ -283,7 +284,7 @@ class DraggableSubtitle(QLabel):
         ):
             plan, _ = self._plan_for(curr_text, self.contentsRect(), size, row_groups, phon_top)
             self._cached_plan = plan
-            self._cached_path = plan.full_path
+            self._cached_path = None
             self._cached_text = curr_text
             self._cached_size = size
             self._cached_row_groups = row_groups
@@ -299,12 +300,15 @@ class DraggableSubtitle(QLabel):
                 pill_rect = self.rect()
             draw_cinema_pill(painter, pill_rect, self.current_bg_color, self.current_bg_opacity)
 
-        path = plan.full_path
-
         effects = getattr(self, '_subtitle_effects', None)
-        if effects is not None and effects.paint(painter, path):
-            painter.end()
-            return
+        if effects is not None and effects.options.get('enabled'):
+            path = self._cached_path
+            if path is None:
+                path = plan.full_path
+                self._cached_path = path
+            if effects.paint(painter, path):
+                painter.end()
+                return
 
         # 3. Studio static rendering (khi effects đang Tắt) - đồng nhất cỡ chữ & bóng quang học
         dpr = max(1.0, float(self.devicePixelRatioF()))
@@ -895,8 +899,22 @@ class SubtitleLayer(DraggableSubtitle):
             self._smart_hide(instant=False)
             return
 
-        new_text, row_groups, phon_top, _roles = self.build_text_plan_details(active_sub)
-        new_text = new_text.strip()
+        cue_cache_key = (
+            id(active_sub),
+            active_sub.get('orig'),
+            active_sub.get('en'),
+            active_sub.get('vi'),
+            self.mode.value,
+            bool(self.phonetic_enabled),
+            self._song_phonetic_script,
+        )
+        cached_cue = getattr(self, '_cue_text_cache', None)
+        if cached_cue is not None and cached_cue[0] == cue_cache_key:
+            new_text, row_groups, phon_top = cached_cue[1]
+        else:
+            raw_text, row_groups, phon_top, _roles = self.build_text_plan_details(active_sub)
+            new_text = raw_text.strip()
+            self._cue_text_cache = (cue_cache_key, (new_text, row_groups, phon_top))
 
         if not new_text:
             self._smart_hide(instant=False)
@@ -907,15 +925,22 @@ class SubtitleLayer(DraggableSubtitle):
         )
         self.phonetic_top_group = phon_top if self.sweep_row_groups else None
 
-        # Nếu chữ giống hệt đang hiển thị -> đồng bộ tiến độ hiệu ứng & giữ nguyên
+        # Nếu chữ giống hệt đang hiển thị -> đồng bộ tiến độ hiệu ứng & tránh vẽ lại thừa 40–60fps
         if not self.isHidden() and self.text() == new_text:
-            self._subtitle_effects.sync((idx, active_sub['start'], active_sub['end'], new_text), pts_ms)
+            fx = self._subtitle_effects
+            fx_enabled = bool(fx.options.get('enabled'))
+            old_scan = fx.scan_progress
+            old_tracks = fx.track_scan_progresses
+            fx.sync((idx, active_sub['start'], active_sub['end'], new_text), pts_ms)
             self._schedule_prewarm(idx)
             if (self.fade_anim.state() == QAbstractAnimation.State.Running
                     and self.fade_anim.endValue() == 0.0):
                 self._smart_show(instant=False)
-            elif not self._subtitle_effects._particle_timer.isActive():
-                self.update()
+            elif fx_enabled and not fx._particle_timer.isActive():
+                anim_running = fx.animation.state() == QAbstractAnimation.State.Running
+                scan_changed = (fx.scan_progress != old_scan or fx.track_scan_progresses != old_tracks)
+                if anim_running or scan_changed or getattr(fx, '_audio_beat', 0.0) > 0.005:
+                    self.update()
             return
 
         prev_sub_end = self.subtitles[idx - 1]['end'] if idx > 0 else 0

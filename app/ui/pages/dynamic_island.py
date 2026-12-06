@@ -1,6 +1,6 @@
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QGraphicsDropShadowEffect
 from PySide6.QtCore import Qt, Signal, QTimer
-from PySide6.QtGui import QColor, QFont, QCursor, QGuiApplication,QPixmap,QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QCursor, QGuiApplication, QImageReader, QPixmap, QPainter, QPainterPath
 from ..icons import button_icon, label_icon, ACCENT
 
 class MiniPlayer(QWidget):
@@ -12,8 +12,8 @@ class MiniPlayer(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # Kích thước tổng thể (bao gồm cả vùng bóng đổ trong suốt)
-        self.setFixedSize(420, 64)
+        # Kích thước tổng thể (chừa đủ vùng bóng đổ trong suốt không bị cắt)
+        self.setFixedSize(428, 76)
         
         # --- UI SETUP ---
         # Widget con này phải trong suốt để hiện bóng đổ lên nền cha
@@ -22,8 +22,8 @@ class MiniPlayer(QWidget):
 
         # Container (Viên thuốc)
         self.container = QWidget(self)
-        # Cách lề: Left=10, Top=2 để chừa chỗ cho bóng đổ
-        self.container.setGeometry(10, 2, 400, 60) 
+        # Cách lề: Left=14, Top=8 để bóng đổ blur 16px hiển thị trọn vẹn không bị cắt
+        self.container.setGeometry(14, 8, 400, 60) 
         self.container.setObjectName("MiniContainer")
         # ⚠️ CẬP NHẬT NGAY: Set WA_StyledBackground để CSS hoạt động đúng (cần khi là window độc lập)
         self.container.setAttribute(Qt.WA_StyledBackground, True)
@@ -49,9 +49,9 @@ class MiniPlayer(QWidget):
 
         # Hiệu ứng Glow
         shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(20)
+        shadow.setBlurRadius(14)
         shadow.setColor(QColor(0, 0, 0, 110))
-        shadow.setOffset(0, 0)
+        shadow.setOffset(0, 2)
         self.container.setGraphicsEffect(shadow)
 
         # Layout
@@ -62,15 +62,16 @@ class MiniPlayer(QWidget):
         # Components
         self.lbl_icon = QLabel()
         self.lbl_icon.setFixedSize(40, 40) # Kích thước ảnh bìa
+        self.lbl_icon.setAlignment(Qt.AlignCenter)
         self.lbl_icon.setStyleSheet("""
             border-radius: 20px; 
             background-color: #222222; 
             border: 1px solid #333333;
         """)
-        self.lbl_icon.setScaledContents(True) # Để ảnh tự co dãn vừa khít Label
+        self.lbl_icon.setScaledContents(False)
         
         self.info_layout = QVBoxLayout()
-        self.info_layout.setSpacing(0)
+        self.info_layout.setSpacing(2)
         self.info_layout.setAlignment(Qt.AlignVCenter)
         
         self.lbl_title = QLabel("Ready")
@@ -78,7 +79,9 @@ class MiniPlayer(QWidget):
         self.lbl_title.setFixedWidth(160)
         
         self.lbl_artist = QLabel("Unknown")
-        self.lbl_artist.setStyleSheet("color: #aaaaaa; font-size: 9px;")
+        self.lbl_artist.setFixedWidth(160)
+        self.lbl_artist.setMinimumHeight(15)
+        self.lbl_artist.setStyleSheet("color: #aaaaaa; font-size: 11px;")
         
         self.info_layout.addWidget(self.lbl_title)
         self.info_layout.addWidget(self.lbl_artist)
@@ -86,9 +89,9 @@ class MiniPlayer(QWidget):
         self.btn_prev = QPushButton()
         self.btn_play = QPushButton()
         self.btn_next = QPushButton()
-        self.btn_prev.setFixedSize(28, 28)
-        self.btn_play.setFixedSize(28, 28)
-        self.btn_next.setFixedSize(28, 28)
+        for btn in (self.btn_prev, self.btn_play, self.btn_next):
+            btn.setFixedSize(28, 28)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_prev, "skip-back", "Bài trước", size=16)
         button_icon(self.btn_play, "play", "Phát / Tạm dừng", size=16, color=ACCENT)
         button_icon(self.btn_next, "skip-forward", "Bài tiếp theo", size=16)
@@ -118,18 +121,23 @@ class MiniPlayer(QWidget):
         self.setMouseTracking(True)
         self.container.setMouseTracking(True)
         
-        # Bật focus để có thể bắt phím
-        self.setFocus()
+        # Bật focus để có thể bắt phím (đặt policy trước khi setFocus)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.setFocus()
         self._last_cover_path = object()
         self._last_play_state = None
 
     def update_info(self, title, artist, is_playing, cover_path=None):
-        display_title = (title[:20] + '..') if len(title) > 20 else title
+        safe_title = str(title or "")
+        safe_artist = str(artist or "")
+        display_title = self.lbl_title.fontMetrics().elidedText(safe_title, Qt.TextElideMode.ElideRight, 156)
+        display_artist = self.lbl_artist.fontMetrics().elidedText(safe_artist, Qt.TextElideMode.ElideRight, 156)
         if self.lbl_title.text() != display_title:
             self.lbl_title.setText(display_title)
-        if self.lbl_artist.text() != artist:
-            self.lbl_artist.setText(artist)
+        self.lbl_title.setToolTip(safe_title)
+        if self.lbl_artist.text() != display_artist:
+            self.lbl_artist.setText(display_artist)
+        self.lbl_artist.setToolTip(safe_artist)
         playing_bool = bool(is_playing)
         if self._last_play_state is not playing_bool:
             self._last_play_state = playing_bool
@@ -153,43 +161,46 @@ class MiniPlayer(QWidget):
                 """)
     
     def set_rounded_pixmap(self, label, image_path):
-        pixmap = QPixmap(image_path)
+        # Size của label (render ở mật độ điểm ảnh HiDPI để sắc nét trên màn hình 125–200%)
+        target_size = 40
+        dpr = max(1.0, float(label.devicePixelRatioF() or self.devicePixelRatioF() or 1.0))
+        px_size = max(target_size, int(round(target_size * dpr)))
+
+        reader = QImageReader(str(image_path))
+        reader.setAutoTransform(True)
+        src_sz = reader.size()
+        if src_sz.isValid() and (src_sz.width() > px_size * 2 or src_sz.height() > px_size * 2):
+            reader.setScaledSize(src_sz.scaled(px_size * 2, px_size * 2, Qt.AspectRatioMode.KeepAspectRatioByExpanding))
+        img = reader.read()
+        pixmap = QPixmap.fromImage(img) if not img.isNull() else QPixmap(image_path)
         if pixmap.isNull():
             label_icon(label, "disc-3", size=24)
             return
 
-        # Size của label
-        target_size = 40
-        
-        # 1. Scale ảnh với giữ aspect ratio (quality cao)
-        scaled_pixmap = pixmap.scaledToWidth(target_size, Qt.SmoothTransformation)
-        
-        # 2. Nếu ảnh bị cao hơn rộng, scale theo height thay vì width
-        if scaled_pixmap.height() < target_size:
-            scaled_pixmap = pixmap.scaledToHeight(target_size, Qt.SmoothTransformation)
-        
-        # 3. Crop thành hình vuông ở giữa
-        x = (scaled_pixmap.width() - target_size) // 2
-        y = (scaled_pixmap.height() - target_size) // 2
-        cropped_pixmap = scaled_pixmap.copy(x, y, target_size, target_size)
-        
-        # 4. Tạo pixmap bo tròn với nền transparent
-        rounded_pixmap = QPixmap(target_size, target_size)
+        scaled_pixmap = pixmap.scaled(
+            px_size,
+            px_size,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        x = max(0, (scaled_pixmap.width() - px_size) // 2)
+        y = max(0, (scaled_pixmap.height() - px_size) // 2)
+        cropped_pixmap = scaled_pixmap.copy(x, y, px_size, px_size)
+
+        rounded_pixmap = QPixmap(px_size, px_size)
         rounded_pixmap.fill(Qt.transparent)
 
         painter = QPainter(rounded_pixmap)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        
-        # Tạo path hình tròn
+
         path = QPainterPath()
-        path.addEllipse(0, 0, target_size, target_size)
+        path.addEllipse(0, 0, px_size, px_size)
         painter.setClipPath(path)
-        
-        # Vẽ ảnh đã crop vào
         painter.drawPixmap(0, 0, cropped_pixmap)
         painter.end()
 
+        rounded_pixmap.setDevicePixelRatio(dpr)
         label.setPixmap(rounded_pixmap)
                 
     # Kéo thả di chuyển window
@@ -261,8 +272,9 @@ class MiniPlayer(QWidget):
             screen = QGuiApplication.primaryScreen()
         geo = screen.availableGeometry()
         
-        # Di chuyển MiniPlayer về giữa màn hình
-        x = geo.x() + (geo.width() - 420) // 2
+        # Di chuyển MiniPlayer về giữa màn hình theo kích thước thực tế
+        w = self.width() if self.width() > 0 else 428
+        x = geo.x() + (geo.width() - w) // 2
         y = geo.y() + 10
         
         self.move(x, y)
@@ -281,6 +293,17 @@ class MiniPlayer(QWidget):
         super().focusInEvent(event)
         self.focus_changed.emit(True)
         
+    def hideEvent(self, event):
+        if self.click_timer.isActive():
+            self.click_timer.stop()
+        self.click_count = 0
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        if self.click_timer.isActive():
+            self.click_timer.stop()
+        super().closeEvent(event)
+
     def focusOutEvent(self, event):
         """Khi MiniPlayer mất focus"""
         super().focusOutEvent(event)

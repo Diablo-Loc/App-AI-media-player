@@ -357,7 +357,9 @@ class CollectionsAndHistoryUiTests(unittest.TestCase):
         ]
         self.assertEqual(sidebar.count(), 8)
         for row, (label, key, stack_idx) in enumerate(expected):
-            self.assertEqual(sidebar.item(row).text(), label)
+            # Sidebar starts in slim auto-collapse icon rail (70px): text hidden, tooltip holds full label
+            self.assertEqual(sidebar.item(row).text(), "")
+            self.assertEqual(sidebar.item(row).toolTip(), label)
             self.assertEqual(sidebar.page_key_at(row), key)
             self.assertEqual(sidebar.row_for_page(key), row)
             self.assertFalse(sidebar.item(row).icon().isNull())
@@ -371,11 +373,11 @@ class CollectionsAndHistoryUiTests(unittest.TestCase):
             else:
                 self.assertTrue(w.top_toolbar_container.isHidden())
 
-        # Mini / full mode roundtrip
-        sidebar.set_mini_mode()
-        self.assertTrue(all(sidebar.item(i).text() == "" for i in range(8)))
+        # Full / mini mode roundtrip
         sidebar.set_full_mode()
         self.assertEqual([sidebar.item(i).text() for i in range(8)], [e[0] for e in expected])
+        sidebar.set_mini_mode()
+        self.assertTrue(all(sidebar.item(i).text() == "" for i in range(8)))
 
         # Return to Home
         sidebar.setCurrentRow(0)

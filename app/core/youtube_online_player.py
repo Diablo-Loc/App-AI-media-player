@@ -261,18 +261,8 @@ class YouTubeOnlinePlaybackController(QObject):
         self.video_widget = video_widget
         self._profile_provider = profile_provider
 
-        self._qt_audio = QAudioOutput(self)
-        self._qt_audio.setVolume(0.7)
-        self._qt_player = QMediaPlayer(self)
-        self._qt_player.setAudioOutput(self._qt_audio)
-        if hasattr(self.video_widget, "videoWidget"):
-            self._qt_player.setVideoOutput(self.video_widget.videoWidget())
-        elif hasattr(self.video_widget, "videoSink"):
-            self._qt_player.setVideoSink(self.video_widget.videoSink())
-        else:
-            self._qt_player.setVideoOutput(self.video_widget)
-        self._qt_player.mediaStatusChanged.connect(self._on_qt_media_status)
-        self._qt_player.errorOccurred.connect(self._on_qt_error)
+        self.__qt_audio: QAudioOutput | None = None
+        self.__qt_player: QMediaPlayer | None = None
 
         self._hifi_engine: OnlineAudioStreamEngine | None = None
         if is_stream_engine_available():
@@ -281,17 +271,12 @@ class YouTubeOnlinePlaybackController(QObject):
                 on_after_exclusive=on_after_exclusive,
             )
 
-        # Serialized non-blocking background audio op dispatcher (0ms UI freeze on Pause/Seek/WASAPI/EQ!)
+        # Serialized non-blocking background audio op dispatcher (lazily started on first Hi-Fi op!)
         self._op_cond = threading.Condition()
         self._op_gen = 0
         self._pending_op: tuple[int, str, dict] | None = None
         self._op_closed = False
-        self._op_thread = threading.Thread(
-            target=self._audio_op_worker_loop,
-            name="BoTube-YT-AudioOps",
-            daemon=True,
-        )
-        self._op_thread.start()
+        self._op_thread: threading.Thread | None = None
         self._hifi_op_completed.connect(self._on_hifi_op_completed)
 
         self._stream: ResolvedStream | None = None
@@ -347,6 +332,45 @@ class YouTubeOnlinePlaybackController(QObject):
         self._clock_timer = QTimer(self)
         self._clock_timer.setInterval(80)
         self._clock_timer.timeout.connect(self._on_clock_tick)
+
+    def _ensure_qt_player(self) -> QMediaPlayer:
+        """Lazily allocate the online QMediaPlayer/QAudioOutput on first playback (saves ~200ms at boot)."""
+        if self.__qt_player is None:
+            if self.__qt_audio is None:
+                out = QAudioOutput(self)
+                out.setVolume(self._volume)
+                out.setMuted(self._muted)
+                self.__qt_audio = out
+            pl = QMediaPlayer(self)
+            pl.setAudioOutput(self.__qt_audio)
+            if hasattr(self.video_widget, "videoWidget"):
+                pl.setVideoOutput(self.video_widget.videoWidget())
+            elif hasattr(self.video_widget, "videoSink"):
+                pl.setVideoSink(self.video_widget.videoSink())
+            else:
+                pl.setVideoOutput(self.video_widget)
+            pl.mediaStatusChanged.connect(self._on_qt_media_status)
+            pl.errorOccurred.connect(self._on_qt_error)
+            self.__qt_player = pl
+        return self.__qt_player
+
+    @property
+    def _qt_player(self) -> QMediaPlayer:
+        return self._ensure_qt_player()
+
+    @_qt_player.setter
+    def _qt_player(self, value: QMediaPlayer | None) -> None:
+        self.__qt_player = value
+
+    @property
+    def _qt_audio(self) -> QAudioOutput:
+        if self.__qt_audio is None:
+            self._ensure_qt_player()
+        return self.__qt_audio  # type: ignore[return-value]
+
+    @_qt_audio.setter
+    def _qt_audio(self, value: QAudioOutput | None) -> None:
+        self.__qt_audio = value
 
     @staticmethod
     def _set_qt_rate_if_needed(player: QMediaPlayer, rate: float) -> None:
@@ -425,8 +449,9 @@ class YouTubeOnlinePlaybackController(QObject):
             self._start_playback_at(pos)
         else:
             self._last_pos_ms = pos
-            self._qt_player.stop()
-            self._qt_player.setSource(QUrl())
+            if self.__qt_player is not None:
+                self.__qt_player.stop()
+                self.__qt_player.setSource(QUrl())
             if flag:
                 self.audio_status_changed.emit("Ultra-Lite · Direct")
             elif self._audio_passthrough:
@@ -497,6 +522,15 @@ class YouTubeOnlinePlaybackController(QObject):
             self._execute_hifi_op(0, kind, data, emit_signal=False)
             return 0
         with self._op_cond:
+            if self._op_closed:
+                return self._op_gen
+            if self._op_thread is None or not self._op_thread.is_alive():
+                self._op_thread = threading.Thread(
+                    target=self._audio_op_worker_loop,
+                    name="BoTube-YT-AudioOps",
+                    daemon=True,
+                )
+                self._op_thread.start()
             self._op_gen += 1
             gen = self._op_gen
             self._pending_op = (gen, kind, data)
@@ -590,7 +624,7 @@ class YouTubeOnlinePlaybackController(QObject):
             return
         if device.isNull():
             return
-        for out in (getattr(self, "_qt_audio", None), getattr(self, "_qt_direct_audio_out", None)):
+        for out in (self.__qt_audio, getattr(self, "_qt_direct_audio_out", None)):
             if out is None:
                 continue
             try:
@@ -609,15 +643,36 @@ class YouTubeOnlinePlaybackController(QObject):
             logger.warning("Online Hi-Fi async op failed: %s", err_str)
             if self._is_playing and not self._is_paused and self._using_hifi and stream_obj is self._stream:
                 # Fallback gracefully to QtMultimedia audio if WASAPI device completely failed
-                fallback_url = stream_obj.progressive_url or stream_obj.audio_url
+                pos_ms = max(0, int(self._last_pos_ms))
+                if not self._audio_only:
+                    audio_url = stream_obj.audio_m4a_url or stream_obj.audio_url
+                    if audio_url and self._qt_player.source().isValid():
+                        # Video-only DASH stream is loaded on _qt_player: attach Direct-Dual audio player!
+                        self._using_hifi = False
+                        self._using_direct_dual = True
+                        self._sync_qt_player_audio_output(False)
+                        self._ensure_direct_audio_player()
+                        if self._qt_direct_audio_out is not None:
+                            self._qt_direct_audio_out.setMuted(self._muted)
+                            self._qt_direct_audio_out.setVolume(self._volume)
+                        if self._qt_direct_audio_player is not None:
+                            self._direct_audio_start_pending_ms = pos_ms
+                            self._qt_direct_audio_player.setSource(QUrl(audio_url))
+                            self._set_qt_rate_if_needed(self._qt_direct_audio_player, self._playback_rate)
+                            self._qt_direct_audio_player.play()
+                        self.audio_status_changed.emit("Standard Audio · Fallback")
+                        return
+                fallback_url = stream_obj.progressive_url or stream_obj.audio_m4a_url or stream_obj.audio_url
                 if fallback_url:
                     self._using_hifi = False
+                    self._using_direct_dual = False
                     self._sync_qt_player_audio_output(True)
                     self._qt_audio.setMuted(self._muted)
                     self._qt_audio.setVolume(self._volume)
-                    if not self._qt_player.source().isValid():
-                        self._qt_player.setSource(QUrl(fallback_url))
-                        self._qt_player.play()
+                    self._video_start_pending_ms = pos_ms
+                    self._qt_player.setSource(QUrl(fallback_url))
+                    self._set_qt_rate_if_needed(self._qt_player, self._playback_rate)
+                    self._qt_player.play()
                     self.audio_status_changed.emit("Standard Audio · Fallback")
             return
         if isinstance(status, dict) and status and stream_obj is not None:
@@ -720,8 +775,9 @@ class YouTubeOnlinePlaybackController(QObject):
                     return max(0, await_pos if await_pos is not None else self._last_pos_ms)
                 return max(0, pos)
             return max(0, self._last_pos_ms)
-        if self._qt_player.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
-            pos = int(self._qt_player.position())
+        pl = self.__qt_player
+        if pl is not None and pl.playbackState() != QMediaPlayer.PlaybackState.StoppedState:
+            pos = int(pl.position())
             if (pos == 0 and guard_zero) or (
                 settling and ((pos == 0 and self._last_pos_ms > 500) or (await_pos is not None and abs(pos - await_pos) > 3500))
             ):
@@ -732,7 +788,10 @@ class YouTubeOnlinePlaybackController(QObject):
     def duration_ms(self) -> int:
         if self._duration_ms > 0:
             return self._duration_ms
-        qt_dur = int(self._qt_player.duration())
+        pl = self.__qt_player
+        if pl is None:
+            return 0
+        qt_dur = int(pl.duration())
         return max(0, qt_dur)
 
     # --- Public Playback Controls ---
@@ -771,6 +830,7 @@ class YouTubeOnlinePlaybackController(QObject):
         self._last_pos_ms = pos_ms
         self._eof_emitted = False
         self._error_recovery_stream = None
+        self._source_dirty = False
         self._seek_settle_until = time.monotonic() + 2.0
         self._buf_since_mono = 0.0
         self._hifi_profile_dirty = False
@@ -959,6 +1019,10 @@ class YouTubeOnlinePlaybackController(QObject):
             did_seek = True
         self._seek_settle_until = time.monotonic() + 1.8
         self._buf_since_mono = 0.0
+        if getattr(self, "_source_dirty", False):
+            self._source_dirty = False
+            self._start_playback_at(pos_ms)
+            return
         if self._using_hifi and self._hifi_engine is not None:
             did_seek = True
             self._reconfigure_hifi_only(pos_ms)
@@ -1077,7 +1141,8 @@ class YouTubeOnlinePlaybackController(QObject):
         self._volume = max(0.0, min(1.0, float(volume)))
         if self._hifi_engine is not None:
             self._hifi_engine.set_user_volume(self._volume, self._muted)
-        self._qt_audio.setVolume(self._volume)
+        if self.__qt_audio is not None:
+            self.__qt_audio.setVolume(self._volume)
         if self._qt_direct_audio_out is not None:
             self._qt_direct_audio_out.setVolume(self._volume)
 
@@ -1087,8 +1152,8 @@ class YouTubeOnlinePlaybackController(QObject):
             self._hifi_engine.set_user_volume(self._volume, self._muted)
         if self._qt_direct_audio_out is not None:
             self._qt_direct_audio_out.setMuted(self._muted)
-        if not self._using_hifi and not self._using_direct_dual:
-            self._qt_audio.setMuted(self._muted)
+        if not self._using_hifi and not self._using_direct_dual and self.__qt_audio is not None:
+            self.__qt_audio.setMuted(self._muted)
 
     def set_playback_rate(self, rate: float) -> None:
         new_rate = max(0.5, min(2.0, float(rate or 1.0)))
@@ -1162,7 +1227,10 @@ class YouTubeOnlinePlaybackController(QObject):
         else:
             # Switching Audio-Only -> Video: attach video track synced to live audio clock!
             if was_playing:
+                self._source_dirty = False
                 self._start_playback_at(pos)
+            else:
+                self._source_dirty = True
 
     def set_quality(self, quality: str) -> None:
         q = str(quality or "1080p")
@@ -1175,7 +1243,10 @@ class YouTubeOnlinePlaybackController(QObject):
         if changed and self._stream is not None:
             pos = self.position_ms()
             if self.is_playing:
+                self._source_dirty = False
                 self._start_playback_at(pos)
+            else:
+                self._source_dirty = True
 
     # --- Subtitle / CC & Rich Bilingual AI Subtitle Control ---
     def set_subtitles(self, cues: list[OnlineSubtitleCue], enabled: bool, *, display_mode: str = "bilingual") -> None:
@@ -1365,6 +1436,7 @@ class YouTubeOnlinePlaybackController(QObject):
             self._awaiting_seek_pos_ms = None
             self._seeking_since_mono = 0.0
             self._seek_recovery_done = False
+            self._hifi_err_retries = 0
 
         if self._using_hifi and self._hifi_engine is not None:
             # Auto-recover mid-song WASAPI drop on YouTube Online too (Bluetooth / USB DAC reset)
@@ -1372,9 +1444,16 @@ class YouTubeOnlinePlaybackController(QObject):
             if stream_err:
                 if (now_m - self._last_hifi_recovery_mono) >= 2.0:
                     self._last_hifi_recovery_mono = now_m
-                    logger.warning("Online Hi-Fi WASAPI drop detected (%s) — auto-recovering", stream_err)
-                    self._seek_settle_until = now_m + 1.8
-                    self._reconfigure_hifi_only(pos_ms)
+                    retries = int(getattr(self, "_hifi_err_retries", 0)) + 1
+                    self._hifi_err_retries = retries
+                    if retries >= 3:
+                        self._hifi_err_retries = 0
+                        logger.warning("Online Hi-Fi failed %d times (%s) — escalating to fresh stream recovery", retries, stream_err)
+                        self._trigger_stream_recovery_once("Hi-Fi", f"Hi-Fi stream error: {stream_err}")
+                    else:
+                        logger.warning("Online Hi-Fi WASAPI drop detected (%s, retry %d/2) — auto-recovering", stream_err, retries)
+                        self._seek_settle_until = now_m + 1.8
+                        self._reconfigure_hifi_only(pos_ms)
                 return
 
             buf = self._hifi_engine.is_buffering()
@@ -1578,6 +1657,15 @@ class YouTubeOnlinePlaybackController(QObject):
                     da_pl.setSource(QUrl())
             except Exception:
                 pass
+        if self._hifi_engine is not None:
+            try:
+                self._hifi_engine.set_user_volume(self._volume, True)
+                if isinstance(self._hifi_engine, OnlineAudioStreamEngine):
+                    self._dispatch_hifi_op("stop", {"release_exclusive": False})
+                else:
+                    self._hifi_engine.stop(release_exclusive=False)
+            except Exception:
+                pass
         self._emit_buffering_state(True)
         logger.warning(
             "Online %s ResourceError (%s) at %dms -> stopping dead demuxer & requesting stream refresh",
@@ -1586,6 +1674,16 @@ class YouTubeOnlinePlaybackController(QObject):
             self._last_pos_ms,
         )
         self.stream_recovery_needed.emit(stream.video_id)
+
+    def cancel_stream_recovery(self) -> None:
+        """Clear pending recovery guard (e.g., when throttled or stream refresh fails) so clock/UI never freezes."""
+        self._error_recovery_stream = None
+        self._clock_timer.stop()
+        if self._is_playing:
+            self._is_paused = True
+            self._source_dirty = True
+            self.state_changed.emit(False)
+        self._emit_buffering_state(False)
 
     def _on_direct_audio_error(self, error, error_string: str) -> None:
         if not (self._using_direct_dual and error_string):
@@ -1654,16 +1752,20 @@ class YouTubeOnlinePlaybackController(QObject):
         self._clock_timer.stop()
         self._is_playing = False
         self._is_paused = False
+        self._source_dirty = False
+        self._error_recovery_stream = None
         self._video_start_pending_ms = None
         self._stop_direct_audio_player()
         if self._hifi_engine is not None:
             self._hifi_engine.set_user_volume(self._volume, True)
             if sync or not isinstance(self._hifi_engine, OnlineAudioStreamEngine):
                 self._hifi_engine.stop(release_exclusive=release_exclusive)
-            else:
+            elif self._using_hifi or self._op_thread is not None or self._hifi_engine.is_active():
                 self._dispatch_hifi_op("stop", {"release_exclusive": release_exclusive})
-        self._qt_player.stop()
-        self._qt_player.setSource(QUrl())
+        pl = self.__qt_player
+        if pl is not None:
+            pl.stop()
+            pl.setSource(QUrl())
         if hasattr(self.video_widget, "clear_frame"):
             self.video_widget.clear_frame()
         self._last_buffering = False
@@ -1676,14 +1778,16 @@ class YouTubeOnlinePlaybackController(QObject):
             self._op_closed = True
             self._pending_op = None
             self._op_cond.notify_all()
-        if self._op_thread.is_alive():
+        if self._op_thread is not None and self._op_thread.is_alive():
             self._op_thread.join(timeout=1.2)
         self.stop(release_exclusive=True, sync=True)
-        try:
-            self._qt_player.setSource(QUrl())
-            self._qt_player.setVideoOutput(None)
-            self._qt_player.setAudioOutput(None)
-        except Exception:
-            pass
+        pl = self.__qt_player
+        if pl is not None:
+            try:
+                pl.setSource(QUrl())
+                pl.setVideoOutput(None)
+                pl.setAudioOutput(None)
+            except Exception:
+                pass
         if self._hifi_engine is not None:
             self._hifi_engine.shutdown()

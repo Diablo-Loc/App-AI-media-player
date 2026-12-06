@@ -20,7 +20,7 @@ import uuid
 import weakref
 
 from PySide6.QtCore import (
-    QObject, QPoint, QPointF, QProcess, QRect, QRectF, QSize, Qt, QTextBoundaryFinder, QThread, Signal,
+    QObject, QPoint, QPointF, QProcess, QRect, QRectF, QSize, Qt, QTextBoundaryFinder, QThread, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtGui import QImage
@@ -136,6 +136,9 @@ def probe_nvenc_support(ffmpeg_path: str | None = None, *, use_cache: bool = Tru
     if use_cache:
         _NVENC_SUPPORT_CACHE[ffmpeg] = supported
     return supported
+
+
+_REAL_PROBE_NVENC = probe_nvenc_support
 
 
 def resolve_video_encoder(
@@ -702,17 +705,29 @@ class VideoExportSettingsDialog(QDialog):
         self.quality.setCurrentIndex(1)
         form.addRow('Chất lượng', self.quality)
 
-        self._nvenc_available = probe_nvenc_support()
-        self.encoder = QComboBox()
-        if self._nvenc_available:
-            self.encoder.addItem('Tự động — Ưu tiên GPU NVIDIA (NVENC ⚡)', 'auto')
-            self.encoder.addItem('GPU NVIDIA — h264_nvenc (Siêu tốc ⚡)', 'nvenc')
+        self._nvenc_process = None
+        self._nvenc_probe_ffmpeg = None
+        self._dialog_closed = False
+        need_async_probe = False
+        if probe_nvenc_support is not _REAL_PROBE_NVENC:
+            self._nvenc_available = bool(probe_nvenc_support())
         else:
-            self.encoder.addItem('Tự động — CPU libx264 (Chưa có NVENC)', 'auto')
-            self.encoder.addItem('GPU NVIDIA — h264_nvenc (Tự chuyển CPU nếu thiếu)', 'nvenc')
-        self.encoder.addItem('CPU — libx264 (Chuẩn phần mềm)', 'cpu')
+            try:
+                _ff = str(find_tool('ffmpeg'))
+                if _ff in _NVENC_SUPPORT_CACHE:
+                    self._nvenc_available = bool(_NVENC_SUPPORT_CACHE[_ff])
+                else:
+                    self._nvenc_available = False
+                    self._nvenc_probe_ffmpeg = _ff
+                    need_async_probe = True
+            except Exception:
+                self._nvenc_available = False
+        self.encoder = QComboBox()
+        self._populate_encoder_combo(probing=need_async_probe)
         form.addRow('Bộ mã hóa', self.encoder)
         form_layout.addLayout(form)
+        if need_async_probe:
+            QTimer.singleShot(0, self, self._start_nvenc_probe_async)
 
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.HLine)
@@ -971,13 +986,85 @@ class VideoExportSettingsDialog(QDialog):
         self._preview_process = None
         process.deleteLater()
 
+    def _populate_encoder_combo(self, *, probing: bool = False):
+        prev_data = self.encoder.currentData() if self.encoder.count() else 'auto'
+        self.encoder.blockSignals(True)
+        try:
+            self.encoder.clear()
+            if self._nvenc_available:
+                self.encoder.addItem('Tự động — Ưu tiên GPU NVIDIA (NVENC ⚡)', 'auto')
+                self.encoder.addItem('GPU NVIDIA — h264_nvenc (Siêu tốc ⚡)', 'nvenc')
+            elif probing:
+                self.encoder.addItem('Tự động — Đang kiểm tra GPU NVENC…', 'auto')
+                self.encoder.addItem('GPU NVIDIA — h264_nvenc (Đang kiểm tra…)', 'nvenc')
+            else:
+                self.encoder.addItem('Tự động — CPU libx264 (Chưa có NVENC)', 'auto')
+                self.encoder.addItem('GPU NVIDIA — h264_nvenc (Tự chuyển CPU nếu thiếu)', 'nvenc')
+            self.encoder.addItem('CPU — libx264 (Chuẩn phần mềm)', 'cpu')
+            idx = self.encoder.findData(prev_data)
+            self.encoder.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self.encoder.blockSignals(False)
+
+    def _start_nvenc_probe_async(self):
+        if getattr(self, '_dialog_closed', False):
+            return
+        ffmpeg = getattr(self, '_nvenc_probe_ffmpeg', None)
+        if not ffmpeg or self._nvenc_process is not None:
+            return
+        proc = QProcess(self)
+        self._nvenc_process = proc
+        proc.setProgram(str(ffmpeg))
+        proc.setArguments([
+            '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.04',
+            '-frames:v', '1', '-pix_fmt', 'yuv420p',
+            '-c:v', 'h264_nvenc', '-f', 'null', '-',
+        ])
+        proc.finished.connect(lambda exit_code, exit_status, p=proc, ff=ffmpeg: self._on_nvenc_probe_finished(p, ff, exit_code, exit_status))
+        proc.errorOccurred.connect(lambda _err, p=proc, ff=ffmpeg: self._on_nvenc_probe_finished(p, ff, -1, QProcess.ExitStatus.CrashExit))
+        proc.start()
+
+    def _on_nvenc_probe_finished(self, proc, ffmpeg: str, exit_code: int, exit_status):
+        if getattr(self, '_dialog_closed', False) or proc is not self._nvenc_process:
+            return
+        self._nvenc_process = None
+        supported = (exit_status == QProcess.ExitStatus.NormalExit and int(exit_code) == 0)
+        _NVENC_SUPPORT_CACHE[ffmpeg] = supported
+        self._nvenc_available = supported
+        self._populate_encoder_combo(probing=False)
+        try:
+            from ui.i18n import get_language, translate_widget_tree
+            if get_language() == 'en':
+                translate_widget_tree(self.encoder, 'en')
+        except Exception:
+            pass
+        self._refresh_preview()
+        proc.deleteLater()
+
+    def _stop_async_processes(self):
+        self._dialog_closed = True
+        for attr in ('_preview_process', '_nvenc_process'):
+            process = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if process is None:
+                continue
+            try:
+                process.blockSignals(True)
+                if process.state() != QProcess.ProcessState.NotRunning:
+                    process.kill()
+                    process.waitForFinished(500)
+                process.deleteLater()
+            except RuntimeError:
+                pass
+
     def done(self, result):
-        process = getattr(self, '_preview_process', None)
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            process.kill()
-            process.waitForFinished(250)
-        self._preview_process = None
+        self._stop_async_processes()
         super().done(result)
+
+    def closeEvent(self, event):
+        self._stop_async_processes()
+        super().closeEvent(event)
 
     def _swap_custom_size(self):
         width, height = self.custom_width.value(), self.custom_height.value()
@@ -2171,24 +2258,42 @@ class VideoSubtitleExportController(QObject):
         self.progress_dialog = None
 
     def start(self, ui_parent=None):
+        from ui.i18n import tr_pair
         window = self._window()
         if window is None:
             return
         ui_parent = ui_parent or window
         self._ui_parent = weakref.ref(ui_parent)
         if self.worker is not None and self.worker.isRunning():
-            QMessageBox.information(ui_parent, 'Đang xuất video', 'Một video đang được xuất. Bạn có thể hủy ở hộp tiến trình.')
+            QMessageBox.information(
+                ui_parent,
+                tr_pair('Đang xuất video', 'Exporting Video'),
+                tr_pair(
+                    'Một video đang được xuất. Bạn có thể hủy ở hộp tiến trình.',
+                    'A video export is already in progress. You can cancel it from the progress dialog.',
+                ),
+            )
             return
         try:
             snapshot = snapshot_from_window(window)
         except Exception as exc:
-            QMessageBox.warning(ui_parent, 'Không thể xuất video', str(exc)); return
+            QMessageBox.warning(ui_parent, tr_pair('Không thể xuất video', 'Cannot Export Video'), str(exc)); return
         source = Path(snapshot.source)
         if not source.is_file():
-            QMessageBox.warning(ui_parent, 'Không thể xuất video', 'File video hiện tại không tồn tại.'); return
+            QMessageBox.warning(
+                ui_parent,
+                tr_pair('Không thể xuất video', 'Cannot Export Video'),
+                tr_pair('File video hiện tại không tồn tại.', 'The current video file does not exist.'),
+            ); return
         if not snapshot.cues:
-            QMessageBox.information(ui_parent, 'Không có lyric để xuất',
-                'Chế độ phụ đề hiện tại không có câu nào để hiển thị. Hãy bật/chọn lyric rồi thử lại.'); return
+            QMessageBox.information(
+                ui_parent,
+                tr_pair('Không có lyric để xuất', 'No Lyrics to Export'),
+                tr_pair(
+                    'Chế độ phụ đề hiện tại không có câu nào để hiển thị. Hãy bật/chọn lyric rồi thử lại.',
+                    'The active subtitle mode has no cues to display. Enable or select lyrics and try again.',
+                ),
+            ); return
 
         media_item = getattr(getattr(window, 'app_controller', None), 'current_media_item', None)
         settings_dialog = VideoExportSettingsDialog(
@@ -2202,7 +2307,7 @@ class VideoSubtitleExportController(QObject):
         file_filter = ('Matroska MKV (*.mkv)' if settings.container == 'mkv'
                        else 'Video MP4 (*.mp4)')
         output, _selected = QFileDialog.getSaveFileName(
-            ui_parent, 'Xuất video kèm phụ đề / lyric', str(default), file_filter)
+            ui_parent, tr_pair('Xuất video kèm phụ đề / lyric', 'Export Video with Subtitles / Lyrics'), str(default), file_filter)
         if not output:
             return
         path = Path(output)
@@ -2210,12 +2315,16 @@ class VideoSubtitleExportController(QObject):
             path = path.with_suffix(extension)
         try:
             if path.resolve() == source.resolve():
-                QMessageBox.warning(ui_parent, 'Không thể ghi đè video gốc', 'Hãy chọn một tên file khác để giữ nguyên video nguồn.'); return
+                QMessageBox.warning(
+                    ui_parent,
+                    tr_pair('Không thể ghi đè video gốc', 'Cannot Overwrite Source Video'),
+                    tr_pair('Hãy chọn một tên file khác để giữ nguyên video nguồn.', 'Please choose a different filename to preserve the source video.'),
+                ); return
         except OSError:
             pass
 
-        dialog = QProgressDialog('Đang chuẩn bị bản xuất…', 'Hủy', 0, 100, ui_parent)
-        dialog.setWindowTitle('Xuất video + lyric')
+        dialog = QProgressDialog(tr_pair('Đang chuẩn bị bản xuất…', 'Preparing export…'), tr_pair('Hủy', 'Cancel'), 0, 100, ui_parent)
+        dialog.setWindowTitle(tr_pair('Xuất video + lyric', 'Export Video + Lyrics'))
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setAutoClose(False)
         dialog.setAutoReset(False)
@@ -2260,25 +2369,31 @@ class VideoSubtitleExportController(QObject):
                 self.progress_dialog = None
 
     def _succeeded(self, output, audio_copied, had_audio):
+        from ui.i18n import tr_pair
         parent = self._message_parent()
         dialog = self.progress_dialog
         if dialog is not None:
             try:
-                dialog.setLabelText('Hoàn tất')
+                dialog.setLabelText(tr_pair('Hoàn tất', 'Completed'))
                 dialog.setValue(100)
                 dialog.close()
             except RuntimeError:
                 pass
         if parent is not None:
             if not had_audio:
-                audio = 'Video nguồn không có luồng âm thanh.'
+                audio = tr_pair('Video nguồn không có luồng âm thanh.', 'The source video has no audio stream.')
             elif audio_copied:
-                audio = 'Âm thanh được giữ nguyên luồng nguồn.'
+                audio = tr_pair('Âm thanh được giữ nguyên luồng nguồn.', 'Original audio stream was copied losslessly.')
             else:
-                audio = 'Âm thanh đã đổi sang AAC 320 kb/s để tương thích MP4.'
-            QMessageBox.information(parent, 'Xuất video hoàn tất', f'Đã tạo:\n{output}\n\n{audio}')
+                audio = tr_pair('Âm thanh đã đổi sang AAC 320 kb/s để tương thích MP4.', 'Audio was converted to AAC 320 kb/s for MP4 compatibility.')
+            QMessageBox.information(
+                parent,
+                tr_pair('Xuất video hoàn tất', 'Video Export Complete'),
+                tr_pair(f'Đã tạo:\n{output}\n\n{audio}', f'Created:\n{output}\n\n{audio}'),
+            )
 
     def _failed(self, message):
+        from ui.i18n import tr_pair
         parent = self._message_parent()
         dialog = self.progress_dialog
         if dialog is not None:
@@ -2287,7 +2402,7 @@ class VideoSubtitleExportController(QObject):
             except RuntimeError:
                 pass
         if parent is not None:
-            QMessageBox.critical(parent, 'Xuất video thất bại', message[:3000])
+            QMessageBox.critical(parent, tr_pair('Xuất video thất bại', 'Video Export Failed'), message[:3000])
 
     def _cancelled(self):
         dialog = self.progress_dialog

@@ -1,6 +1,6 @@
 import os
 from PySide6.QtCore import QObject, Signal, Slot, QTimer
-from PySide6.QtWidgets import QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 # Không cần import gc hay torch ở đây nữa vì Worker xử lý ở Process riêng
 # from worker import AIWorker # <--- Đảm bảo import đúng đường dẫn worker của bạn
 from worker import AIWorker # Ví dụ nếu bạn để file worker trong control
@@ -76,25 +76,45 @@ class AIController(QObject):
                 if flag_ready:
                     _set_resource_ready_flag(False)
                 _set_resource_cache_state(True, False)
+                from ui.i18n import tr_pair
+                parent_w = self.parent() if isinstance(self.parent(), QWidget) else QApplication.activeWindow()
                 QMessageBox.warning(
-                    None, "Chưa cài đặt Core AI",
-                    "Hệ thống phát hiện thiết bị chưa cài đặt cấu hình AI xử lý phụ đề (Torch/Whisper).\n\n"
-                    "Ứng dụng sẽ tự động kích hoạt Trình cấu hình di động ngay bây giờ!"
+                    parent_w,
+                    tr_pair("Chưa cài đặt Core AI", "Core AI Not Installed"),
+                    tr_pair(
+                        "Hệ thống phát hiện thiết bị chưa cài đặt cấu hình AI xử lý phụ đề (Torch/Whisper).\n\n"
+                        "Ứng dụng sẽ tự động kích hoạt Trình cấu hình di động ngay bây giờ!",
+                        "Core AI libraries for subtitle processing (Torch/Whisper) are not installed yet.\n\n"
+                        "BoTube will open the Portable AI Setup Wizard now!",
+                    ),
                 )
                 try:
                     from download_core.download_source_app import ResourceDownloadDialog
-                    dialog = ResourceDownloadDialog()
+                    dialog = ResourceDownloadDialog(parent_w)
                     if dialog.exec() != QDialog.Accepted:
                         self._resource_checked = False
                         self._resource_ready = False
                         _set_resource_cache_state(False, False)
-                        self.job_failed.emit(media_id, "Yêu cầu xử lý bị hủy do thiếu thư viện Core AI.")
+                        self.job_failed.emit(
+                            media_id,
+                            tr_pair(
+                                "Yêu cầu xử lý bị hủy do thiếu thư viện Core AI.",
+                                "Processing cancelled because Core AI libraries are missing.",
+                            ),
+                        )
                         return
                 except Exception as e:
                     self._resource_checked = False
                     self._resource_ready = False
                     _set_resource_cache_state(False, False)
-                    QMessageBox.critical(None, "Lỗi khởi tạo", f"Không thể nạp giao diện cài đặt: {str(e)}")
+                    QMessageBox.critical(
+                        parent_w,
+                        tr_pair("Lỗi khởi tạo", "Initialization Error"),
+                        tr_pair(
+                            f"Không thể nạp giao diện cài đặt: {str(e)}",
+                            f"Could not open the setup dialog: {str(e)}",
+                        ),
+                    )
                     return
         elif not self._resource_ready:
             self.job_failed.emit(media_id, "Yêu cầu xử lý bị hủy do thiếu thư viện Core AI.")
@@ -107,13 +127,13 @@ class AIController(QObject):
         if self._worker is not None:
             try:
                 if self._worker.isRunning():
-                    self.status_changed.emit(
-                        self._current_media_id or self._worker.media_id,
-                        "⚠️ Đang dừng tác vụ cũ..."
-                    )
                     self._pending_start = (media_id, input_path)
                     self._current_media_id = None
                     self._worker.cancel()
+                    self.status_changed.emit(
+                        media_id,
+                        "⚠️ Đang dừng tác vụ cũ để khởi chạy bài mới...",
+                    )
                     return
             except RuntimeError:
                 pass

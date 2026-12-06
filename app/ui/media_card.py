@@ -118,6 +118,7 @@ class MediaCard(QFrame):
             stat = Path(path).stat() if path else None
         except OSError:
             stat = None
+        self._last_thumb_exists = stat is not None
         signature = (stat.st_mtime_ns, stat.st_size) if stat else None
         label = getattr(self, 'thumb_label', None)
         w = label.width() if label and label.width() > 0 else 200
@@ -143,6 +144,7 @@ class MediaCard(QFrame):
         # --- INFO ---
         self.title_label = QLabel(self.metadata.title)
         self.title_label.setObjectName("cardTitle")
+        self.title_label.setToolTip(str(self.metadata.title or ""))
         self.title_label.setWordWrap(True)
         self.title_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.title_label.setFixedHeight(36) 
@@ -153,7 +155,8 @@ class MediaCard(QFrame):
         if isinstance(raw_date, (float, int)) and raw_date > 0:
             try:
                 date_text = datetime.fromtimestamp(raw_date).strftime("%d/%m/%Y")
-            except: pass
+            except Exception:
+                pass
         elif isinstance(raw_date, str):
             date_text = raw_date
         
@@ -188,6 +191,7 @@ class MediaCard(QFrame):
         # Reset cờ load để nó biết là cần load lại
         self._is_loaded = False
         self._attempt_key = None
+        self._missing_thumb_path = None
         self._cancel_thumbnail()
         
         # Nếu đang hiển thị thì load luôn, nếu không để paintEvent lo
@@ -199,6 +203,8 @@ class MediaCard(QFrame):
     def _start_async_loading(self):
         path = self.metadata.thumbnail
         if not path or not self._can_load_thumbnail(): return
+        if getattr(self, "_missing_thumb_path", None) == path:
+            return
         self._update_cache_key()
         if self._attempt_key == self.cache_key:
             return
@@ -216,7 +222,11 @@ class MediaCard(QFrame):
         # 2. Quản lý luồng cũ
         self._cancel_thumbnail()
 
-        if not Path(path).exists(): return
+        if not getattr(self, "_last_thumb_exists", False):
+            # Mark attempted so missing thumbnails do not stat() on every paintEvent
+            self._missing_thumb_path = path
+            self._attempt_key = self.cache_key
+            return
 
         w = self.thumb_label.width() if self.thumb_label.width() > 0 else 200
         h = self.thumb_label.height() if self.thumb_label.height() > 0 else 125
@@ -323,7 +333,9 @@ class MediaCard(QFrame):
         self.id = metadata.id
         self._is_loaded = False
         self._attempt_key = None
+        self._missing_thumb_path = None
         self.title_label.setText(metadata.title)
+        self.title_label.setToolTip(str(metadata.title or ""))
         raw_date = getattr(metadata, 'mtime', None)
         date_text = raw_date if isinstance(raw_date, str) else ''
         if isinstance(raw_date, (float, int)) and raw_date > 0:
@@ -385,8 +397,15 @@ class MediaCard(QFrame):
             }}
         """)
 
-    def mouseReleaseEvent(self, event):
+    def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
+            self._mouse_pressed = True
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        was_pressed = getattr(self, "_mouse_pressed", False)
+        self._mouse_pressed = False
+        if event.button() == Qt.LeftButton and was_pressed and self.rect().contains(event.position().toPoint()):
             self.clicked.emit(self.metadata)
         super().mouseReleaseEvent(event)
 

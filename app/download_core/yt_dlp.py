@@ -12,20 +12,27 @@ def ensure_ytdlp_exists(exe_path, status_signal=None, log_signal=None, progress_
 
     tmp_path = exe_path + ".tmp" # Tải vào file tạm
     try:
+        parent_dir = os.path.dirname(os.path.abspath(tmp_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         if status_signal: status_signal.emit("🚀 Đang khởi tạo tải yt-dlp...")
         if log_signal: log_signal.emit("🌐 [HỆ THỐNG] Đang kết nối GitHub...")
 
         url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
-        context = ssl._create_unverified_context()
+        context = ssl.create_default_context()
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
 
         open_options = {'context': context}
         if cancel_cb is not None:
             open_options['timeout'] = 10
         with urllib.request.urlopen(req, **open_options) as response:
-            total_size = int(response.getheader('Content-Length', 0))
+            try:
+                total_size = int(response.getheader('Content-Length') or 0)
+            except (TypeError, ValueError):
+                total_size = 0
             downloaded = 0
-            block_size = 8192 
+            block_size = 8192
+            first_two = b""
 
             if log_signal: log_signal.emit(f"📦 Dung lượng: {total_size / (1024*1024):.2f} MB")
 
@@ -35,7 +42,8 @@ def ensure_ytdlp_exists(exe_path, status_signal=None, log_signal=None, progress_
                         raise InterruptedError('yt-dlp download cancelled')
                     buffer = response.read(block_size)
                     if not buffer: break
-                    
+                    if len(first_two) < 2:
+                        first_two += buffer[: 2 - len(first_two)]
                     downloaded += len(buffer)
                     out_file.write(buffer)
                     
@@ -49,11 +57,17 @@ def ensure_ytdlp_exists(exe_path, status_signal=None, log_signal=None, progress_
         # TẢI XONG MỚI ĐỔI TÊN: Đảm bảo file không bị lỗi nửa chừng
         if cancel_cb and cancel_cb():
             raise InterruptedError('yt-dlp download cancelled')
+        if downloaded < 1024 * 1024 or first_two != b"MZ":
+            raise RuntimeError(f"Tệp yt-dlp.exe tải về không hợp lệ ({downloaded} bytes).")
         os.replace(tmp_path, exe_path)
 
         if log_signal: log_signal.emit("✅ Tải hoàn tất!")
         return True
     except Exception as e:
-        if os.path.exists(tmp_path): os.remove(tmp_path)
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
         if log_signal: log_signal.emit(f"❌ Lỗi tải: {e}")
         return False

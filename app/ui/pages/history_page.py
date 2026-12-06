@@ -35,7 +35,7 @@ from ui.collection_menus import (
     show_media_context_menu,
 )
 from ui.elided_label import ElidedLabel
-from ui.i18n import tr_pair, translate_text
+from ui.i18n import get_language, tr_pair, translate_text
 from ui.icons import ACCENT, HEART_COLOR, INK, button_icon, icon, label_icon
 from ui.pages.for_you import LazyThumb
 
@@ -467,7 +467,20 @@ class _HistoryViewport(QObject):
                     item_view: HistoryItemView = payload
                     mid = item_view.media.id
                     is_fav = store.is_favorite(mid) if store is not None else False
-                    row.bind(item_view, is_playing=(mid == playing_id), is_fav=is_fav)
+                    row_sig = (
+                        id(item_view.media),
+                        mid,
+                        mid == playing_id,
+                        is_fav,
+                        item_view.watched_at,
+                        item_view.time_text,
+                        item_view.watch_count,
+                        getattr(item_view.media, "thumbnail", None),
+                        get_language(),
+                    )
+                    if getattr(row, "_row_bind_sig", None) != row_sig:
+                        row.bind(item_view, is_playing=(mid == playing_id), is_fav=is_fav)
+                        row._row_bind_sig = row_sig
                     row.setGeometry(self.SIDE_PAD, y, vp_w, h)
                     row.show()
                     visible = self.page.isVisible() and (y + h > scroll_y) and (y < scroll_y + vp_h)
@@ -930,9 +943,9 @@ class HistoryPage(QWidget):
         now_fav = self.store.toggle_favorite(media_item)
         if self._notify:
             self._notify(
-                f"❤️ Đã thêm “{media_item.title}” vào Yêu thích"
+                tr_pair(f"❤️ Đã thêm “{media_item.title}” vào Yêu thích", f"❤️ Added “{media_item.title}” to Favorites")
                 if now_fav
-                else f"💔 Đã bỏ “{media_item.title}” khỏi Yêu thích"
+                else tr_pair(f"💔 Đã bỏ “{media_item.title}” khỏi Yêu thích", f"💔 Removed “{media_item.title}” from Favorites")
             )
 
     def _on_add_playlist_clicked(self, media_item: Any, global_pos: QPoint) -> None:
@@ -944,22 +957,25 @@ class HistoryPage(QWidget):
         if self.store is None:
             return
         if self.store.remove_history_item(media_id) and self._notify:
-            self._notify("🕒 Đã xóa mục khỏi lịch sử xem")
+            self._notify(tr_pair("🕒 Đã xóa mục khỏi lịch sử xem", "🕒 Removed item from watch history"))
 
     def _on_clear_all(self) -> None:
         if self.store is None or self.store.history_count() == 0:
             return
         dlg = ConfirmActionDialog(
-            title="Xóa toàn bộ lịch sử xem",
-            message="Bạn có chắc chắn muốn xóa toàn bộ lịch sử xem? Yêu thích, Playlist và Top nghe nhiều nhất vẫn được giữ nguyên.",
-            confirm_label="Xóa lịch sử",
+            title=tr_pair("Xóa toàn bộ lịch sử xem", "Clear All Watch History"),
+            message=tr_pair(
+                "Bạn có chắc chắn muốn xóa toàn bộ lịch sử xem? Yêu thích, Playlist và Top nghe nhiều nhất vẫn được giữ nguyên.",
+                "Are you sure you want to clear all watch history? Favorites, Playlists, and Most Played will be kept.",
+            ),
+            confirm_label=tr_pair("Xóa lịch sử", "Clear History"),
             danger=True,
             parent=self,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.store.clear_history()
             if self._notify:
-                self._notify("🧹 Đã xóa sạch toàn bộ lịch sử xem")
+                self._notify(tr_pair("🧹 Đã xóa sạch toàn bộ lịch sử xem", "🧹 Watch history cleared"))
 
     def _on_context_menu(self, media_item: Any, global_pos: QPoint) -> None:
         show_media_context_menu(

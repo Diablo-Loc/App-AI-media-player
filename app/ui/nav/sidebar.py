@@ -36,7 +36,7 @@ class Sidebar(QListWidget):
         # Không set FixedWidth ở đây để MainWindow tự co giãn
         self.setFocusPolicy(Qt.NoFocus) # Bỏ viền xanh khi click
         self.setFrameShape(QListWidget.NoFrame) # Bỏ viền khung mặc định
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff) # Ẩn thanh cuộn
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded) # Cho phép cuộn khi màn hình thấp / DPI cao
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
         # Style Dark Mode (Giống YouTube)

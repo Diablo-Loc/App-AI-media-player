@@ -256,7 +256,7 @@ class UserCollectionsStore(QObject):
 
         self._coalesce_timer = QTimer(self)
         self._coalesce_timer.setSingleShot(True)
-        self._coalesce_timer.setInterval(4000)
+        self._coalesce_timer.setInterval(45000)
         self._coalesce_timer.timeout.connect(self._flush_coalesced)
 
         self.load()
@@ -503,7 +503,7 @@ class UserCollectionsStore(QObject):
         }
         return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
-    def save(self) -> bool:
+    def save(self, *, sync: bool = True) -> bool:
         with self._lock:
             self._dirty_position = False
             raw_bytes = self._serialize_locked()
@@ -511,7 +511,7 @@ class UserCollectionsStore(QObject):
         with self._save_lock:
             for attempt in range(5):
                 try:
-                    atomic_bytes(self.store_path, raw_bytes)
+                    atomic_bytes(self.store_path, raw_bytes, sync=sync)
                     return True
                 except PermissionError:
                     if attempt < 4:
@@ -523,11 +523,19 @@ class UserCollectionsStore(QObject):
                     break
         return False
 
+    def flush_if_dirty(self, *, sync: bool = False) -> None:
+        if self._coalesce_timer.isActive():
+            self._coalesce_timer.stop()
+        with self._lock:
+            if not self._dirty_position:
+                return
+        self.save(sync=sync)
+
     def _flush_coalesced(self) -> None:
         with self._lock:
             if not self._dirty_position:
                 return
-        self.save()
+        self.save(sync=False)
 
     def shutdown(self) -> None:
         """Stop timers and flush any pending position update before process exit."""

@@ -613,7 +613,14 @@ class _YouTubeAccountDialog(QDialog):
         if cb is not None:
             cb.setText(str(value))
         btn.setText(tr_pair("✓ Đã copy!", "✓ Copied!"))
-        QTimer.singleShot(1600, lambda b=btn, lbl=orig_label: b.setText(lbl))
+
+        def _restore_lbl(b: QPushButton = btn, lbl: str = orig_label) -> None:
+            try:
+                b.setText(lbl)
+            except RuntimeError:
+                pass
+
+        QTimer.singleShot(1600, self, _restore_lbl)
 
     def _apply_vault_ui_state(self, *, active: bool, plain_path: str = "") -> None:
         self._vault_active = bool(active)
@@ -785,8 +792,10 @@ class _YouTubeAccountDialog(QDialog):
 
         if self._verify_worker is not None:
             self._verify_worker.cancel()
+        gen = int(getattr(self, "_verify_gen", 0)) + 1
+        self._verify_gen = gen
         w = _TaskWorker(
-            1,
+            gen,
             lambda procs: self.client.verify_cookie_connection(
                 cookies_browser=br, cookies_file=cf, processes=procs
             ),
@@ -794,12 +803,14 @@ class _YouTubeAccountDialog(QDialog):
             parent=self,
         )
         w.finished_ok.connect(self._on_verify_done)
-        w.failed.connect(lambda _g, m: self._on_verify_done(1, (False, m, 0)))
+        w.failed.connect(lambda g, m: self._on_verify_done(g, (False, m, 0)))
         w.finished.connect(w.deleteLater)
         self._verify_worker = w
         w.start()
 
-    def _on_verify_done(self, _gen: int, payload: tuple[bool, str, int]) -> None:
+    def _on_verify_done(self, gen: int, payload: tuple[bool, str, int]) -> None:
+        if gen != getattr(self, "_verify_gen", gen):
+            return
         self._verify_worker = None
         self.btn_verify.setEnabled(True)
         ok, msg, count = payload
@@ -859,13 +870,21 @@ class _YouTubeAccountDialog(QDialog):
         self._save_cookie_prefs()
         self.accept()
 
-    def closeEvent(self, event) -> None:
+    def _cleanup_dialog_resources(self) -> None:
         tmr = getattr(self, "_dl_watch_timer", None)
         if tmr is not None and tmr.isActive():
             tmr.stop()
         if self._verify_worker is not None:
             self._verify_worker.cancel()
             self._verify_worker.wait(500)
+            self._verify_worker = None
+
+    def done(self, result: int) -> None:
+        self._cleanup_dialog_resources()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._cleanup_dialog_resources()
         super().closeEvent(event)
 
 
@@ -1055,10 +1074,10 @@ class _YouTubePillWindow(QWidget):
         info.addStretch(1)
         self.lbl_title = QLabel("YouTube Hi-Fi")
         self.lbl_title.setObjectName("ytPillTitle")
-        self.lbl_title.setFixedWidth(210)
+        self.lbl_title.setFixedWidth(188)
         self.lbl_sub = QLabel("WASAPI · Ready")
         self.lbl_sub.setObjectName("ytPillSub")
-        self.lbl_sub.setFixedWidth(210)
+        self.lbl_sub.setFixedWidth(188)
         info.addWidget(self.lbl_title)
         info.addWidget(self.lbl_sub)
         info.addStretch(1)
@@ -1110,8 +1129,10 @@ class _YouTubePillWindow(QWidget):
     def update_meta(self, title: str, subtitle: str, playing: bool) -> None:
         t = " ".join(str(title or "YouTube Hi-Fi").split())
         s = " ".join(str(subtitle or "YouTube Hi-Fi").split())
-        self.lbl_title.setText(t[:30] + ("…" if len(t) > 30 else ""))
-        self.lbl_sub.setText(s[:36] + ("…" if len(s) > 36 else ""))
+        self.lbl_title.setText(self.lbl_title.fontMetrics().elidedText(t, Qt.TextElideMode.ElideRight, 184))
+        self.lbl_title.setToolTip(t)
+        self.lbl_sub.setText(self.lbl_sub.fontMetrics().elidedText(s, Qt.TextElideMode.ElideRight, 184))
+        self.lbl_sub.setToolTip(s)
         button_icon(self.btn_play, "pause" if playing else "play", "Play / Pause", color=INK, size=15)
 
     def mousePressEvent(self, event) -> None:

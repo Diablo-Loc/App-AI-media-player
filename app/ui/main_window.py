@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QFileDialog, QStackedWidget, QMessageBox, QSizePolicy,QApplication,QLineEdit,QLabel)
 from PySide6.QtCore import Qt, QTimer, QEvent, QPoint,QUrl,QObject, QFileSystemWatcher, QPropertyAnimation,QEasingCurve,QParallelAnimationGroup
 from PySide6.QtMultimedia import QMediaDevices, QMediaPlayer, QAudioOutput
-from PySide6.QtGui import QShortcut, QKeySequence, QIcon
+from PySide6.QtGui import QShortcut, QKeySequence, QIcon, QCursor
 from PySide6.QtMultimediaWidgets import QVideoWidget
 # Import UI components
 from paths import storage_dir, get_icon_path
@@ -150,8 +150,8 @@ class MainWindow(QMainWindow):
         self.mini_player.setAttribute(Qt.WA_TranslucentBackground, True)
         self.mini_player.setAttribute(Qt.WA_NoSystemBackground, True)
         
-        # Cố định luôn kích thước chuẩn ở đây để không bao giờ bị sai
-        self.mini_player.setFixedSize(420, 64) 
+        # Cố định luôn kích thước chuẩn ở đây để không bao giờ bị cắt bóng đổ
+        self.mini_player.setFixedSize(428, 76) 
 
         # 3. Mặc định ẩn chờ ngày được gọi
         self.mini_player.hide()  
@@ -624,14 +624,14 @@ class MainWindow(QMainWindow):
                 sig.connect(notify)
         if hasattr(panel, "open_benchmark_requested"):
             panel.open_benchmark_requested.connect(self._on_open_benchmark_from_youtube)
-        if getattr(fx, "benchmark_page", None) is not None and hasattr(fx.benchmark_page, "back_requested"):
+        if hasattr(fx, "on_benchmark_back"):
             def _ensure_shell_visible():
                 if hasattr(self, "sidebar_container"):
                     self.sidebar_container.show()
                 if hasattr(self, "playback_bar"):
-                    self.playback_bar.show()
+                    self.playback_bar.setVisible(getattr(self, "_workspace_mode", "both") != "online")
                 self._restore_clean_window_cursor()
-            fx.benchmark_page.back_requested.connect(_ensure_shell_visible)
+            fx.on_benchmark_back(_ensure_shell_visible)
         if hasattr(yt, "player") and hasattr(yt.player, "audio_status_changed"):
             yt.player.audio_status_changed.connect(
                 lambda _txt: yt.sync_to_audio_panel(panel) if self._is_on_youtube_online_tab() else None
@@ -917,6 +917,7 @@ class MainWindow(QMainWindow):
             if hasattr(self, "sidebar_container"):
                 vis = self.sidebar_container.isVisible()
                 self.sidebar_container.setVisible(not vis)
+                self._sync_sidebar_geometry()
             return
         if hasattr(self, "sidebar") and self.sidebar.count() > 0:
             self.sidebar.setCurrentRow(0)
@@ -1039,6 +1040,11 @@ class MainWindow(QMainWindow):
         # 1. Gọi hàm gốc của Qt trước để cập nhật trạng thái isActiveWindow()
         super().changeEvent(event)
 
+        if event.type() == QEvent.Type.WindowDeactivate:
+            if not getattr(self, "_nav_pinned", False) and getattr(self, "_nav_expanded", False):
+                self._stop_nav_hover_timers()
+                self._set_nav_hover_expanded(False, animate=True)
+
         # Nếu chưa có sub_layer thì không làm gì cả
         if not hasattr(self, "sub_layer") or self.sub_layer is None:
             return
@@ -1086,6 +1092,9 @@ class MainWindow(QMainWindow):
         print("🔻 Đang thực hiện quy trình đóng ứng dụng...")
         
         try:
+            if hasattr(self, "_config_save_timer") and self._config_save_timer.isActive():
+                self._config_save_timer.stop()
+                self.save_config()
             if hasattr(self, "_win_mixer_timer") and self._win_mixer_timer.isActive():
                 self._win_mixer_timer.stop()
             if hasattr(self, "_win_mixer_memory") and self._win_mixer_memory is not None:
@@ -1142,10 +1151,44 @@ class MainWindow(QMainWindow):
                 self._startup_timer.stop()
             if hasattr(self, "_sidebar_timer") and self._sidebar_timer:
                 self._sidebar_timer.stop()
+            if hasattr(self, "_nav_hover_open_timer") and self._nav_hover_open_timer:
+                self._nav_hover_open_timer.stop()
+            if hasattr(self, "_nav_hover_close_timer") and self._nav_hover_close_timer:
+                self._nav_hover_close_timer.stop()
+            if hasattr(self, "anim_group") and self.anim_group:
+                self.anim_group.stop()
             if hasattr(self, "_sub_clock_timer") and self._sub_clock_timer:
                 self._sub_clock_timer.stop()
             if hasattr(self, "ai_progress_bar") and self.ai_progress_bar:
                 self.ai_progress_bar.shutdown()
+            for tmr_name in (
+                "resize_timer",
+                "mouse_hide_timer",
+                "update_timer",
+                "_pending_history_timer",
+                "_resume_fallback_timer",
+            ):
+                tmr = getattr(self, tmr_name, None)
+                if tmr is not None and hasattr(tmr, "stop"):
+                    tmr.stop()
+            if hasattr(self, "mini_player") and self.mini_player is not None:
+                try:
+                    self.mini_player.hide()
+                    self.mini_player.close()
+                except Exception:
+                    pass
+            hidden_sub_dlg = getattr(self, "_hidden_subtitle_tools_dialog", None)
+            if hidden_sub_dlg is not None:
+                try:
+                    if hasattr(hidden_sub_dlg, "_cancel_editor_workers"):
+                        hidden_sub_dlg._cancel_editor_workers()
+                    if hasattr(hidden_sub_dlg, "_disconnect_player_signals"):
+                        hidden_sub_dlg._disconnect_player_signals()
+                    hidden_sub_dlg.close()
+                    hidden_sub_dlg.deleteLater()
+                except Exception:
+                    pass
+                self._hidden_subtitle_tools_dialog = None
 
             if hasattr(self, '_folder_scan_queue'):
                 self._folder_scan_queue.shutdown()
@@ -1210,9 +1253,18 @@ class MainWindow(QMainWindow):
             QApplication.instance().quit()
 
     def moveEvent(self, event):
-        """Kéo cửa sổ chính -> Sub & Subtitle Studio panel trôi bám theo"""
+        """Kéo cửa sổ chính -> Sub, AI capsule & Subtitle Studio panel trôi bám theo"""
         super().moveEvent(event)
-        if hasattr(self, 'sub_layer') and self.sub_layer.isVisible():
+        if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
+            self.ai_progress_bar.sync_overlay_geometry(restack=False)
+        if (
+            hasattr(self, "foryou_page")
+            and hasattr(self, "content_stack")
+            and self.content_stack.currentWidget() == self.foryou_page
+            and getattr(self, "video_mode", "normal") == "normal"
+        ):
+            self.foryou_page.video_container.update_layout_execution()
+        elif hasattr(self, 'sub_layer') and self.sub_layer.isVisible():
             if not self.sub_layer._user_moved:
                 self.sub_layer.center_at_bottom()
             else:
@@ -1222,6 +1274,10 @@ class MainWindow(QMainWindow):
             
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, "_sync_sidebar_geometry"):
+            self._sync_sidebar_geometry()
+        if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
+            self.ai_progress_bar.sync_overlay_geometry()
             
         # ==============================================================
         # PHẦN 1: XỬ LÝ VIDEO & SUBTITLE (CHẠY NGAY LẬP TỨC)
@@ -1238,6 +1294,8 @@ class MainWindow(QMainWindow):
                 sub.raise_()
 
             # 2. Đảm bảo UI controls luôn nằm trên cùng
+            if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
+                self.ai_progress_bar.sync_overlay_geometry()
             if hasattr(self, "playback_bar"):
                 self.playback_bar.raise_()
             if hasattr(self, "subsettings_panel"):
@@ -1325,24 +1383,47 @@ class MainWindow(QMainWindow):
         self.browser_layout.setContentsMargins(0, 0, 0, 0)
         
         # ===============================================================
-        # 1. SETUP SIDEBAR CONTAINER (Cột Trái)
+        # 1. SETUP SIDEBAR CONTAINER (Cột Trái: mặc định thu gọn 70px, rê chuột mở đè 160px, bấm ☰ để ghim)
         # ===============================================================
-        self.sidebar_container = QWidget()
-        self.sidebar_container.setFixedWidth(160) # Mặc định mở
+        self._nav_pinned = False
+        self._nav_expanded = False
+        self._nav_hover_suppressed = False
+        self._nav_sync_slot_with_anim = False
+        self._nav_show_cursor_pos = None
+
+        self._nav_hover_open_timer = QTimer(self)
+        self._nav_hover_open_timer.setSingleShot(True)
+        self._nav_hover_open_timer.timeout.connect(self._on_nav_hover_open_timeout)
+
+        self._nav_hover_close_timer = QTimer(self)
+        self._nav_hover_close_timer.setSingleShot(True)
+        self._nav_hover_close_timer.timeout.connect(self._on_nav_hover_close_timeout)
+
+        # Khung đệm 70px cố định trong browser_layout giúp hover-expand 160px trượt đè lên trang không đẩy lưới/video
+        self._sidebar_rail_slot = QWidget(self.browser_widget)
+        self._sidebar_rail_slot.setFixedWidth(70)
+        self._sidebar_rail_slot.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        self.sidebar_container = QWidget(self.browser_widget)
+        self.sidebar_container.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.sidebar_container.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.sidebar_container.setFixedWidth(70)
         self.sidebar_container.setObjectName("navigationRail")
-        
+        self.sidebar_container.setProperty("overlayExpanded", False)
+
         self.sidebar_layout = QVBoxLayout(self.sidebar_container)
         self.sidebar_layout.setContentsMargins(0, 10, 0, 0)
         self.sidebar_layout.setSpacing(5)
-        
-        # A. Nút 3 gạch (Menu)
+
+        # A. Nút 3 gạch (Menu / Ghim thanh bên)
         self.btn_menu = QPushButton()
+        self.btn_menu.setObjectName("navMenuPinBtn")
         self.btn_menu.setFixedSize(36, 36)
         self.btn_menu.setCursor(Qt.PointingHandCursor)
-
-        self.btn_menu.setToolTip("Mở/Đóng Menu")
+        self.btn_menu.setProperty("pinned", False)
+        self.btn_menu.setToolTip("Ghim mở cố định thanh bên")
         self.btn_menu.setStyleSheet(ICON_BUTTON_STYLE)
-        button_icon(self.btn_menu, "menu", "Mở/Đóng Menu")
+        button_icon(self.btn_menu, "menu", "Ghim mở cố định thanh bên")
         # KẾT NỐI ANIMATION TẠI ĐÂY
         self.btn_menu.clicked.connect(self.toggle_nav_animation)
 
@@ -1358,12 +1439,32 @@ class MainWindow(QMainWindow):
             "🌐 YouTube",
             "⚙️ Tùy chỉnh",
         ])
+        self.sidebar.set_mini_mode()
+
+        # Vùng brand có chiều cao cố định 48px để các icon menu giữ nguyên trục Y khi hover mở/thu (không nhảy nút dưới con trỏ)
+        self._brand_slot = QWidget(self.sidebar_container)
+        self._brand_slot.setFixedHeight(48)
+        brand_slot_lay = QVBoxLayout(self._brand_slot)
+        brand_slot_lay.setContentsMargins(0, 0, 0, 0)
+        brand_slot_lay.setSpacing(0)
+
+        self.brand_label = QLabel("BoTube")
+        self.brand_label.setMinimumWidth(0)
+        self.brand_label.setStyleSheet("color: #EDF3FA; font-size: 23px; font-weight: 700; padding: 0 18px;")
+        self.brand_label.hide()
+
+        self._brand_divider = QFrame()
+        self._brand_divider.setFixedSize(26, 2)
+        self._brand_divider.setStyleSheet("background: #243244; border: none; border-radius: 1px;")
+
+        brand_slot_lay.addStretch(1)
+        brand_slot_lay.addWidget(self.brand_label)
+        brand_slot_lay.addWidget(self._brand_divider, alignment=Qt.AlignmentFlag.AlignHCenter)
+        brand_slot_lay.addStretch(1)
 
         # Add vào Container
         self.sidebar_layout.addWidget(self.btn_menu, alignment=Qt.AlignHCenter)
-        self.brand_label = QLabel("BoTube")
-        self.brand_label.setStyleSheet("color: #EDF3FA; font-size: 23px; font-weight: 700; padding: 12px 18px 14px 18px;")
-        self.sidebar_layout.addWidget(self.brand_label)
+        self.sidebar_layout.addWidget(self._brand_slot)
         self.sidebar_layout.addWidget(self.sidebar)
         
         # 2. Content Stack (Giữ nguyên index 0..4 để tương thích tuyệt đối, thêm 5: Bộ sưu tập & 6: Lịch sử)
@@ -1414,9 +1515,13 @@ class MainWindow(QMainWindow):
         self.content_ctrl = ContentController(self)
         self.init_grid_page() 
         
-        # Ráp Sidebar và Vỏ bọc vào Browser
-        self.browser_layout.addWidget(self.sidebar_container) 
+        # Ráp khung đệm Sidebar và Vỏ bọc vào Browser; đặt sidebar_container nổi đè bên trái để hover không đẩy lưới
+        self.browser_layout.addWidget(self._sidebar_rail_slot)
         self.browser_layout.addWidget(self.grid_main_page, 1)
+        self.browser_widget.installEventFilter(self)
+        self.sidebar_container.installEventFilter(self)
+        self.sidebar_container.raise_()
+        self._sync_sidebar_geometry()
         self.foryou_page.playlist_item_clicked.connect(self.on_playlist_item_clicked)
         self.collections_page.play_requested.connect(self._play_from_collection)
         self.collections_page.folders_scan_requested.connect(self.load_folders_content)
@@ -1443,10 +1548,10 @@ class MainWindow(QMainWindow):
         self.main_area_layout.addWidget(self.browser_widget, 0, 0)
         self.main_area_layout.addWidget(self.video_container, 0, 0)
 
-        # Thêm Main Area, Playback Bar và Thanh tiến trình AI (ẩn khi rảnh) vào Root
+        # Thêm Main Area & Playback Bar vào Root; thanh tiến trình AI gắn dạng lớp nổi trượt sát mép trên PlaybackBar (0px đẩy khung)
         self.root_layout.addWidget(self.main_area)
         self.root_layout.addWidget(self.playback_bar)
-        self.root_layout.addWidget(self.ai_progress_bar)
+        self.ai_progress_bar.attach_overlay_anchor(self.central_widget, self.playback_bar)
 
         self._overlay_input_guard = OverlayInputGuard(self, self.sub_layer, (
             self.playback_bar, self.ai_progress_bar, self.sidebar_container, self.vol_popup,
@@ -1545,7 +1650,6 @@ class MainWindow(QMainWindow):
         self.playback_bar.btn_prev.clicked.connect(self.play_previous)
         self.playback_bar.btn_fs.clicked.connect(self.toggle_fullscreen)
         self.playback_bar.reload_clicked.connect(self.action_reload_current_video)
-        self.sidebar.itemClicked.connect(self.handle_sidebar_click)
         self.foryou_page.shuffle_req_signal.connect(self.toggle_global_shuffle)
         self.foryou_page.repeat_toggled.connect(self._on_foryou_repeat_toggled)
         self.playback_bar.shuffle_clicked.connect(self.toggle_global_shuffle)
@@ -1738,8 +1842,8 @@ class MainWindow(QMainWindow):
         }
         self._show_status(labels.get(nxt, ""))
 
-    def _on_foryou_repeat_toggled(self, enabled: bool):
-        self.set_repeat_mode("one" if enabled else "off", persist=True)
+    def _on_foryou_repeat_toggled(self, _enabled: bool):
+        self.cycle_repeat_mode()
 
     def _replay_current_media_item(self):
         player = getattr(getattr(self, "media_player", None), "player", None)
@@ -1798,54 +1902,99 @@ class MainWindow(QMainWindow):
             self.foryou_page.set_repeat_mode_visual(getattr(self, "_repeat_mode", "off"), lg)
         if hasattr(self, "audio_hifi_stage") and hasattr(self.audio_hifi_stage, "retranslate_ui"):
             self.audio_hifi_stage.retranslate_ui(lg)
+        if hasattr(self, "ai_progress_bar") and hasattr(self.ai_progress_bar, "retranslate_ui"):
+            self.ai_progress_bar.retranslate_ui(lg)
+        if hasattr(self, "audio_effects"):
+            if hasattr(self.audio_effects, "_update_button"):
+                self.audio_effects._update_button()
+            if hasattr(self.audio_effects, "_update_signal_path"):
+                self.audio_effects._update_signal_path()
+        if hasattr(self, "_update_nav_pin_visual"):
+            self._update_nav_pin_visual(lg)
 
-    def _on_library_view_filter_changed(self, *_args):
-        mtype = str(self.combo_lib_type.currentData() or "all") if hasattr(self, "combo_lib_type") else "all"
-        smode = str(self.combo_lib_sort.currentData() or "default") if hasattr(self, "combo_lib_sort") else "default"
-        lib_page = getattr(self, "library_page", None)
-        virtual = getattr(lib_page, "_library_grid_view", None) if lib_page is not None else None
-        if virtual is not None:
-            virtual.set_view_filters(sort_mode=smode, media_type=mtype)
-
-        # Also support Home page QGridLayout cards when Home is active
+    def _apply_home_grid_view(self, query_text: str | None = None):
+        """Unified Home QGridLayout search + media-type filter + sort + resize reflow + empty state."""
         current_page = self.content_stack.currentWidget() if hasattr(self, "content_stack") else None
+        lib_page = getattr(self, "library_page", None)
         if current_page is None or current_page is lib_page or not hasattr(current_page, "grid_layout"):
             return
         from ui.library_grid_view import _is_audio_media
         layout = current_page.grid_layout
-        q = self.search_input.text().lower().strip() if hasattr(self, "search_input") else ""
-        cards = []
-        for i in range(layout.count()):
-            w = layout.itemAt(i).widget()
-            if w is not None and hasattr(w, "media_item"):
-                cards.append(w)
-        if not cards:
-            return
+        mtype = str(self.combo_lib_type.currentData() or "all") if hasattr(self, "combo_lib_type") else "all"
+        smode = str(self.combo_lib_sort.currentData() or "default") if hasattr(self, "combo_lib_sort") else "default"
+        q = (self.search_input.text() if query_text is None and hasattr(self, "search_input") else (query_text or "")).lower().strip()
+
+        base_cards = []
+        for c in getattr(self, "_home_cards_order", []):
+            try:
+                if c is not None and c.parent() is current_page.grid_container:
+                    base_cards.append(c)
+            except RuntimeError:
+                pass
+        if not base_cards:
+            for i in range(layout.count()):
+                w = layout.itemAt(i).widget()
+                if w is not None and (hasattr(w, "media_item") or hasattr(w, "metadata")):
+                    base_cards.append(w)
+            self._home_cards_order = list(base_cards)
+
         matched = []
-        for card in cards:
-            it = card.media_item
+        for card in base_cards:
+            it = getattr(card, "media_item", None) or getattr(card, "metadata", None)
+            if it is None:
+                continue
             is_aud = _is_audio_media(it)
             type_ok = (mtype == "all") or (mtype == "audio" and is_aud) or (mtype == "video" and not is_aud)
-            title_ok = (not q) or (q in str(getattr(it, "title", "") or "").lower())
+            title = str(getattr(it, "title", "") or "").lower()
+            artist = str(getattr(it, "artist", "") or "").lower()
+            title_ok = (not q) or (q in title) or (q in artist)
             if type_ok and title_ok:
                 card.show()
                 matched.append(card)
             else:
                 card.hide()
+
         if smode == "name_asc":
-            matched.sort(key=lambda c: str(getattr(c.media_item, "title", "") or "").lower())
+            matched.sort(key=lambda c: str(getattr(getattr(c, "media_item", None) or getattr(c, "metadata", None), "title", "") or "").lower())
         elif smode == "newest":
-            matched.sort(key=lambda c: float(getattr(c.media_item, "mtime", 0.0) or 0.0), reverse=True)
+            matched.sort(key=lambda c: float(getattr(getattr(c, "media_item", None) or getattr(c, "metadata", None), "mtime", 0.0) or 0.0), reverse=True)
         elif smode == "duration_desc":
-            matched.sort(key=lambda c: float(getattr(c.media_item, "duration", 0.0) or 0.0), reverse=True)
+            matched.sort(key=lambda c: float(getattr(getattr(c, "media_item", None) or getattr(c, "metadata", None), "duration", 0.0) or 0.0), reverse=True)
+
+        empty_lbl = getattr(current_page, "_home_empty_label", None)
         if not matched:
+            try:
+                alive = empty_lbl is not None and empty_lbl.parent() is current_page.grid_container
+            except RuntimeError:
+                alive = False
+            if not alive:
+                empty_lbl = QLabel(current_page.grid_container)
+                empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                empty_lbl.setWordWrap(True)
+                empty_lbl.setStyleSheet("QLabel { color: #8FA2B7; font-size: 14px; font-weight: 500; background: transparent; border: none; padding: 28px; }")
+                current_page._home_empty_label = empty_lbl
+            from ui.i18n import tr_pair
+            if base_cards and (q or mtype != "all"):
+                empty_lbl.setText(tr_pair("Không tìm thấy bài hát/video phù hợp với bộ lọc hiện tại.", "No matching media files found for the current filter."))
+            else:
+                empty_lbl.setText(tr_pair("Chưa có tệp media nào — bấm “Mở thư mục” phía trên để bắt đầu.", "No media files yet — click “Open Folder” above to get started."))
+            layout.addWidget(empty_lbl, 0, 0)
+            empty_lbl.show()
             return
+        if empty_lbl is not None:
+            try:
+                if empty_lbl.isVisible():
+                    empty_lbl.hide()
+            except RuntimeError:
+                current_page._home_empty_label = None
+
         current_page.grid_container.setUpdatesEnabled(False)
         try:
             v_width = current_page.scroll_area.viewport().width()
             if v_width < 100:
                 v_width = max(320, self.width() - 250)
             cols = max(1, v_width // 230)
+            current_page._last_cols = cols
             for c_idx in range(layout.columnCount()):
                 layout.setColumnStretch(c_idx, 0)
             for idx, card in enumerate(matched):
@@ -1855,6 +2004,15 @@ class MainWindow(QMainWindow):
                 layout.setColumnStretch(c_idx, 1)
         finally:
             current_page.grid_container.setUpdatesEnabled(True)
+
+    def _on_library_view_filter_changed(self, *_args):
+        mtype = str(self.combo_lib_type.currentData() or "all") if hasattr(self, "combo_lib_type") else "all"
+        smode = str(self.combo_lib_sort.currentData() or "default") if hasattr(self, "combo_lib_sort") else "default"
+        lib_page = getattr(self, "library_page", None)
+        virtual = getattr(lib_page, "_library_grid_view", None) if lib_page is not None else None
+        if virtual is not None:
+            virtual.set_view_filters(sort_mode=smode, media_type=mtype)
+        self._apply_home_grid_view()
 
     def dragEnterEvent(self, event):
         if self._is_on_youtube_online_tab():
@@ -1887,9 +2045,9 @@ class MainWindow(QMainWindow):
 
     def _bring_to_front_from_ipc(self):
         """Restore and focus BoTube cleanly when activated by a second instance."""
-        if getattr(self, "is_mini_mode", False) and hasattr(self, "exit_mini_mode"):
+        if getattr(self, "is_mini_mode", False) and hasattr(self, "switch_to_normal_mode"):
             try:
-                self.exit_mini_mode()
+                self.switch_to_normal_mode()
             except Exception:
                 pass
         if self.isMinimized():
@@ -1928,7 +2086,10 @@ class MainWindow(QMainWindow):
         # If currently on YouTube Online tab and user opens a local file/folder via Explorer/IPC, leave YouTube tab cleanly
         if self._is_on_youtube_online_tab():
             try:
-                self.switch_page(1)
+                home_row = self.sidebar.row_for_page("home") if hasattr(self, "sidebar") else 0
+                if home_row >= 0 and self.sidebar.item(home_row) is not None:
+                    self.sidebar.setCurrentRow(home_row)
+                    self.handle_sidebar_click(self.sidebar.item(home_row))
             except Exception:
                 pass
 
@@ -1992,13 +2153,14 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _is_text_input_focused() -> bool:
-        """Return True when focus is inside a text/number input or popup where playback hotkeys should not steal keys."""
+        """Return True when focus is inside a text/number input (incl. subclasses) where hotkeys must not steal keys."""
         fw = QApplication.focusWidget()
         if fw is None:
             return False
-        if fw.__class__.__name__ in ("QLineEdit", "QTextEdit", "QPlainTextEdit", "QSpinBox", "QDoubleSpinBox"):
+        from PySide6.QtWidgets import QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox)):
             return True
-        if fw.__class__.__name__ == "QComboBox" and getattr(fw, "isEditable", lambda: False)():
+        if isinstance(fw, QComboBox) and fw.isEditable():
             return True
         return False
 
@@ -2088,6 +2250,10 @@ class MainWindow(QMainWindow):
         self.playback_bar.update_play_state(is_playing)
         # đồng bộ mini player mọi khi trạng thái phát thay đổi
         self.sync_mini_player_state()
+        if not is_playing:
+            cstore = getattr(self, "collections_store", None)
+            if cstore is not None and hasattr(cstore, "flush_if_dirty"):
+                cstore.flush_if_dirty(sync=False)
         if (
             is_playing
             and getattr(self, "_pending_history_item", None) is not None
@@ -2220,6 +2386,10 @@ class MainWindow(QMainWindow):
     def update_volume_from_popup(self, value):
         """Hàm nhận giá trị từ popup để chỉnh âm thanh"""
         float_vol = value / 100.0
+        if float_vol > 0.0 and (getattr(self, "_offline_user_muted", False) or (self.audio_output and self.audio_output.isMuted())):
+            self._offline_user_muted = False
+            if self.audio_output is not None:
+                self.audio_output.setMuted(False)
         self.audio_effects.set_volume(float_vol)
         
         # Update icon loa ở thanh bar chính (Mute/Unmute icon)
@@ -2238,6 +2408,9 @@ class MainWindow(QMainWindow):
             return
         current_vol = self.audio_effects.volume()
         new_vol = max(0.0, min(1.0, current_vol + delta))
+        if new_vol > 0.0 and (getattr(self, "_offline_user_muted", False) or self.audio_output.isMuted()):
+            self._offline_user_muted = False
+            self.audio_output.setMuted(False)
         self.audio_effects.set_volume(new_vol)
         self.vol_popup.set_value(int(round(new_vol * 100)))
         self.playback_bar.update_volume_icon(new_vol)
@@ -2379,9 +2552,18 @@ class MainWindow(QMainWindow):
         # 🔥 Bật lại UI -> Grid hiện ra nguyên khối (không bị chớp từng cái)
         self.scroll_area.setUpdatesEnabled(True)
 
-        # Đệ quy: Nếu còn hàng thì nghỉ 10ms rồi load tiếp
+        # Đệ quy: Nếu còn hàng thì nghỉ 10ms rồi load tiếp; khi xong áp bộ lọc/sắp xếp Home nếu đang bật
         if self.pending_items:
             QTimer.singleShot(10, self.load_next_batch)
+        else:
+            self._home_cards_order = list(self.grid_widgets)
+            has_filter = (
+                (hasattr(self, "search_input") and bool(self.search_input.text().strip()))
+                or (hasattr(self, "combo_lib_type") and str(self.combo_lib_type.currentData() or "all") != "all")
+                or (hasattr(self, "combo_lib_sort") and str(self.combo_lib_sort.currentData() or "default") != "default")
+            )
+            if has_filter:
+                self._apply_home_grid_view()
             
     def refresh_grid(self):
         """Tự động xếp lại card khi kích thước cửa sổ thay đổi"""
@@ -2402,9 +2584,14 @@ class MainWindow(QMainWindow):
         if layout.count() == 0: 
             return
 
-        # 2. Nếu đang tìm kiếm, dùng hàm filter_grid để reflow vị trí các card đang hiện
-        if hasattr(self, 'search_input') and self.search_input.text().strip():
-            self.filter_grid(self.search_input.text())
+        # 2. Nếu đang tìm kiếm hoặc bật lọc/sắp xếp, dùng hàm thống nhất để reflow đúng các card đang hiện
+        has_home_filter = (
+            (hasattr(self, 'search_input') and bool(self.search_input.text().strip()))
+            or (hasattr(self, 'combo_lib_type') and str(self.combo_lib_type.currentData() or 'all') != 'all')
+            or (hasattr(self, 'combo_lib_sort') and str(self.combo_lib_sort.currentData() or 'default') != 'default')
+        )
+        if has_home_filter:
+            self._apply_home_grid_view()
             return
 
         # 3. Logic xếp lại bình thường khi không search
@@ -2546,33 +2733,84 @@ class MainWindow(QMainWindow):
 
     def handle_panel_click(self):
         """Xử lý khi click vào panel dưới đáy"""
+        # Luôn cho phép thoát chế độ Large (tránh kẹt màn đen) kể cả khi media đang dừng
+        current_index = self.content_stack.currentIndex()
+        is_foryou = (current_index == 1)
+        if hasattr(self, "video_container") and not self.video_container.isHidden():
+            if not self.isFullScreen():
+                self.manage_video_state("normal" if is_foryou else "mini")
+                print(f"Returning to {'For You' if is_foryou else 'Mini'} Mode")
+            return
+
         if getattr(self, "current_media_item", None) is None and self._try_startup_resume():
             return
-        # Nếu media chưa chạy thì bỏ qua
+        # Nếu media chưa chạy thì bỏ qua khi định phóng to
         if not hasattr(self, 'media_player') or self.media_player.player.playbackState() == QMediaPlayer.PlaybackState.StoppedState:
             return
 
-        # LOGIC TƯƠNG TỰ: Check Tab để quyết định hướng đi
-        current_index = self.content_stack.currentIndex()
-        is_foryou = (current_index == 1)
-        
-        # 1. Nếu đang ở Large -> Thu nhỏ
-        if not self.video_container.isHidden():
-            if not self.isFullScreen(): # Chỉ thu nhỏ khi không full screen (tùy bác)
-                if is_foryou:
-                    self.manage_video_state("normal")
-                else:
-                    self.manage_video_state("mini")
-                print(f"Returning to {'For You' if is_foryou else 'Mini'} Mode")
-
         # 2. Nếu đang ở Mini -> Phóng to
-        else:
-            # Lưu ý: Nếu đang ở For You (Normal), thanh panel thường bị ẩn hoặc đè lên.
-            # Nhưng nếu click được vào nó, ta vẫn cho phóng to Large.
-            self.manage_video_state("large")
-            print("Switching to Large Mode")
+        self.manage_video_state("large")
+        print("Switching to Large Mode")
             
     def eventFilter(self, watched, event):
+        # -1. Đồng bộ chiều cao/vị trí và hover tự mở đè cho thanh dọc bên trái (áp dụng mọi tab, kể cả Online-only sidebar)
+        if watched is getattr(self, "browser_widget", None):
+            if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+                self._sync_sidebar_geometry()
+        elif watched is getattr(self, "sidebar_container", None):
+            etype = event.type()
+            if etype == QEvent.Type.Enter:
+                if hasattr(self, "_nav_hover_close_timer"):
+                    self._nav_hover_close_timer.stop()
+                cur_pos = QCursor.pos()
+                if getattr(self, "_nav_show_cursor_pos", None) == cur_pos:
+                    # Bỏ qua Enter giả khi cửa sổ vừa hiện ngay dưới vị trí chuột đứng yên
+                    pass
+                else:
+                    self._nav_show_cursor_pos = None
+                    if (
+                        not getattr(self, "_nav_pinned", False)
+                        and not getattr(self, "_nav_hover_suppressed", False)
+                        and not getattr(self, "_nav_expanded", False)
+                    ):
+                        if hasattr(self, "_nav_hover_open_timer"):
+                            self._nav_hover_open_timer.start(80)
+            elif etype == QEvent.Type.HoverMove:
+                show_pos = getattr(self, "_nav_show_cursor_pos", None)
+                if show_pos is not None and QCursor.pos() != show_pos:
+                    self._nav_show_cursor_pos = None
+                    if (
+                        not getattr(self, "_nav_pinned", False)
+                        and not getattr(self, "_nav_hover_suppressed", False)
+                        and not getattr(self, "_nav_expanded", False)
+                    ):
+                        if hasattr(self, "_nav_hover_open_timer") and not self._nav_hover_open_timer.isActive():
+                            self._nav_hover_open_timer.start(80)
+            elif etype == QEvent.Type.Leave:
+                self._nav_hover_suppressed = False
+                self._nav_show_cursor_pos = None
+                if hasattr(self, "_nav_hover_open_timer"):
+                    self._nav_hover_open_timer.stop()
+                if not getattr(self, "_nav_pinned", False) and getattr(self, "_nav_expanded", False):
+                    if hasattr(self, "_nav_hover_close_timer"):
+                        self._nav_hover_close_timer.start(180)
+            elif etype == QEvent.Type.Show:
+                self._nav_show_cursor_pos = QCursor.pos()
+                slot = getattr(self, "_sidebar_rail_slot", None)
+                if slot is not None:
+                    slot.setVisible(True)
+                self._sync_sidebar_geometry()
+                self.sidebar_container.raise_()
+            elif etype == QEvent.Type.Hide:
+                self._nav_show_cursor_pos = None
+                if self.sidebar_container.isHidden():
+                    slot = getattr(self, "_sidebar_rail_slot", None)
+                    if slot is not None:
+                        slot.setVisible(False)
+                    self._stop_nav_hover_timers()
+                    if not getattr(self, "_nav_pinned", False) and getattr(self, "_nav_expanded", False):
+                        self._set_nav_hover_expanded(False, animate=False)
+
         # 0. Tuyệt đối không cho luồng Fullscreen Offline (playback_bar / BlankCursor) can thiệp tab YouTube Online
         if self._is_on_youtube_online_tab():
             return super().eventFilter(watched, event)
@@ -2880,15 +3118,16 @@ class MainWindow(QMainWindow):
             vsink = self.video_display.videoSink()
             video_size = vsink.videoSize() if vsink is not None else None
         
-        if video_size is not None and video_size.isValid() and video_size.width() > 0 and video_size.height() > 0:
+        if video_size is not None and video_size.isValid():
             w = video_size.width()
             h = video_size.height()
-            video_stage = self.foryou_page.video_container
-            if video_stage.video_width != w or video_stage.video_height != h:
-                print(f"📏 Video Size Detected: {w}x{h}")
-                video_stage.video_width = w
-                video_stage.video_height = h
-            video_stage.update_layout()
+            if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+                video_stage = self.foryou_page.video_container
+                if video_stage.video_width != w or video_stage.video_height != h:
+                    print(f"📏 Video Size Detected: {w}x{h}")
+                    video_stage.video_width = w
+                    video_stage.video_height = h
+                video_stage.update_layout()
                     
     # DÙNG CHO NÚT RELOAD / CONTEXT MENU
     def force_reload_subtitle(self, media_item):
@@ -2914,7 +3153,7 @@ class MainWindow(QMainWindow):
         """Hiển thị thông báo gom 1 dòng duy nhất tại thanh đáy ai_progress_bar"""
         bar = getattr(self, "ai_progress_bar", None)
         if bar is not None:
-            if not bar._running:
+            if not bar._running and bar._state in ("idle", "notice"):
                 bar.show_notice(message, hide_delay_ms=3500)
         elif self.statusBar():
             self.statusBar().showMessage(message, 5000)
@@ -2929,26 +3168,36 @@ class MainWindow(QMainWindow):
                 yt._toggle_fullscreen_stage()
             return
         if self.isFullScreen():
-            # Thoát fullscreen — khôi phục đúng trạng thái Maximized nếu trước đó đang phóng to cửa sổ
+            # Thoát fullscreen — khôi phục đúng trạng thái Maximized và video_mode trước khi vào fullscreen
             if getattr(self, "_pre_fs_was_maximized", False):
                 self.showMaximized()
             else:
                 self.showNormal()
-            self.sidebar.show()
-            self.update_video_location("large")
+            restore_mode = getattr(self, "_pre_fs_video_mode", None)
+            if restore_mode not in ("mini", "normal", "large"):
+                restore_mode = "large"
+            if restore_mode == "normal":
+                self.manage_video_state("normal")
+            else:
+                self.update_video_location(restore_mode)
             self.playback_bar.show()
             if hasattr(self, "ai_progress_bar") and self.ai_progress_bar._state != "idle":
-                self.ai_progress_bar.show()
+                self.ai_progress_bar.reveal_overlay(animate=True)
             self.setCursor(Qt.ArrowCursor)
             self.playback_bar.update_fullscreen_icon(False)
             self.mouse_hide_timer.stop()
         else:
             # Vào fullscreen
             self._pre_fs_was_maximized = bool(self.isMaximized())
+            self._pre_fs_video_mode = getattr(self, "video_mode", "mini")
+            if not getattr(self, "_nav_pinned", False) and getattr(self, "_nav_expanded", False):
+                self._stop_nav_hover_timers()
+                self._set_nav_hover_expanded(False, animate=False)
             self.update_video_location("large")
-            self.sidebar.hide()
             self.showFullScreen()
             self.playback_bar.show()
+            if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
+                self.ai_progress_bar.sync_overlay_geometry()
             self.setCursor(Qt.ArrowCursor)
             self.playback_bar.update_fullscreen_icon(True)
             self.mouse_hide_timer.start(3000)
@@ -2965,10 +3214,13 @@ class MainWindow(QMainWindow):
         if self.playback_bar.isHidden():
             self.playback_bar.show()
             if hasattr(self, "ai_progress_bar") and self.ai_progress_bar._state != "idle":
-                self.ai_progress_bar.show()
+                self.ai_progress_bar.resume_with_controls(animate=True)
             self.setCursor(Qt.CursorShape.ArrowCursor)
             
             # [SỬA] Gọi hàm đồng bộ thay vì set cứng
+            self.sync_subtitle_margin()
+        elif hasattr(self, "ai_progress_bar") and self.ai_progress_bar._hidden_by_controls and self.ai_progress_bar._state != "idle":
+            self.ai_progress_bar.resume_with_controls(animate=True)
             self.sync_subtitle_margin()
 
     def hide_controls(self):
@@ -2982,16 +3234,19 @@ class MainWindow(QMainWindow):
             return
         if self.playback_bar.underMouse():
             return
+        if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible() and self.ai_progress_bar.underMouse():
+            return
         if any(popup.isVisible() for popup in (
             self.vol_popup, self.subsettings_panel, self.playback_bar.info_popup,
         )) or (hasattr(self, 'audio_effects') and self.audio_effects.panel.isVisible()) or self.playback_bar.time_slider.isSliderDown():
             return
         if any(button.isDown() for button in self.playback_bar.findChildren(QPushButton)):
             return
-            
+
+        # Suspend floating AI capsule BEFORE hiding playback_bar to avoid 1-frame jump to bottom edge
+        if hasattr(self, "ai_progress_bar"):
+            self.ai_progress_bar.suspend_for_controls_hide()
         self.playback_bar.hide()
-        if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
-            self.ai_progress_bar.hide()
         self.setCursor(Qt.CursorShape.BlankCursor)
         self.mouse_hide_timer.stop() 
         
@@ -3016,12 +3271,14 @@ class MainWindow(QMainWindow):
 
         # --- CÁC TRƯỜNG HỢP CÒN LẠI (Home, Library, hoặc For You nhưng mode Large/Full) ---
         if self.playback_bar.isVisible():
-            # Neo sát ngay phía trên thanh PlaybackBar (110px client-area) + chừa chỗ nếu thanh tiến trình AI (30px) đang hiện
-            extra_ai = (
-                self.ai_progress_bar.height()
-                if (hasattr(self, 'ai_progress_bar') and self.ai_progress_bar.isVisible())
-                else 0
+            # Neo sát ngay phía trên thanh PlaybackBar (110px client-area) + chừa chỗ nếu lớp nổi AI (30px) đang hiện
+            bar = getattr(self, 'ai_progress_bar', None)
+            ai_active = (
+                bar.is_effectively_visible()
+                if (bar is not None and hasattr(bar, 'is_effectively_visible'))
+                else bool(bar is not None and bar.isVisible())
             )
+            extra_ai = bar.height() if ai_active else 0
             target_margin = 114 + extra_ai
         else:
             # Chế độ Fullscreen / ẩn thanh điều khiển: hạ sát mép dưới chuẩn rạp chiếu
@@ -3221,24 +3478,34 @@ class MainWindow(QMainWindow):
         self.config["mode"] = mode.value
         self.save_config()
 
+    def _schedule_config_save(self, delay_ms: int = 160):
+        timer = getattr(self, "_config_save_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self.save_config)
+            self._config_save_timer = timer
+        timer.start(max(0, int(delay_ms)))
+
     def _on_outline_changed(self, enabled, width, color):
-        # apply to layer and save each field
+        self.config["outline_enabled"] = enabled
+        self.config["outline_width"] = width
+        self.config["outline_color"] = color
         self.sub_layer.apply_style(
             outline_enabled=enabled,
             outline_width=width,
-            outline_color=color
+            outline_color=color,
         )
-        self._save_setting("outline_enabled", enabled)
-        self._save_setting("outline_width", width)
-        self._save_setting("outline_color", color)
+        self._schedule_config_save()
 
     def _on_shadow_changed(self, enabled, alpha):
+        self.config["shadow_enabled"] = enabled
+        self.config["shadow_alpha"] = alpha
         self.sub_layer.apply_style(
             shadow_enabled=enabled,
-            shadow_alpha=alpha
+            shadow_alpha=alpha,
         )
-        self._save_setting("shadow_enabled", enabled)
-        self._save_setting("shadow_alpha", alpha)
+        self._schedule_config_save()
 
     def _save_setting(self, key, value):
         # 1. Lưu vào biến config
@@ -3265,8 +3532,11 @@ class MainWindow(QMainWindow):
         elif key == "lock_position":
             pass
         
-        # 3. Ghi ra file
-        self.save_config()
+        # 3. Ghi ra file (debounce nhẹ cho slider kéo liên tục, ghi ngay cho nút rời rạc)
+        if key in ("font_size", "bg_opacity", "outline_width", "shadow_alpha"):
+            self._schedule_config_save()
+        else:
+            self.save_config()
 
     def set_fade_enabled(self, enabled: bool):
         # 1. Gọi trực tiếp vào sub_layer
@@ -3401,11 +3671,7 @@ class MainWindow(QMainWindow):
             return
         if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
             return
-        fw = QApplication.focusWidget()
-        if fw is not None and (
-            fw.__class__.__name__ in ("QLineEdit", "QTextEdit", "QPlainTextEdit", "QSpinBox", "QDoubleSpinBox")
-            or (fw.__class__.__name__ == "QComboBox" and getattr(fw, "isEditable", lambda: False)())
-        ):
+        if self._is_text_input_focused():
             return
         cur = bool(getattr(getattr(self, "sub_layer", None), "phonetic_enabled", False))
         new_flag = not cur
@@ -3578,6 +3844,9 @@ class MainWindow(QMainWindow):
         
         # 4. Dọn dẹp danh sách quản lý
         self.grid_widgets.clear()
+        self._home_cards_order = []
+        if hasattr(self, 'home_page') and hasattr(self.home_page, '_home_empty_label'):
+            self.home_page._home_empty_label = None
         if hasattr(self, 'card_map'):
             self.card_map.clear()
             
@@ -3775,59 +4044,14 @@ class MainWindow(QMainWindow):
     #Logic tìm kiếm 
     def filter_grid(self, text):
         """Lọc video và xếp lại Grid dựa trên trang hiện tại"""
-        search_text = text.lower().strip()
-        
-        # 1. Lấy trang đang hiển thị
         current_page = self.content_stack.currentWidget()
-        if not current_page: return
+        if not current_page:
+            return
         virtual = getattr(current_page, '_library_grid_view', None)
         if virtual is not None:
             virtual.filter(text)
             return
-
-        # 2. Thu thập các card hiện có trong grid của trang đó
-        visible_cards = []
-        layout = current_page.grid_layout
-        
-        # Duyệt qua tất cả các item trong layout để lấy widget (card)
-        for i in range(layout.count()):
-            widget = layout.itemAt(i).widget()
-            if not widget: continue
-            
-            # Giả sử media_item lưu title, hoặc bác dùng widget.metadata.title tùy code bác
-            title = ""
-            if hasattr(widget, 'media_item'): title = widget.media_item.title.lower()
-            elif hasattr(widget, 'metadata'): title = widget.metadata.title.lower()
-
-            if search_text in title:
-                widget.show()
-                visible_cards.append(widget)
-            else:
-                widget.hide()
-        
-        # 3. Xếp lại vị trí (Reflow)
-        if not visible_cards: return
-
-        current_page.grid_container.setUpdatesEnabled(False)
-        
-        # Tính toán cột dựa trên trang hiện tại
-        v_width = current_page.scroll_area.viewport().width()
-        if v_width < 100: v_width = self.width() - 250
-        
-        cols = max(1, v_width // 230)
-        
-        # Xếp lại và reset stretch
-        for c in range(layout.columnCount()):
-            layout.setColumnStretch(c, 0)
-
-        for i, card in enumerate(visible_cards):
-            row, col = divmod(i, cols)
-            layout.addWidget(card, row, col)
-            
-        for c in range(cols):
-            layout.setColumnStretch(c, 1)
-
-        current_page.grid_container.setUpdatesEnabled(True)
+        self._apply_home_grid_view(query_text=text)
      
     #vị trí
     def update_video_location(self, mode="mini"):
@@ -3941,6 +4165,8 @@ class MainWindow(QMainWindow):
             # Luôn đảm bảo video hiện (hoặc Hi-Fi Audio Stage nếu là file thuần âm thanh ở chế độ Large)
             self.video_display.raise_()
             self._sync_audio_hifi_stage()
+            if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
+                self.ai_progress_bar.sync_overlay_geometry(restack=True)
 
         except Exception as e:
             print(f"Lỗi update video: {e}")
@@ -3958,14 +4184,20 @@ class MainWindow(QMainWindow):
             bar_placeholder = self.playback_bar.video_mini_placeholder
 
         self.video_mode = target_mode
-            
-        # Hàm nội bộ để hiển thị cuối cùng (giữ nguyên logic của bác)
+        state_gen = int(getattr(self, "_video_state_gen", 0)) + 1
+        self._video_state_gen = state_gen
+
+        # Hàm nội bộ để hiển thị cuối cùng (chặn timer cũ khi đổi tab nhanh; không chớp sub ở mini mode)
         def final_show():
+            if getattr(self, "_video_state_gen", 0) != state_gen:
+                return
             vid.setVisible(True)
             vid.raise_()
-            if sub:
+            if sub and getattr(self, "video_mode", "mini") != "mini":
                 sub.show()
                 sub.raise_()
+            if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
+                self.ai_progress_bar.sync_overlay_geometry(restack=True)
 
         # =============================================================
         # TRƯỜNG HỢP 1: FOR YOU (Giữ nguyên logic FIX MẤT HÌNH)
@@ -4003,7 +4235,12 @@ class MainWindow(QMainWindow):
                 sub._rel_x_offset = 0
                 sub._rel_y_from_bottom = 0
                 sub.enable_render = True
-                QTimer.singleShot(310, sub.show)
+                QTimer.singleShot(
+                    310,
+                    lambda g=state_gen: sub.show()
+                    if (getattr(self, "_video_state_gen", 0) == g and getattr(self, "video_mode", "") == "normal")
+                    else None,
+                )
 
             self.video_mode = "normal"
             QTimer.singleShot(250, final_show)
@@ -4094,6 +4331,8 @@ class MainWindow(QMainWindow):
             if index != 7 and getattr(self, "_workspace_mode", "both") != "online" and not self.isFullScreen():
                 if hasattr(self, "playback_bar") and self.playback_bar.isHidden():
                     self.playback_bar.show()
+                if hasattr(self, "ai_progress_bar") and self.ai_progress_bar._state != "idle":
+                    self.ai_progress_bar.resume_with_controls(animate=False)
                 if index in (0, 2) and hasattr(self, "top_toolbar_container") and self.top_toolbar_container.isHidden():
                     self.top_toolbar_container.show()
             return
@@ -4143,6 +4382,7 @@ class MainWindow(QMainWindow):
                         self.sidebar_container.hide()
                     else:
                         self.sidebar_container.show()
+                    self._sync_sidebar_geometry()
                 if hasattr(self, 'grid_main_page') and self.grid_main_page.layout() is not None:
                     if index == 7:
                         self.grid_main_page.layout().setContentsMargins(0, 0, 0, 0)
@@ -4154,11 +4394,13 @@ class MainWindow(QMainWindow):
                     else:
                         self.playback_bar.show()
                 if hasattr(self, 'ai_progress_bar') and self.ai_progress_bar._state != 'idle':
-                    self.ai_progress_bar.show()
+                    self.ai_progress_bar.reveal_overlay(animate=False)
             else:
-                if self._normal_geometry is not None:
+                if prev_index == 1 and self._normal_geometry is not None:
                     self.setWindowState(self._normal_window_state)
                     self.setGeometry(self._normal_geometry)
+                    self._normal_geometry = None
+                    self._normal_window_state = None
                 # Chỉ hiện thanh mở thư mục & tìm kiếm chung tại Trang chủ (0) và Thư viện (2)
                 if index in (0, 2):
                     self.top_toolbar_container.show()
@@ -4169,6 +4411,7 @@ class MainWindow(QMainWindow):
                         self.sidebar_container.hide()
                     else:
                         self.sidebar_container.show()
+                    self._sync_sidebar_geometry()
                 if hasattr(self, 'grid_main_page') and self.grid_main_page.layout() is not None:
                     if index == 7:
                         self.grid_main_page.layout().setContentsMargins(0, 0, 0, 0)
@@ -4180,7 +4423,15 @@ class MainWindow(QMainWindow):
                     else:
                         self.playback_bar.show()
                 if hasattr(self, 'ai_progress_bar') and self.ai_progress_bar._state != 'idle':
-                    self.ai_progress_bar.show()
+                    self.ai_progress_bar.reveal_overlay(animate=False)
+
+            if not getattr(self, "_nav_pinned", False):
+                self._stop_nav_hover_timers()
+                if index == 7:
+                    self._set_nav_hover_expanded(False, animate=False)
+                elif getattr(self, "_nav_expanded", False):
+                    self._nav_hover_suppressed = True
+                    self._set_nav_hover_expanded(False, animate=True)
 
             # 2. Chuyển trang
             self.content_stack.setCurrentIndex(index)
@@ -4198,14 +4449,15 @@ class MainWindow(QMainWindow):
                 elif index == 6: self.content_ctrl.switch_to_history()
                 elif index == 7: self.content_ctrl.switch_to_youtube_online()
 
-            # 4. Cập nhật vị trí video & sub
-            if index == 1:
-                self.manage_video_state("normal")
-            else:
-                self.manage_video_state("mini")
+            # 4. Cập nhật vị trí video & sub (chỉ gọi nếu content_ctrl chưa đặt mode tương ứng)
+            desired_mode = "normal" if index == 1 else "mini"
+            if getattr(self, "video_mode", None) != desired_mode:
+                self.manage_video_state(desired_mode)
         finally:
             if atomic_yt_switch:
                 self.setUpdatesEnabled(True)
+            if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
+                QTimer.singleShot(0, self.ai_progress_bar.sync_overlay_geometry)
             
     
     def sync_to_foryou(self, media_item):
@@ -4493,27 +4745,182 @@ class MainWindow(QMainWindow):
             else:
                 self.app_controller.current_index = 0
     
-    def toggle_nav_animation(self):
-        """Reverse one owned animation from its current width on rapid clicks."""
-        current_width = self.sidebar_container.width()
-        self._nav_expanded = not getattr(self, "_nav_expanded", True)
-        end_width = 160 if self._nav_expanded else 70
-        if self._nav_expanded:
-            self.sidebar.set_full_mode()
-            self.brand_label.show()
-        else:
-            self.sidebar.set_mini_mode()
-            self.brand_label.hide()
+    def _sync_sidebar_geometry(self, *, restack: bool = True):
+        """Keep the floating sidebar aligned flush at x=0, spanning browser_widget's exact height."""
+        bw = getattr(self, "browser_widget", None)
+        sc = getattr(self, "sidebar_container", None)
+        if bw is None or sc is None:
+            return
+        slot = getattr(self, "_sidebar_rail_slot", None)
+        if slot is not None:
+            want_slot = not sc.isHidden()
+            if slot.isHidden() == want_slot:
+                slot.setVisible(want_slot)
+        h = bw.height()
+        if h <= 0:
+            return
+        w = sc.width() if sc.width() > 0 else (160 if getattr(self, "_nav_expanded", False) else 70)
+        if sc.x() != 0 or sc.y() != 0 or sc.height() != h:
+            sc.setGeometry(0, 0, w, h)
+        if restack and not sc.isHidden():
+            sc.raise_()
+
+    def _is_cursor_over_sidebar(self) -> bool:
+        sc = getattr(self, "sidebar_container", None)
+        if sc is None or not sc.isVisible():
+            return False
+        local = sc.mapFromGlobal(QCursor.pos())
+        return sc.rect().contains(local)
+
+    def _stop_nav_hover_timers(self):
+        for attr in ("_nav_hover_open_timer", "_nav_hover_close_timer"):
+            tmr = getattr(self, attr, None)
+            if tmr is not None and tmr.isActive():
+                tmr.stop()
+
+    def _set_nav_overlay_visual(self, elevated: bool):
+        sc = getattr(self, "sidebar_container", None)
+        if sc is None:
+            return
+        want = bool(elevated and not getattr(self, "_nav_pinned", False))
+        if bool(sc.property("overlayExpanded")) != want:
+            sc.setProperty("overlayExpanded", want)
+            st = sc.style()
+            if st is not None:
+                st.unpolish(sc)
+                st.polish(sc)
+            sc.update()
+
+    def _update_nav_pin_visual(self, lang: str | None = None):
+        btn = getattr(self, "btn_menu", None)
+        if btn is None:
+            return
+        pinned = bool(getattr(self, "_nav_pinned", False))
+        if bool(btn.property("pinned")) != pinned:
+            btn.setProperty("pinned", pinned)
+            st = btn.style()
+            if st is not None:
+                st.unpolish(btn)
+                st.polish(btn)
+            btn.update()
+        from ui.i18n import tr_pair
+        tip = (
+            tr_pair("Bỏ ghim thanh bên (tự thu gọn)", "Unpin sidebar (auto-collapse)", lang)
+            if pinned
+            else tr_pair("Ghim mở cố định thanh bên", "Pin sidebar open", lang)
+        )
+        btn.setToolTip(tip)
+
+    def _ensure_nav_anim_group(self):
         if not hasattr(self, "anim_group"):
             self.anim_group = QParallelAnimationGroup(self)
-            self.anim_group.finished.connect(self.refresh_grid)
+            self.anim_group.finished.connect(self._on_nav_anim_finished)
             self.anim_menu = QPropertyAnimation(self.sidebar_container, b"minimumWidth")
             self.anim_menu_max = QPropertyAnimation(self.sidebar_container, b"maximumWidth")
+            self.anim_menu.valueChanged.connect(self._on_nav_anim_value_changed)
             for animation in (self.anim_menu, self.anim_menu_max):
                 animation.setDuration(200)
                 animation.setEasingCurve(QEasingCurve.Type.OutCubic)
                 self.anim_group.addAnimation(animation)
+
+    def _on_nav_anim_value_changed(self, value):
+        self._sync_sidebar_geometry(restack=False)
+        if getattr(self, "_nav_sync_slot_with_anim", False):
+            slot = getattr(self, "_sidebar_rail_slot", None)
+            if slot is not None:
+                slot.setFixedWidth(max(70, min(160, int(value))))
+
+    def _on_nav_anim_finished(self):
+        self._sync_sidebar_geometry()
+        if getattr(self, "_nav_sync_slot_with_anim", False):
+            slot = getattr(self, "_sidebar_rail_slot", None)
+            if slot is not None:
+                slot.setFixedWidth(160 if getattr(self, "_nav_pinned", False) else 70)
+            self._nav_sync_slot_with_anim = False
+            self.refresh_grid()
+
+    def _on_nav_hover_open_timeout(self):
+        if (
+            not getattr(self, "_nav_pinned", False)
+            and not getattr(self, "_nav_hover_suppressed", False)
+            and self._is_cursor_over_sidebar()
+        ):
+            self._set_nav_hover_expanded(True, animate=True)
+
+    def _on_nav_hover_close_timeout(self):
+        if not getattr(self, "_nav_pinned", False) and not self._is_cursor_over_sidebar():
+            self._set_nav_hover_expanded(False, animate=True)
+
+    def _set_nav_hover_expanded(self, expanded: bool, *, animate: bool = True):
+        """Expand/collapse sidebar as a floating overlay (slot stays 70px — zero grid/video shift)."""
+        if getattr(self, "_nav_pinned", False):
+            return
+        want = bool(expanded)
+        slot = getattr(self, "_sidebar_rail_slot", None)
+        if slot is not None and slot.width() != 70:
+            slot.setFixedWidth(70)
+        end_width = 160 if want else 70
+        self._nav_expanded = want
+        self._nav_sync_slot_with_anim = False
+        self._set_nav_overlay_visual(want)
+        if want:
+            self.sidebar.set_full_mode()
+            self.brand_label.show()
+            if hasattr(self, "_brand_divider"):
+                self._brand_divider.hide()
+            self.sidebar_container.raise_()
+        else:
+            self.sidebar.set_mini_mode()
+            self.brand_label.hide()
+            if hasattr(self, "_brand_divider"):
+                self._brand_divider.show()
+        self._ensure_nav_anim_group()
         self.anim_group.stop()
+        current_width = self.sidebar_container.width()
+        if not animate or not self.isVisible() or current_width == end_width:
+            self.sidebar_container.setMinimumWidth(end_width)
+            self.sidebar_container.setMaximumWidth(end_width)
+            self._sync_sidebar_geometry()
+            return
+        for animation in (self.anim_menu, self.anim_menu_max):
+            animation.setStartValue(current_width)
+            animation.setEndValue(end_width)
+        self.anim_group.start()
+
+    def toggle_nav_animation(self):
+        """Toggle pinned open (160px) vs auto-collapse slim rail (70px); reverse one owned animation cleanly."""
+        self._stop_nav_hover_timers()
+        current_width = self.sidebar_container.width()
+        self._nav_pinned = not getattr(self, "_nav_pinned", False)
+        self._nav_expanded = bool(self._nav_pinned)
+        end_width = 160 if self._nav_pinned else 70
+        self._set_nav_overlay_visual(False)
+        self._update_nav_pin_visual()
+        if self._nav_pinned:
+            self._nav_hover_suppressed = False
+            self.sidebar.set_full_mode()
+            self.brand_label.show()
+            if hasattr(self, "_brand_divider"):
+                self._brand_divider.hide()
+        else:
+            self._nav_hover_suppressed = self._is_cursor_over_sidebar()
+            self.sidebar.set_mini_mode()
+            self.brand_label.hide()
+            if hasattr(self, "_brand_divider"):
+                self._brand_divider.show()
+        self._ensure_nav_anim_group()
+        self.anim_group.stop()
+        if current_width == end_width:
+            self.sidebar_container.setMinimumWidth(end_width)
+            self.sidebar_container.setMaximumWidth(end_width)
+            slot = getattr(self, "_sidebar_rail_slot", None)
+            if slot is not None:
+                slot.setFixedWidth(end_width)
+            self._nav_sync_slot_with_anim = False
+            self._sync_sidebar_geometry()
+            self.refresh_grid()
+            return
+        self._nav_sync_slot_with_anim = True
         for animation in (self.anim_menu, self.anim_menu_max):
             animation.setStartValue(current_width)
             animation.setEndValue(end_width)
@@ -4585,9 +4992,9 @@ class MainWindow(QMainWindow):
         # 3. TÍNH TOÁN VỊ TRÍ
         from PySide6.QtGui import QGuiApplication
         screen_geo = QGuiApplication.primaryScreen().availableGeometry()
-        w, h = 420, 64
+        w, h = 428, 76
         new_x = screen_geo.x() + (screen_geo.width() - w) // 2
-        new_y = screen_geo.y() + 10 
+        new_y = screen_geo.y() + 6 
 
         # 4. SETUP VIÊN THUỐC (Vì nó đã là Window độc lập từ __init__)
         self.mini_player.setGeometry(new_x, new_y, w, h)
@@ -4630,9 +5037,11 @@ class MainWindow(QMainWindow):
         # 3. HIỆN UI NỀN
         self.central_widget.show()
         if hasattr(self, 'content_stack'): self.content_stack.show()
-        if hasattr(self, 'playback_bar'): self.playback_bar.show()
-        if hasattr(self, 'ai_progress_bar') and self.ai_progress_bar._state != 'idle':
-            self.ai_progress_bar.show()
+        if hasattr(self, 'playback_bar'):
+            if self._is_on_youtube_online_tab() or getattr(self, "_workspace_mode", "both") == "online":
+                self.playback_bar.hide()
+            else:
+                self.playback_bar.show()
         
         is_foryou = getattr(self, 'current_page', '') == 'for_you'
         cur_idx = self.content_stack.currentIndex() if hasattr(self, 'content_stack') else 0
@@ -4655,9 +5064,15 @@ class MainWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
-        
+        self.is_mini_mode = False
+        # Re-bind owned Tool capsule to MainWindow's freshly recreated native Win32 HWND
+        if hasattr(self, 'ai_progress_bar') and self.ai_progress_bar is not None:
+            self.ai_progress_bar.attach_overlay_anchor(self.central_widget, self.playback_bar)
+            if self.ai_progress_bar._state != 'idle' and not self.ai_progress_bar._hidden_by_controls:
+                self.ai_progress_bar.reveal_overlay(animate=False)
+
         QApplication.processEvents()
-        
+
         # 6. KÍCH HOẠT HIỆN SUB (Dùng delay y hệt manage_video_state)
         if sub:
             if getattr(self, 'video_mode', 'normal') != 'mini':
@@ -4666,8 +5081,6 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(100, lambda: self._show_sub_safe(sub))
             else:
                 sub.hide()
-
-        self.is_mini_mode = False
     def _show_sub_safe(self, sub):
         # Kiểm tra lại một lần nữa để tránh trường hợp người dùng click 
         # chuyển mode cực nhanh trong lúc Timer đang đợi
@@ -4730,10 +5143,14 @@ class MainWindow(QMainWindow):
 
         # Kiểm tra bài hát hiện tại
         if not (hasattr(self, 'app_controller') and getattr(self.app_controller, 'current_media_item', None)):
+            from ui.i18n import tr_pair
             QMessageBox.warning(
-                self, 
-                "Cảnh báo", 
-                "⚠️ Chưa có bài hát nào được chọn! Vui lòng chọn một bài hát trước khi mở công cụ phụ đề."
+                self,
+                tr_pair("Cảnh báo", "Warning"),
+                tr_pair(
+                    "⚠️ Chưa có bài hát nào được chọn! Vui lòng chọn một bài hát trước khi mở công cụ phụ đề.",
+                    "⚠️ No track selected! Please select a track before opening Subtitle Tools.",
+                ),
             )
             return
 
@@ -4741,19 +5158,55 @@ class MainWindow(QMainWindow):
         media_id = getattr(item, 'id', '')
 
         if not media_id:
+            from ui.i18n import tr_pair
             QMessageBox.warning(
-                self, 
-                "Cảnh báo", 
-                "⚠️ Không tìm thấy thông tin (ID) của bài hát hiện tại!"
+                self,
+                tr_pair("Cảnh báo", "Warning"),
+                tr_pair(
+                    "⚠️ Không tìm thấy thông tin (ID) của bài hát hiện tại!",
+                    "⚠️ Could not find metadata ID for the current track!",
+                ),
             )
             return
 
-        # Gọi Dialog gốc
-        dialog = SubtitleToolsDialog(parent=self)
-        
-        # Nạp dữ liệu chuẩn JSON/ASS qua Manager
-        if dialog.load_from_media_file(media_id):
-            dialog.exec()
+        # Tái sử dụng cửa sổ đang ẩn qua nút "Về app" nếu cùng bài hát (giữ trọn bản sửa chưa lưu)
+        cached_dlg = getattr(self, "_hidden_subtitle_tools_dialog", None)
+        dialog = None
+        reused = False
+        if cached_dlg is not None:
+            try:
+                if getattr(cached_dlg, "media_id", None) == media_id:
+                    dialog = cached_dlg
+                    reused = True
+                else:
+                    if hasattr(cached_dlg, "_cancel_editor_workers"):
+                        cached_dlg._cancel_editor_workers()
+                    if hasattr(cached_dlg, "_disconnect_player_signals"):
+                        cached_dlg._disconnect_player_signals()
+                    cached_dlg.close()
+                    cached_dlg.deleteLater()
+            except RuntimeError:
+                pass
+            self._hidden_subtitle_tools_dialog = None
+
+        if dialog is None:
+            dialog = SubtitleToolsDialog(parent=self)
+            if getattr(dialog, "_loaded_media_id", None) != media_id:
+                dialog.load_from_media_file(media_id)
+
+        dialog._hidden_for_return = False
+        if reused and hasattr(dialog, "_on_tab_changed"):
+            dialog._on_tab_changed(dialog.tabs.currentIndex())
+        dialog.exec()
+
+        if getattr(dialog, "_hidden_for_return", False):
+            self._hidden_subtitle_tools_dialog = dialog
         else:
-            # Trường hợp bài hát chưa có file phụ đề nào sẵn có
-            dialog.exec()
+            if hasattr(dialog, "_cancel_editor_workers"):
+                dialog._cancel_editor_workers()
+            if hasattr(dialog, "_disconnect_player_signals"):
+                dialog._disconnect_player_signals()
+            try:
+                dialog.deleteLater()
+            except RuntimeError:
+                pass

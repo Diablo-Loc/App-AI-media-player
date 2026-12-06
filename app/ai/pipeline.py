@@ -153,7 +153,7 @@ def run_ai_pipeline(
 
     # Mặc định là Local, không tốn tiền, không cần mạng
     online_provider = settings.value("online_provider", "Local Default")
-    api_key = settings.value("api_key", "").strip()
+    api_key = str(settings.value("api_key", "") or "").strip()
     # ----------------------------------------------
 
     input_path = Path(input_path)
@@ -389,255 +389,271 @@ def run_ai_pipeline(
             _check_cancel(cancel_cb)
 
             model = None
+            coverage = {}
             try:
-                has_cuda = False
-                try: has_cuda = torch.cuda.is_available()
-                except AttributeError: has_cuda = False
+                try:
+                    has_cuda = False
+                    try: has_cuda = torch.cuda.is_available()
+                    except AttributeError: has_cuda = False
 
-                actual_device = "cuda" if saved_device == "cuda" and has_cuda else "cpu"
-                compute_type = "float16" if actual_device == "cuda" else "int8"
+                    actual_device = "cuda" if saved_device == "cuda" and has_cuda else "cpu"
+                    compute_type = "float16" if actual_device == "cuda" else "int8"
 
-                if device_policy == "cpu":
-                    raise RuntimeError("Force CPU")
+                    if device_policy == "cpu":
+                        raise RuntimeError("Force CPU")
 
-                # Trường hợp 1: Có file offline local -> Khóa mạng, chạy offline hoàn toàn
-                if os.path.exists(local_model_path) and os.path.exists(os.path.join(local_model_path, "model.bin")):
-                    print(f"⚡ Đang chạy Model từ nguồn Local tuyệt đối: {local_model_path}")
-                    model = WhisperModel(
-                        local_model_path,
-                        device=actual_device,
-                        compute_type=compute_type,
-                        local_files_only=True
-                    )
-                else:
-                    # Trường hợp 2: Local trống -> Mở xích mạng tạm thời để tải tự động hoặc đọc cache hệ thống
-                    print(f"🌐 Sẵn sàng đồng bộ trực tuyến cho model: {saved_model}")
-                    os.environ["HF_HUB_OFFLINE"] = "0" # Mở khóa mạng
+                    # Trường hợp 1: Có file offline local -> Khóa mạng, chạy offline hoàn toàn
+                    if os.path.exists(local_model_path) and os.path.exists(os.path.join(local_model_path, "model.bin")):
+                        print(f"⚡ Đang chạy Model từ nguồn Local tuyệt đối: {local_model_path}")
+                        model = WhisperModel(
+                            local_model_path,
+                            device=actual_device,
+                            compute_type=compute_type,
+                            local_files_only=True
+                        )
+                    else:
+                        # Trường hợp 2: Local trống -> Mở xích mạng tạm thời để tải tự động hoặc đọc cache hệ thống
+                        print(f"🌐 Sẵn sàng đồng bộ trực tuyến cho model: {saved_model}")
+                        os.environ["HF_HUB_OFFLINE"] = "0" # Mở khóa mạng
+                        os.environ["TRANSFORMERS_OFFLINE"] = "0"
+
+                        model = WhisperModel(
+                            saved_model,
+                            device=actual_device,
+                            compute_type=compute_type,
+                            local_files_only=False
+                        )
+
+                except Exception as e:
+                    print(f"⚠️ Luồng chính lỗi, kích hoạt Fallback CPU cứu vãn: {e}")
+
+                    # Mở khóa mạng tối đa để chế độ CPU có thể tự kết nối tải file cứu app
+                    os.environ["HF_HUB_OFFLINE"] = "0"
                     os.environ["TRANSFORMERS_OFFLINE"] = "0"
 
-                    model = WhisperModel(
-                        saved_model,
-                        device=actual_device,
-                        compute_type=compute_type,
-                        local_files_only=False
-                    )
+                    if os.path.exists(fallback_model_path) and os.path.exists(os.path.join(fallback_model_path, "model.bin")):
+                        model = WhisperModel(fallback_model_path, device="cpu", compute_type="int8", local_files_only=True)
+                    else:
+                        print("📡 Đang tải tự động model 'medium' từ Hugging Face về máy qua CPU...")
+                        model = WhisperModel("medium", device="cpu", compute_type="int8", local_files_only=False)
+                # ============================================================
+                # 3️⃣ TRANSCRIBE
+                # ============================================================
+                _report(progress_cb, 30, "📝 Nhận diện lời nói")
+                _check_cancel(cancel_cb)
 
-            except Exception as e:
-                print(f"⚠️ Luồng chính lỗi, kích hoạt Fallback CPU cứu vãn: {e}")
+                song_title = input_path.stem.replace("_", " ").replace("-", " ")
 
-                # Mở khóa mạng tối đa để chế độ CPU có thể tự kết nối tải file cứu app
-                os.environ["HF_HUB_OFFLINE"] = "0"
-                os.environ["TRANSFORMERS_OFFLINE"] = "0"
+                prompt_text = " .+"
 
-                if os.path.exists(fallback_model_path) and os.path.exists(os.path.join(fallback_model_path, "model.bin")):
-                    model = WhisperModel(fallback_model_path, device="cpu", compute_type="int8", local_files_only=True)
-                else:
-                    print("📡 Đang tải tự động model 'medium' từ Hugging Face về máy qua CPU...")
-                    model = WhisperModel("medium", device="cpu", compute_type="int8", local_files_only=False)
-            # ============================================================
-            # 3️⃣ TRANSCRIBE
-            # ============================================================
-            _report(progress_cb, 30, "📝 Nhận diện lời nói")
-            _check_cancel(cancel_cb)
-
-            song_title = input_path.stem.replace("_", " ").replace("-", " ")
-
-            prompt_text = " .+"
-
-            try:
-                # Truyền file temp_wav_path vào
-                if dialogue:
-                    from pipeline.dialogue import transcription_options
-                    segments_generator, info = model.transcribe(
-                        str(temp_wav_path), **transcription_options())
-                else:
-                    segments_generator, info = model.transcribe(
-                        str(temp_wav_path),
-                        language=None,
-                        word_timestamps=True,
-                        condition_on_previous_text=False,
-                        beam_size=3,
-                        temperature=0.0,
-                        vad_filter=False,
-                        vad_parameters=dict(min_silence_duration_ms=1000),
-                        initial_prompt= prompt_text
-                    )
-                detected_lang = info.language
-                print(f"📡 Ngôn ngữ phát hiện: {detected_lang} ({info.language_probability*100:.1f}%)")
-                _report(progress_cb, 30, f"📝 Nhận diện lời ({detected_lang.upper()})...")
-                segments_list = _consume_segments_with_progress(
-                    segments_generator, wav_duration, progress_cb, cancel_cb
-                )
-                language_probability = getattr(info, "language_probability", 0.0)
-
-            except Exception as e:
-                # Xử lý lỗi tràn VRAM
-                if "cuda" in str(e).lower():
-                    print("⚠️ Lỗi VRAM, thử lại bằng CPU...")
-                    _report(progress_cb, 26, "⚠️ Tràn VRAM, chuyển sang CPU...")
-                    del model
-                    torch.cuda.empty_cache()
-                    model = WhisperModel(fallback_model_path if os.path.isfile(os.path.join(fallback_model_path, "model.bin"))
-                                         else "medium", device="cpu", compute_type="int8")
-                    # Chạy lại với file temp
-                    from pipeline.lyric_accuracy import primary_options
+                try:
+                    # Truyền file temp_wav_path vào
                     if dialogue:
                         from pipeline.dialogue import transcription_options
-                        segments_generator, fallback_info = model.transcribe(
+                        segments_generator, info = model.transcribe(
                             str(temp_wav_path), **transcription_options())
                     else:
-                        segments_generator, fallback_info = model.transcribe(str(temp_wav_path), **primary_options())
+                        segments_generator, info = model.transcribe(
+                            str(temp_wav_path),
+                            language=None,
+                            word_timestamps=True,
+                            condition_on_previous_text=False,
+                            beam_size=3,
+                            temperature=0.0,
+                            vad_filter=False,
+                            vad_parameters=dict(min_silence_duration_ms=1000),
+                            initial_prompt= prompt_text
+                        )
+                    detected_lang = info.language
+                    print(f"📡 Ngôn ngữ phát hiện: {detected_lang} ({info.language_probability*100:.1f}%)")
+                    _report(progress_cb, 30, f"📝 Nhận diện lời ({detected_lang.upper()})...")
                     segments_list = _consume_segments_with_progress(
                         segments_generator, wav_duration, progress_cb, cancel_cb
                     )
-                    detected_lang = fallback_info.language
-                    language_probability = getattr(fallback_info, "language_probability", 0.0)
-                else:
-                    raise e
+                    language_probability = getattr(info, "language_probability", 0.0)
 
-            # Independent first-window sanity check. The full-song primary decode
-            # above is kept unchanged for normal songs; only a long instrumental
-            # intro can trigger filtering or a strongly justified language re-run.
-            intro_report = {}
-            if not dialogue:
-                _report(progress_cb, 52, "🛡 Kiểm tra đoạn đầu bài...")
-                segments_list, detected_lang, intro_report = audit_primary_intro(
-                    model,
-                    temp_wav_path,
-                    segments_list,
-                    detected_lang,
-                    language_probability,
-                    cancel_cb=cancel_cb,
-                    prefetched_probe=lrc_vad_probe,
-                )
-            if intro_report.get("removed"):
-                first_voice = intro_report.get("first_voice")
-                voice_note = f" (giọng đầu ~{first_voice:.2f}s)" if isinstance(first_voice, (int, float)) else ""
-                print(
-                    f"🛡 Intro guard: bỏ {len(intro_report['removed'])} đoạn ASR không được xác minh{voice_note}."
-                )
-            if intro_report.get("empty_intro_recovered"):
-                print(
-                    f"🛡 Intro guard: cứu được {intro_report.get('empty_intro_added', 0)} đoạn đầu bài bị bỏ sót "
-                    f"(giọng đầu ~{intro_report.get('empty_intro_first_voice')}s)."
-                )
-            if intro_report.get("language_rerun"):
-                print(
-                    "🌐 Kiểm tra lại ngôn ngữ từ đoạn có giọng: "
-                    f"{intro_report.get('language_before')} → {intro_report.get('language_after')}."
-                )
-            if intro_report.get("error"):
-                print(f"⚠️ Bỏ qua kiểm tra intro, giữ nguyên ASR chính: {intro_report['error']}")
-            if intro_report.get("language_probe_error"):
-                print(
-                    "⚠️ Không kiểm tra lại được ngôn ngữ intro; giữ nguyên ASR chính: "
-                    f"{intro_report['language_probe_error']}"
-                )
-            if intro_report.get("language_rerun_rejected"):
-                print("⚠️ Bỏ kết quả nhận diện lại ngôn ngữ vì rỗng; giữ nguyên ASR chính.")
-            if intro_report.get("verification_error"):
-                print(
-                    "⚠️ Không xác minh được chữ ở intro; giữ nguyên các câu ASR thường: "
-                    f"{intro_report['verification_error']}"
-                )
+                except Exception as e:
+                    # Xử lý lỗi tràn VRAM
+                    if "cuda" in str(e).lower():
+                        print("⚠️ Lỗi VRAM, thử lại bằng CPU...")
+                        _report(progress_cb, 26, "⚠️ Tràn VRAM, chuyển sang CPU...")
+                        if model is not None:
+                            del model
+                            model = None
+                        gc.collect()
+                        if hasattr(torch, "cuda") and torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        has_local_fallback = os.path.isfile(os.path.join(fallback_model_path, "model.bin"))
+                        if not has_local_fallback:
+                            os.environ["HF_HUB_OFFLINE"] = "0"
+                            os.environ["TRANSFORMERS_OFFLINE"] = "0"
+                        model = WhisperModel(
+                            fallback_model_path if has_local_fallback else "medium",
+                            device="cpu",
+                            compute_type="int8",
+                            local_files_only=has_local_fallback,
+                        )
+                        # Chạy lại với file temp
+                        from pipeline.lyric_accuracy import primary_options
+                        if dialogue:
+                            from pipeline.dialogue import transcription_options
+                            segments_generator, fallback_info = model.transcribe(
+                                str(temp_wav_path), **transcription_options())
+                        else:
+                            segments_generator, fallback_info = model.transcribe(str(temp_wav_path), **primary_options())
+                        segments_list = _consume_segments_with_progress(
+                            segments_generator, wav_duration, progress_cb, cancel_cb
+                        )
+                        detected_lang = fallback_info.language
+                        language_probability = getattr(fallback_info, "language_probability", 0.0)
+                    else:
+                        raise e
 
-            _check_cancel(cancel_cb)
-
-            # ============================================================
-            # 4️⃣ PRE-PROCESSING (XỬ LÝ THÔNG MINH AN TOÀN)
-            # ============================================================
-            _report(progress_cb, 50, f"🧹 Làm sạch dữ liệu ({detected_lang})")
-
-            raw_segments = []
-            for s in segments_list:
-                if dialogue:
-                    processed_text = s.text.strip()
-                elif s.words:
-                    processed_text = universal_text_reconstruct(s.words, s.text)
-                else:
-                    processed_text = s.text.strip()
-
-                if not processed_text: continue
-
-                words_data = []
-                if s.words:
-                    words_data = [{"start": w.start, "end": w.end, "word": w.word} for w in s.words]
-
-                raw_segments.append({
-                    "start": s.start,
-                    "end": s.end,
-                    "text": processed_text,
-                    "words": words_data,
-                })
-
-            from pipeline.word_karaoke import collect_fa_word_pool, collect_whisper_word_pool
-            word_pool_for_karaoke = collect_whisper_word_pool(raw_segments)
-
-            # ============================================================
-            # 5️⃣ REFINE SEGMENTS & EXPORT RAW
-            # ============================================================
-            _report(progress_cb, 55, "✂️ Căn chỉnh subtitle")
-            _check_cancel(cancel_cb)
-
-            is_cjk = detected_lang in LANG_CONFIG["cjk"]
-
-            if dialogue:
-                from pipeline.dialogue import refine_dialogue
-                final_segments = refine_dialogue(raw_segments, cjk=is_cjk)
-            else:
-                final_segments = refine_lyrics(
-                    raw_segments,
-                    max_chars=22 if is_cjk else 74,
-                    min_pause=0.54 if is_cjk else 0.6,
-                    start_offset=-0.2 if is_cjk else 0,
-                    end_padding=0.27 if is_cjk else 0.6,
-                    gap_threshold=0.6,
-                    memory_reset_t=3.0
-                )
-
-            try:
+                # Independent first-window sanity check. The full-song primary decode
+                # above is kept unchanged for normal songs; only a long instrumental
+                # intro can trigger filtering or a strongly justified language re-run.
+                intro_report = {}
                 if not dialogue:
-                    final_segments, coverage = repair_missing_subtitles(
-                        model, temp_wav_path, detected_lang, final_segments,
-                        dict(max_chars=22 if is_cjk else 74, min_pause=0.54 if is_cjk else 0.6,
-                             start_offset=-0.2 if is_cjk else 0, end_padding=0.27 if is_cjk else 0.6,
-                             gap_threshold=0.6, memory_reset_t=3.0),
-                        cancel_cb=cancel_cb, progress_cb=progress_cb, refine_fn=refine_lyrics,
-                        boundary_gap=0.0, boundary_tolerance=0.08,
-                        primary_segments=segments_list,
-                        prefetched_speech=intro_report.get("confirmed_speech"))
-                    print(f"🛠 Kiểm tra coverage: thêm {coverage.get('added_cues', 0)} dòng, "
-                          f"{len(coverage.get('attempts', []))} lượt nhận diện lại.")
-                    if coverage.get("unresolved_speech"):
-                        print(f"⚠️ Vùng có giọng nghi thiếu lời, cần kiểm tra: {coverage['unresolved_speech']}")
-                    if coverage.get("error"):
-                        print(f"⚠️ Nhận diện bổ sung gặp lỗi: {coverage['error']}")
-                    if coverage.get("verification_errors"):
-                        print(
-                            f"⚠️ Bỏ {len(coverage['verification_errors'])} kết quả recovery "
-                            "vì lượt xác minh độc lập bị lỗi."
-                        )
-                    from pipeline.lyric_timing import align_lyric_onsets
-                    _check_cancel(cancel_cb)
-                    _report(progress_cb, 58, "⏱ Căn mốc lời hát...")
-                    final_segments, timing_report = align_lyric_onsets(
-                        model, temp_wav_path, detected_lang, final_segments,
-                        cancel_cb=cancel_cb, progress_cb=progress_cb)
-                    if timing_report.get("word_candidates"):
-                        word_pool_for_karaoke = collect_fa_word_pool(
-                            timing_report.get("word_candidates"),
-                            fallback_pool=word_pool_for_karaoke,
-                            cues=final_segments,
-                        )
-                    print(f"⏱ Căn mốc local: {timing_report['changed']} câu, "
-                          f"{timing_report['windows']} cửa sổ, {timing_report['seconds']:.2f}s.")
-                    if timing_report["errors"] or timing_report["capped"]:
-                        print("ℹ️ Căn mốc chưa hoàn tất; các câu còn lại giữ thời gian ASR cũ.")
-            except Exception as error:
+                    _report(progress_cb, 52, "🛡 Kiểm tra đoạn đầu bài...")
+                    segments_list, detected_lang, intro_report = audit_primary_intro(
+                        model,
+                        temp_wav_path,
+                        segments_list,
+                        detected_lang,
+                        language_probability,
+                        cancel_cb=cancel_cb,
+                        prefetched_probe=lrc_vad_probe,
+                    )
+                if intro_report.get("removed"):
+                    first_voice = intro_report.get("first_voice")
+                    voice_note = f" (giọng đầu ~{first_voice:.2f}s)" if isinstance(first_voice, (int, float)) else ""
+                    print(
+                        f"🛡 Intro guard: bỏ {len(intro_report['removed'])} đoạn ASR không được xác minh{voice_note}."
+                    )
+                if intro_report.get("empty_intro_recovered"):
+                    print(
+                        f"🛡 Intro guard: cứu được {intro_report.get('empty_intro_added', 0)} đoạn đầu bài bị bỏ sót "
+                        f"(giọng đầu ~{intro_report.get('empty_intro_first_voice')}s)."
+                    )
+                if intro_report.get("language_rerun"):
+                    print(
+                        "🌐 Kiểm tra lại ngôn ngữ từ đoạn có giọng: "
+                        f"{intro_report.get('language_before')} → {intro_report.get('language_after')}."
+                    )
+                if intro_report.get("error"):
+                    print(f"⚠️ Bỏ qua kiểm tra intro, giữ nguyên ASR chính: {intro_report['error']}")
+                if intro_report.get("language_probe_error"):
+                    print(
+                        "⚠️ Không kiểm tra lại được ngôn ngữ intro; giữ nguyên ASR chính: "
+                        f"{intro_report['language_probe_error']}"
+                    )
+                if intro_report.get("language_rerun_rejected"):
+                    print("⚠️ Bỏ kết quả nhận diện lại ngôn ngữ vì rỗng; giữ nguyên ASR chính.")
+                if intro_report.get("verification_error"):
+                    print(
+                        "⚠️ Không xác minh được chữ ở intro; giữ nguyên các câu ASR thường: "
+                        f"{intro_report['verification_error']}"
+                    )
+
                 _check_cancel(cancel_cb)
-                print(f"⚠️ Không kiểm tra được coverage bổ sung: {error}")
+
+                # ============================================================
+                # 4️⃣ PRE-PROCESSING (XỬ LÝ THÔNG MINH AN TOÀN)
+                # ============================================================
+                _report(progress_cb, 50, f"🧹 Làm sạch dữ liệu ({detected_lang})")
+
+                raw_segments = []
+                for s in segments_list:
+                    if dialogue:
+                        processed_text = s.text.strip()
+                    elif s.words:
+                        processed_text = universal_text_reconstruct(s.words, s.text)
+                    else:
+                        processed_text = s.text.strip()
+
+                    if not processed_text: continue
+
+                    words_data = []
+                    if s.words:
+                        words_data = [{"start": w.start, "end": w.end, "word": w.word} for w in s.words]
+
+                    raw_segments.append({
+                        "start": s.start,
+                        "end": s.end,
+                        "text": processed_text,
+                        "words": words_data,
+                    })
+
+                from pipeline.word_karaoke import collect_fa_word_pool, collect_whisper_word_pool
+                word_pool_for_karaoke = collect_whisper_word_pool(raw_segments)
+
+                # ============================================================
+                # 5️⃣ REFINE SEGMENTS & EXPORT RAW
+                # ============================================================
+                _report(progress_cb, 55, "✂️ Căn chỉnh subtitle")
+                _check_cancel(cancel_cb)
+
+                is_cjk = detected_lang in LANG_CONFIG["cjk"]
+
+                if dialogue:
+                    from pipeline.dialogue import refine_dialogue
+                    final_segments = refine_dialogue(raw_segments, cjk=is_cjk)
+                else:
+                    final_segments = refine_lyrics(
+                        raw_segments,
+                        max_chars=22 if is_cjk else 74,
+                        min_pause=0.54 if is_cjk else 0.6,
+                        start_offset=-0.2 if is_cjk else 0,
+                        end_padding=0.27 if is_cjk else 0.6,
+                        gap_threshold=0.6,
+                        memory_reset_t=3.0
+                    )
+
+                try:
+                    if not dialogue:
+                        final_segments, coverage = repair_missing_subtitles(
+                            model, temp_wav_path, detected_lang, final_segments,
+                            dict(max_chars=22 if is_cjk else 74, min_pause=0.54 if is_cjk else 0.6,
+                                 start_offset=-0.2 if is_cjk else 0, end_padding=0.27 if is_cjk else 0.6,
+                                 gap_threshold=0.6, memory_reset_t=3.0),
+                            cancel_cb=cancel_cb, progress_cb=progress_cb, refine_fn=refine_lyrics,
+                            boundary_gap=0.0, boundary_tolerance=0.08,
+                            primary_segments=segments_list,
+                            prefetched_speech=intro_report.get("confirmed_speech"))
+                        print(f"🛠 Kiểm tra coverage: thêm {coverage.get('added_cues', 0)} dòng, "
+                              f"{len(coverage.get('attempts', []))} lượt nhận diện lại.")
+                        if coverage.get("unresolved_speech"):
+                            print(f"⚠️ Vùng có giọng nghi thiếu lời, cần kiểm tra: {coverage['unresolved_speech']}")
+                        if coverage.get("error"):
+                            print(f"⚠️ Nhận diện bổ sung gặp lỗi: {coverage['error']}")
+                        if coverage.get("verification_errors"):
+                            print(
+                                f"⚠️ Bỏ {len(coverage['verification_errors'])} kết quả recovery "
+                                "vì lượt xác minh độc lập bị lỗi."
+                            )
+                        from pipeline.lyric_timing import align_lyric_onsets
+                        _check_cancel(cancel_cb)
+                        _report(progress_cb, 58, "⏱ Căn mốc lời hát...")
+                        final_segments, timing_report = align_lyric_onsets(
+                            model, temp_wav_path, detected_lang, final_segments,
+                            cancel_cb=cancel_cb, progress_cb=progress_cb)
+                        if timing_report.get("word_candidates"):
+                            word_pool_for_karaoke = collect_fa_word_pool(
+                                timing_report.get("word_candidates"),
+                                fallback_pool=word_pool_for_karaoke,
+                                cues=final_segments,
+                            )
+                        print(f"⏱ Căn mốc local: {timing_report['changed']} câu, "
+                              f"{timing_report['windows']} cửa sổ, {timing_report['seconds']:.2f}s.")
+                        if timing_report["errors"] or timing_report["capped"]:
+                            print("ℹ️ Căn mốc chưa hoàn tất; các câu còn lại giữ thời gian ASR cũ.")
+                except Exception as error:
+                    _check_cancel(cancel_cb)
+                    print(f"⚠️ Không kiểm tra được coverage bổ sung: {error}")
             finally:
-                del model
+                if model is not None:
+                    del model
+                    model = None
                 gc.collect()
                 if hasattr(torch, "cuda") and torch.cuda.is_available():
                     torch.cuda.empty_cache()

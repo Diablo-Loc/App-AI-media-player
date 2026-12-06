@@ -10,14 +10,14 @@ class SafeStdout:
         try:
             if self.original and hasattr(self.original, 'write'):
                 self.original.write(msg)
-        except:
+        except Exception:
             pass
     
     def flush(self):
         try:
             if self.original and hasattr(self.original, 'flush'):
                 self.original.flush()
-        except:
+        except Exception:
             pass
     
     def isatty(self):
@@ -83,12 +83,17 @@ def _ai_process_wrapper(input_path, output_dir, media_id, queue, cancel_event=No
         # Lấy traceback chi tiết
         error_msg = traceback.format_exc()
 
-        # Ghi vào file log ngay tại thư mục chứa file EXE
-        # Dùng mode "a" để ghi nối tiếp, không bị ghi đè
-        with open("error_log.txt", "a", encoding="utf-8") as f:
-            f.write(f"\n--- ERROR AT {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
-            f.write(error_msg)
-            f.write("-" * 30 + "\n")
+        # Ghi vào file log tại storage_dir() (luôn có quyền ghi kể cả khi cài ở Program Files)
+        try:
+            from paths import storage_dir
+            log_path = storage_dir() / "error_log.txt"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"\n--- ERROR AT {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+                f.write(error_msg)
+                f.write("-" * 30 + "\n")
+        except Exception:
+            pass
 
         queue.put(("failed", error_msg))
         try:

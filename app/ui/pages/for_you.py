@@ -326,7 +326,7 @@ class ForYouPage(QWidget):
     
     def __init__(self):
         super().__init__()
-        QPixmapCache.setCacheLimit(204800) # 200MB cache limit
+        QPixmapCache.setCacheLimit(98304) # 96MB bounded cache limit
         # --- QUẢN LÝ DỮ LIỆU LAZY LOAD ---
         self.master_data = []
         self.all_items_data = []    
@@ -630,9 +630,9 @@ class ForYouPage(QWidget):
         self.btn_shuffle.setToolTip(
             translate_text("Phát ngẫu nhiên: bật" if self.is_shuffle else "Phát ngẫu nhiên: tắt", lang)
         )
-        self.btn_repeat.setToolTip(
-            translate_text("Lặp lại: bật" if self.is_repeat else "Lặp lại: tắt", lang)
-        )
+        win = self.window()
+        cur_rep = getattr(win, "_repeat_mode", "one" if self.is_repeat else "off")
+        self.set_repeat_mode_visual(cur_rep, lang)
 
     def toggle_shuffle(self):
         self.shuffle_req_signal.emit()
@@ -640,7 +640,11 @@ class ForYouPage(QWidget):
     def set_shuffle_visual(self, is_active):
         self.is_shuffle = is_active
         button_icon(self.btn_shuffle, "shuffle", color=ACCENT if self.is_shuffle else TEXT)
-        self.btn_shuffle.setToolTip("Phát ngẫu nhiên: bật" if self.is_shuffle else "Phát ngẫu nhiên: tắt")
+        self.btn_shuffle.setToolTip(
+            tr_pair("Phát ngẫu nhiên: bật", "Shuffle: on")
+            if self.is_shuffle
+            else tr_pair("Phát ngẫu nhiên: tắt", "Shuffle: off")
+        )
     
     def get_shuffled_list(self):
         if not self.master_data: return []
@@ -659,7 +663,11 @@ class ForYouPage(QWidget):
     def toggle_repeat(self):
         self.is_repeat = not self.is_repeat
         button_icon(self.btn_repeat, "repeat", color=ACCENT if self.is_repeat else TEXT)
-        self.btn_repeat.setToolTip("Lặp lại: bật" if self.is_repeat else "Lặp lại: tắt")
+        self.btn_repeat.setToolTip(
+            tr_pair("Lặp lại: bật", "Repeat: on")
+            if self.is_repeat
+            else tr_pair("Lặp lại: tắt", "Repeat: off")
+        )
         self.repeat_toggled.emit(self.is_repeat)
 
     def set_repeat_mode_visual(self, mode: str, lang: str | None = None):
@@ -720,21 +728,18 @@ class ForYouPage(QWidget):
         if not win or win.isMinimized():
             event.ignore()
             return
-            
+
         super().showEvent(event)
 
         if hasattr(win, 'sub_layer') and win.sub_layer:
-            if hasattr(win, 'media_player') and win.media_player.player.playbackState() == 1:
+            from PySide6.QtMultimedia import QMediaPlayer
+            if (
+                hasattr(win, 'media_player')
+                and win.media_player.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            ):
                 win.sub_layer.show()
                 win.sub_layer.raise_()
 
-        if self._prev_window_state is None:
-            if win.isFullScreen(): self._prev_window_state = "fullscreen"
-            elif win.isMaximized(): self._prev_window_state = "max"
-            else: self._prev_window_state = "normal"
-
-        if not win.isFullScreen() and not win.isMaximized():
-            win.showMaximized()
         QTimer.singleShot(40, self.video_container.update_layout)
         QTimer.singleShot(180, self.video_container.update_layout)
 
@@ -743,15 +748,4 @@ class ForYouPage(QWidget):
         if win and win.isMinimized():
             if hasattr(win, 'sub_layer') and win.sub_layer:
                 win.sub_layer.hide()
-            super().hideEvent(event)
-            return
-
         super().hideEvent(event)
-        if not win or self._prev_window_state is None:
-            return
-
-        if self._prev_window_state == "normal": win.showNormal()
-        elif self._prev_window_state == "max": win.showMaximized()
-        elif self._prev_window_state == "fullscreen": win.showFullScreen()
-
-        self._prev_window_state = None
