@@ -63,31 +63,27 @@ if ($BuildPortable) {
     }
 }
 
-# 3. Resolve PyInstaller output directory containing BoTube.exe
+# 3. Resolve PyInstaller output directory containing the newest BoTube.exe
 if (-not $SourceDir) {
     $DistRoot = Join-Path $RepoRoot "dist"
     $DefaultDist = Join-Path $DistRoot "BoTube"
-    if ($BuildPortable -and (Test-Path (Join-Path $DefaultDist "BoTube.exe"))) {
-        $SourceDir = $DefaultDist
-    } else {
-        $Candidates = @()
-        if (Test-Path $DistRoot) {
-            $Candidates += Get-ChildItem -Path $DistRoot -Directory -Filter "release-*" |
-                ForEach-Object { Join-Path $_.FullName "BoTube" } |
-                Where-Object { Test-Path (Join-Path $_ "BoTube.exe") }
-            if (Test-Path (Join-Path $DefaultDist "BoTube.exe")) {
-                $Candidates += $DefaultDist
-            }
+    $Candidates = @()
+    if (Test-Path $DistRoot) {
+        $Candidates += Get-ChildItem -Path $DistRoot -Directory -Filter "release-*" |
+            ForEach-Object { Join-Path $_.FullName "BoTube" } |
+            Where-Object { Test-Path (Join-Path $_ "BoTube.exe") }
+        if (Test-Path (Join-Path $DefaultDist "BoTube.exe")) {
+            $Candidates += $DefaultDist
         }
-        if ($Candidates.Count -eq 0) {
-            throw "No built BoTube.exe found under $DistRoot. Run with -BuildPortable or specify -SourceDir."
-        }
-        $SourceDir = (
-            $Candidates |
-                Sort-Object { (Get-Item (Join-Path $_ "BoTube.exe")).LastWriteTime } -Descending |
-                Select-Object -First 1
-        )
     }
+    if ($Candidates.Count -eq 0) {
+        throw "No built BoTube.exe found under $DistRoot. Run with -BuildPortable or specify -SourceDir."
+    }
+    $SourceDir = (
+        $Candidates |
+            Sort-Object { (Get-Item (Join-Path $_ "BoTube.exe")).LastWriteTime } -Descending |
+            Select-Object -First 1
+    )
 }
 $SourceDir = (Resolve-Path $SourceDir).Path
 if (-not (Test-Path (Join-Path $SourceDir "BoTube.exe"))) {

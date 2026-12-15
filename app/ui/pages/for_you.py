@@ -222,6 +222,7 @@ class VideoStage(QFrame):
         self.video_height = 1080
 
         self.video_widget = None
+        self.audio_stage = None
         self.subtitle_window = None
         
         # [TỐI ƯU] Timer để chống spam sự kiện resize
@@ -244,21 +245,47 @@ class VideoStage(QFrame):
         self.update_layout_execution()
         self.update_layout()
 
+    def set_audio_stage(self, audio_stage):
+        self.audio_stage = audio_stage
+        self.update_layout_execution()
+        self.update_layout()
+
     def update_layout(self):
         # [TỐI ƯU] Không chạy logic nặng ngay, mà kích hoạt timer
         self._layout_timer.start()
 
     def update_layout_execution(self):
         # Đây là hàm logic cũ của bác, được gọi khi timer đếm xong
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
+
+        # Nếu đang phát file thuần âm thanh (FLAC/MP3/WAV...): phủ kín AudioHiFiStage thay khung video đen
+        if (
+            self.audio_stage is not None
+            and self.audio_stage.parentWidget() is self
+            and not self.audio_stage.isHidden()
+        ):
+            self.audio_stage.setGeometry(0, 0, w, h)
+            self.audio_stage.raise_()
+            self.audio_stage.update()
+            if self.subtitle_window:
+                stage_pos = self.mapToGlobal(QPoint(0, 0))
+                stage_rect = QRect(stage_pos.x(), stage_pos.y(), w, h)
+                if hasattr(self.subtitle_window, 'set_bottom_margin'):
+                    self.subtitle_window.set_bottom_margin(4)
+                if hasattr(self.subtitle_window, 'set_anchor_rect'):
+                    self.subtitle_window.set_anchor_rect(stage_rect)
+                else:
+                    self.subtitle_window.setGeometry(stage_rect)
+                self.subtitle_window.raise_()
+            return
+
         # The shared video can already belong to mini/large mode while this
         # stage still has a pending resize or metadata callback.
         if self.video_widget and self.video_widget.parentWidget() is not self:
             return
         if not self.video_widget:
-            return
-
-        w, h = self.width(), self.height()
-        if w <= 0 or h <= 0:
             return
 
         # Gỡ mọi giới hạn kích thước cố định còn sót từ chế độ Mini (140x80)

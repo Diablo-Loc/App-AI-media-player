@@ -238,8 +238,11 @@ class AudioHiFiStage(QWidget):
         self._title_raw: str = ""
         self._artist_raw: str = ""
         self._signal_raw: tuple[str, str, str, str] = ("", "", "", "")
+        self._corner_radius: int = 0
+        self._compact_tier: int = -1
 
         root = QVBoxLayout(self)
+        self._root_layout = root
         root.setContentsMargins(36, 28, 36, 108)
         root.setSpacing(14)
 
@@ -487,11 +490,63 @@ class AudioHiFiStage(QWidget):
         self._ambient_cache_size = (128, 128)
         return soft
 
+    def set_compact_rounded(self, radius: int = 0) -> None:
+        r = max(0, int(radius or 0))
+        if r != self._corner_radius:
+            self._corner_radius = r
+            self.update()
+
+    def _apply_responsive_metrics(self) -> None:
+        h = self.height()
+        if h <= 0:
+            return
+        if h < 420:
+            tier = 0
+            cover_sz = max(116, min(148, int(h * 0.36)))
+            margins = (20, 12, 20, 56)
+            spacing = 8
+            title_px = 17
+            artist_px = 12
+        elif h < 580:
+            tier = 1
+            cover_sz = max(152, min(196, int(h * 0.38)))
+            margins = (28, 18, 28, 76)
+            spacing = 10
+            title_px = 20
+            artist_px = 13
+        else:
+            tier = 2
+            cover_sz = 244
+            margins = (36, 28, 36, 108)
+            spacing = 14
+            title_px = 24
+            artist_px = 14
+
+        if self.cover_widget.width() != cover_sz:
+            self.cover_widget.setFixedSize(cover_sz, cover_sz)
+        if tier != self._compact_tier:
+            self._compact_tier = tier
+            self._root_layout.setContentsMargins(*margins)
+            self._root_layout.setSpacing(spacing)
+            self.lbl_title.setStyleSheet(
+                f"QLabel {{ color: #F5F9FF; background: transparent; border: none; "
+                f"font-size: {title_px}px; font-weight: 700; }}"
+            )
+            self.lbl_artist.setStyleSheet(
+                f"QLabel {{ color: rgba(218, 230, 244, 0.74); background: transparent; border: none; "
+                f"font-size: {artist_px}px; font-weight: 500; }}"
+            )
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         rect = self.rect()
+
+        if self._corner_radius > 0:
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(rect), float(self._corner_radius), float(self._corner_radius))
+            p.setClipPath(clip)
 
         ambient = self._ensure_ambient_backdrop()
         if ambient is not None:
@@ -521,6 +576,7 @@ class AudioHiFiStage(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._apply_responsive_metrics()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -535,3 +591,135 @@ class AudioHiFiStage(QWidget):
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
+
+
+class MiniAudioCoverWidget(QWidget):
+    """Compact 140x80 Hi-Fi cover preview replacing the blank black mini QVideoWidget for audio tracks."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("miniAudioCover")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._cover_path: str | None = None
+        self._pixmap: QPixmap | None = None
+        self._ambient: QPixmap | None = None
+        self._format_tag: str = "HI-FI"
+
+    def set_track(self, *, cover_path: str | None = None, file_path: str = "") -> None:
+        ext = os.path.splitext(str(file_path or ""))[1].lstrip(".").upper()
+        new_tag = (ext or "HI-FI")[:6]
+        clean = str(cover_path).strip() if cover_path else None
+        if clean and not os.path.isfile(clean):
+            clean = None
+        if clean == self._cover_path and new_tag == self._format_tag and (clean is None or self._pixmap is not None):
+            return
+        self._format_tag = new_tag
+        if clean != self._cover_path:
+            self._cover_path = clean
+            self._ambient = None
+            if clean:
+                reader = QImageReader(clean)
+                reader.setAutoTransform(True)
+                src_sz = reader.size()
+                if src_sz.isValid() and (src_sz.width() > 256 or src_sz.height() > 256):
+                    reader.setScaledSize(src_sz.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatio))
+                img = reader.read()
+                pm = QPixmap.fromImage(img) if not img.isNull() else QPixmap(clean)
+                self._pixmap = pm if not pm.isNull() else None
+                if self._pixmap is not None:
+                    tiny = self._pixmap.toImage().scaled(
+                        24, 24,
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    self._ambient = QPixmap.fromImage(tiny).scaled(
+                        64, 64,
+                        Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+            else:
+                self._pixmap = None
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        w, h = self.width(), self.height()
+        if w <= 2 or h <= 2:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        rect = QRectF(0.0, 0.0, float(w), float(h))
+        outer = QPainterPath()
+        outer.addRoundedRect(rect, 6.0, 6.0)
+        p.setClipPath(outer)
+
+        if self._ambient is not None:
+            p.drawPixmap(self.rect(), self._ambient)
+            p.fillRect(self.rect(), QColor(8, 12, 18, 155))
+        else:
+            bg = QLinearGradient(0.0, 0.0, float(w), float(h))
+            bg.setColorAt(0.0, QColor("#122230"))
+            bg.setColorAt(1.0, QColor("#0A1019"))
+            p.fillRect(self.rect(), bg)
+
+        # Centered crisp square cover (or minimalist vinyl disc when no cover exists)
+        side = max(24.0, float(min(w, h) - 10))
+        cx = (w - side) * 0.5
+        cy = (h - side) * 0.5
+        art_rect = QRectF(cx, cy, side, side)
+        art_clip = QPainterPath()
+        art_clip.addRoundedRect(art_rect, 7.0, 7.0)
+
+        if self._pixmap is not None and not self._pixmap.isNull():
+            p.save()
+            p.setClipPath(art_clip)
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            tw = max(1, int(round(side * dpr)))
+            scaled = self._pixmap.scaled(
+                tw, tw,
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            sx = max(0, (scaled.width() - tw) // 2)
+            sy = max(0, (scaled.height() - tw) // 2)
+            p.drawPixmap(art_rect, scaled, QRectF(sx, sy, tw, tw))
+            p.restore()
+            p.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
+            p.drawPath(art_clip)
+        else:
+            # Minimalist vinyl disc icon
+            center = art_rect.center()
+            r = side * 0.44
+            p.setPen(QPen(QColor(119, 224, 190, 90), 1.2))
+            p.setBrush(QColor("#101A26"))
+            p.drawEllipse(center, r, r)
+            p.setPen(QPen(QColor(119, 224, 190, 55), 0.9))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(center, r * 0.65, r * 0.65)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#77E0BE"))
+            p.drawEllipse(center, r * 0.24, r * 0.24)
+            p.setBrush(QColor("#0B1017"))
+            p.drawEllipse(center, r * 0.09, r * 0.09)
+
+        # Tiny top-right format badge (FLAC / MP3 / WAV)
+        if self._format_tag:
+            f = QFont("Segoe UI", 7)
+            f.setWeight(QFont.Weight.Bold)
+            p.setFont(f)
+            fm = p.fontMetrics()
+            bw = fm.horizontalAdvance(self._format_tag) + 8
+            bh = 14
+            brect = QRectF(w - bw - 4.0, 4.0, float(bw), float(bh))
+            bpath = QPainterPath()
+            bpath.addRoundedRect(brect, 4.0, 4.0)
+            p.fillPath(bpath, QColor(11, 20, 28, 210))
+            p.setPen(QPen(QColor(119, 224, 190, 120), 0.8))
+            p.drawPath(bpath)
+            p.setPen(QColor("#9EF0D6"))
+            p.drawText(brect, Qt.AlignmentFlag.AlignCenter, self._format_tag)
+
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+        p.drawPath(outer)
+        p.end()

@@ -3321,6 +3321,8 @@ class MainWindow(QMainWindow):
                 self.hide_controls()
             else:
                 self.show_controls()
+        elif getattr(self, "video_mode", "mini") == "normal":
+            self.toggle_play_pause()
 
     def _on_audio_signal_path_updated(self, src_text: str, dsp_text: str, out_text: str, detail_tip: str = ""):
         self._last_audio_signal_path = (src_text, dsp_text, out_text, detail_tip)
@@ -3334,33 +3336,87 @@ class MainWindow(QMainWindow):
             return
         item = getattr(self, "current_media_item", None)
         from ui.library_grid_view import _is_audio_media
+        from ui.audio_hifi_stage import resolve_audio_cover_path
+
         is_audio = item is not None and _is_audio_media(item)
+        cover_path = resolve_audio_cover_path(item) if is_audio else None
+        file_path = getattr(item, "path", "") or "" if item is not None else ""
+
+        mode = getattr(self, "video_mode", "mini")
         in_large = (
-            getattr(self, "video_mode", "mini") == "large"
+            mode == "large"
             and hasattr(self, "video_container")
             and not self.video_container.isHidden()
         )
-        if is_audio and in_large:
-            from ui.audio_hifi_stage import resolve_audio_cover_path
+        fy = getattr(self, "foryou_page", None)
+        fy_stage = getattr(fy, "video_container", None) if fy is not None else None
+        in_foryou = (
+            mode == "normal"
+            and fy is not None
+            and fy_stage is not None
+            and getattr(self, "content_stack", None) is not None
+            and self.content_stack.currentWidget() == fy
+            and (not hasattr(self, "video_container") or self.video_container.isHidden())
+        )
+
+        # Always keep bottom-left mini preview in sync (album art for audio, live video for video)
+        if hasattr(self, "playback_bar") and hasattr(self.playback_bar, "set_mini_audio_art"):
+            self.playback_bar.set_mini_audio_art(
+                bool(is_audio and mode == "mini"),
+                cover_path=cover_path,
+                file_path=file_path,
+            )
+
+        if is_audio and (in_large or in_foryou):
             stage.set_track(
                 title=getattr(item, "title", "") or "",
                 artist=getattr(item, "artist", "") or "",
-                file_path=getattr(item, "path", "") or "",
-                cover_path=resolve_audio_cover_path(item),
+                file_path=file_path,
+                cover_path=cover_path,
             )
             cached_sig = getattr(self, "_last_audio_signal_path", None)
             if cached_sig:
                 stage.set_signal_path(*cached_sig)
-            stage.show()
-            stage.raise_()
+
+            if in_large:
+                if fy_stage is not None and getattr(fy_stage, "audio_stage", None) is stage:
+                    fy_stage.set_audio_stage(None)
+                if stage.parentWidget() is not self.video_container:
+                    stage.setParent(self.video_container)
+                    self.video_main_layout.addWidget(stage, 0, 0)
+                stage.set_compact_rounded(0)
+                if getattr(self, "video_display", None) is not None:
+                    self.video_display.hide()
+                stage.show()
+                stage.raise_()
+            else:
+                # Mounted inside For You's rounded 16:9 VideoStage
+                if stage.parentWidget() is not fy_stage:
+                    stage.setParent(fy_stage)
+                stage.set_compact_rounded(12)
+                if getattr(self, "video_display", None) is not None:
+                    self.video_display.hide()
+                stage.show()
+                stage.raise_()
+                fy_stage.set_audio_stage(stage)
+
             sub = getattr(self, "sub_layer", None)
             if sub is not None and sub.isVisible():
                 sub.raise_()
         else:
-            if stage.isVisible():
+            if fy_stage is not None and getattr(fy_stage, "audio_stage", None) is stage:
+                fy_stage.set_audio_stage(None)
+            if not stage.isHidden():
                 stage.hide()
-            if in_large and getattr(self, "video_display", None) is not None:
-                self.video_display.raise_()
+            if stage.parentWidget() is not self.video_container and hasattr(self, "video_container"):
+                stage.setParent(self.video_container)
+                self.video_main_layout.addWidget(stage, 0, 0)
+            if not is_audio and getattr(self, "video_display", None) is not None:
+                if in_large or in_foryou:
+                    self.video_display.show()
+                    self.video_display.raise_()
+                if in_foryou and fy_stage is not None:
+                    fy_stage.update_layout_execution()
                 sub = getattr(self, "sub_layer", None)
                 if sub is not None and sub.isVisible():
                     sub.raise_()
@@ -3375,6 +3431,15 @@ class MainWindow(QMainWindow):
             stage = getattr(self, "audio_hifi_stage", None)
             if stage is not None and stage.isVisible():
                 stage.set_cover_art(thumb_path)
+            from ui.library_grid_view import _is_audio_media
+            if _is_audio_media(cur) and hasattr(self, "playback_bar") and hasattr(self.playback_bar, "set_mini_audio_art"):
+                self.playback_bar.set_mini_audio_art(
+                    getattr(self, "video_mode", "mini") == "mini",
+                    cover_path=thumb_path,
+                    file_path=getattr(cur, "path", "") or "",
+                )
+            if hasattr(self, "sync_mini_player_state"):
+                self.sync_mini_player_state()
         if hasattr(self, "user_collections"):
             self.user_collections.refresh_media_thumbnail(media_id, thumb_path)
         for page_attr in ("collections_page", "history_page"):
@@ -4058,13 +4123,17 @@ class MainWindow(QMainWindow):
         self.playback_bar.mini_video_dock.bind(self.video_display)
         if mode == "mini":
             self.playback_bar.mini_video_dock.prepare_media()
-        # 1. Chặn update trùng lặp (Giữ nguyên logic của bác)
+        # 1. Chặn update trùng lặp (nhưng luôn đồng bộ Hi-Fi Audio Stage nếu đổi giữa nhạc & video)
         if hasattr(self, "video_mode") and self.video_mode == mode:
             current = self.content_stack.currentWidget()
             is_foryou = (hasattr(self, 'foryou_page') and current == self.foryou_page)
-            
-            if is_foryou and self.video_display.parent() == self.foryou_page.video_container: return
-            if not is_foryou and self.video_display.parent() == self.playback_bar.video_mini_placeholder: return
+
+            if is_foryou and self.video_display.parent() == self.foryou_page.video_container:
+                self._sync_audio_hifi_stage()
+                return
+            if not is_foryou and self.video_display.parent() == self.playback_bar.video_mini_placeholder:
+                self._sync_audio_hifi_stage()
+                return
 
         self.video_mode = mode
 
@@ -4187,12 +4256,17 @@ class MainWindow(QMainWindow):
         state_gen = int(getattr(self, "_video_state_gen", 0)) + 1
         self._video_state_gen = state_gen
 
-        # Hàm nội bộ để hiển thị cuối cùng (chặn timer cũ khi đổi tab nhanh; không chớp sub ở mini mode)
+        # Hàm nội bộ để hiển thị cuối cùng (chặn timer cũ khi đổi tab nhanh; không đè QVideoWidget đen lên AudioHiFiStage)
         def final_show():
             if getattr(self, "_video_state_gen", 0) != state_gen:
                 return
-            vid.setVisible(True)
-            vid.raise_()
+            item = getattr(self, "current_media_item", None)
+            from ui.library_grid_view import _is_audio_media
+            is_audio = item is not None and _is_audio_media(item)
+            if not is_audio:
+                vid.setVisible(True)
+                vid.raise_()
+            self._sync_audio_hifi_stage()
             if sub and getattr(self, "video_mode", "mini") != "mini":
                 sub.show()
                 sub.raise_()
@@ -4229,7 +4303,9 @@ class MainWindow(QMainWindow):
             # 5. Hiển thị & Fix Layout (Giữ nguyên các Timer thần thánh)
             vid.show()
             vid.raise_()
-            
+            self.video_mode = "normal"
+            self._sync_audio_hifi_stage()
+
             if sub:
                 sub._user_moved = False
                 sub._rel_x_offset = 0
@@ -4242,7 +4318,6 @@ class MainWindow(QMainWindow):
                     else None,
                 )
 
-            self.video_mode = "normal"
             QTimer.singleShot(250, final_show)
             return
 

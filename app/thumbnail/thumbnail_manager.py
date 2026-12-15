@@ -41,50 +41,66 @@ class ThumbnailManager:
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
 
+        # Resolve bundled FFmpeg cleanly even when bin/ is not on PATH
+        ffmpeg_exe = 'ffmpeg'
+        try:
+            from core.audio_effects import find_tool
+            ffmpeg_exe = str(find_tool('ffmpeg'))
+        except Exception:
+            pass
+
         # =========================================================
         # 💎 BƯỚC 1: TRÍCH XUẤT COVER ART (EMBEDDED)
         # =========================================================
         # File nhạc (MP3, FLAC) hoặc MKV/MP4 xịn thường có ảnh bìa chất lượng cao.
         try:
             cmd_extract = [
-                'ffmpeg', '-y', 
+                ffmpeg_exe, '-y',
                 '-i', str(video_path),
                 '-map', '0:v',        # Chọn tất cả luồng video
                 '-map', '-0:V',       # TRỪ luồng video chính (chỉ giữ lại ảnh đính kèm)
+                '-an',
+                '-frames:v', '1',
                 '-c:v', 'mjpeg',      # ⚠️ QUAN TRỌNG: Convert sang JPG (Fix lỗi nguồn là PNG)
                 '-q:v', '2',          # Chất lượng cao nhất (2-31, nhỏ hơn là tốt hơn)
-                '-f', 'image2',       
+                '-update', '1',
                 str_thumb_path
             ]
-            
+
             subprocess.run(
-                cmd_extract, 
-                stdout=subprocess.DEVNULL, 
-                stderr=subprocess.DEVNULL, 
+                cmd_extract,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 startupinfo=startupinfo,
-                timeout=3 # Timeout ngắn vì copy rất nhanh
+                timeout=4 # Timeout ngắn vì copy rất nhanh
             )
 
             # Kiểm tra: Nếu file tạo ra ok thì trả về luôn
             if ThumbnailManager._is_valid_image(thumb_path):
                 return str_thumb_path
-            
+
             # Dọn dẹp file rác 0KB nếu thất bại
-            if thumb_path.exists(): os.remove(thumb_path)
+            if thumb_path.exists():
+                os.remove(thumb_path)
 
         except Exception:
             pass # Lỗi thì bỏ qua, sang bước chụp màn hình
 
+        # File thuần âm thanh không có video stream nên bỏ qua bước chụp frame 00:00:15
+        ext = os.path.splitext(str(video_path))[1].lower()
+        if ext in ('.mp3', '.flac', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.wma', '.alac', '.aiff', '.aif', '.ape', '.wv'):
+            return None
+
         # =========================================================
         # 📸 BƯỚC 2: SMART CAPTURE (CHỤP MÀN HÌNH)
         # =========================================================
-        
+
         # Chiến thuật: Thử chụp ở giây 15 (né Intro), nếu thất bại (video ngắn) chụp giây 1
         timestamps = ["00:00:15", "00:00:01"]
-        
+
         for time_offset in timestamps:
             success = ThumbnailManager._capture_frame(
-                video_path, str_thumb_path, time_offset, startupinfo
+                video_path, str_thumb_path, time_offset, startupinfo, ffmpeg_exe=ffmpeg_exe
             )
             if success:
                 return str_thumb_path
@@ -93,23 +109,17 @@ class ThumbnailManager:
         return None
 
     @staticmethod
-    def _capture_frame(video_path, output_path, time_offset, startupinfo):
+    def _capture_frame(video_path, output_path, time_offset, startupinfo, *, ffmpeg_exe='ffmpeg'):
         """Hàm chụp ảnh màn hình với chất lượng cao"""
         try:
             cmd = [
-                'ffmpeg', '-y',
+                ffmpeg_exe, '-y',
                 '-ss', time_offset,      # 🔥 Đặt trước -i để tua cực nhanh (Fast Seek)
                 '-i', str(video_path),
-                '-vframes', '1',         # Chỉ lấy 1 khung hình
-                
-                # 🔥 CẤU HÌNH CHẤT LƯỢNG CAO 🔥
-                # 1. Scale 800px: Đủ nét cho màn hình Retina/4K khi hiển thị card nhỏ
-                # 2. flags=lanczos: Thuật toán resize xịn nhất, nét hơn bicubic mặc định
-                '-vf', 'scale=800:-1:flags=lanczos', 
-                
-                # 3. q:v 2: Chất lượng JPG gần như Lossless (không vỡ hạt)
-                '-q:v', '2',             
-                
+                '-frames:v', '1',        # Chỉ lấy 1 khung hình
+                '-vf', 'scale=800:-1:flags=lanczos',
+                '-q:v', '2',
+                '-update', '1',
                 output_path
             ]
             

@@ -368,12 +368,14 @@ class AudioStreamEngine:
         scale = max(1, int(round(max(8000, int(out_sr)) / 48000.0)))
         return cls._CHUNK_FRAMES * scale
 
-    def __init__(self, on_before_exclusive=None, on_after_exclusive=None):
+    def __init__(self, on_before_exclusive=None, on_after_exclusive=None, on_natural_eof=None):
         self._lock = threading.RLock()
         self._on_before_exclusive = on_before_exclusive
         self._on_after_exclusive = on_after_exclusive
+        self._on_natural_eof = on_natural_eof
 
         self._op_id = 0
+        self._natural_eof_op_id = 0
         self._writer_thread: threading.Thread | None = None
         self._cancel_event = threading.Event()
         self._active_proc: subprocess.Popen | None = None
@@ -430,6 +432,13 @@ class AudioStreamEngine:
             err = self._stream_error
             self._stream_error = ''
             return err
+
+    def consume_natural_eof(self) -> bool:
+        with self._lock:
+            if self._natural_eof_op_id and self._natural_eof_op_id == self._op_id:
+                self._natural_eof_op_id = 0
+                return True
+            return False
 
     def set_user_volume(self, volume: float, muted: bool = False):
         with self._lock:
@@ -929,7 +938,10 @@ class AudioStreamEngine:
                         self._active_stream = None
                         self._stream_error = writer_err
             # Smooth zero-crossing cosine release ONLY on natural EOF (skip blocking writes on seek/stop cancel).
-            if started and not writer_failed and not cancel_event.is_set() and float(np.max(np.abs(last_frame))) > 1e-5:
+            natural_eof = bool(
+                started and not writer_failed and not cancel_event.is_set() and op_id == self._op_id
+            )
+            if natural_eof and float(np.max(np.abs(last_frame))) > 1e-5:
                 try:
                     tail = build_release_tail(last_frame, max(8, int(0.006 * out_sr)))
                     raw_tail = quantize_pcm(tail, out_dtype, rng=None, dither_offset=dither_offset)
@@ -947,9 +959,15 @@ class AudioStreamEngine:
                 except Exception:
                     pass
                 try:
-                    stream.abort()
+                    if natural_eof:
+                        stream.stop()
+                    else:
+                        stream.abort()
                 except Exception:
-                    pass
+                    try:
+                        stream.abort()
+                    except Exception:
+                        pass
                 try:
                     stream.close()
                 except Exception:
@@ -972,6 +990,19 @@ class AudioStreamEngine:
             except Exception:
                 pass
             _leave_mmcss_pro_audio(mmcss_handle)
+            if natural_eof:
+                eof_cb = None
+                with self._lock:
+                    if op_id == self._op_id and self._playing and not self._paused and not cancel_event.is_set():
+                        self._playing = False
+                        self._active_stream = None
+                        self._natural_eof_op_id = op_id
+                        eof_cb = self._on_natural_eof
+                if callable(eof_cb):
+                    try:
+                        eof_cb(op_id)
+                    except Exception:
+                        pass
 
     def _stop_active_worker(self, release_exclusive: bool = True):
         with self._lock:
@@ -1090,6 +1121,7 @@ class AudioStreamEngine:
             self._last_write_mono = 0.0
             self._underflows = 0
             self._stream_error = ''
+            self._natural_eof_op_id = 0
             self._paused = bool(paused)
             self._playing = True
 
@@ -1256,6 +1288,7 @@ class AudioStreamEngine:
             self._paused = False
             self._last_write_mono = 0.0
             self._stream_error = ''
+            self._natural_eof_op_id = 0
         self._stop_active_worker(release_exclusive=release_exclusive)
 
     def shutdown(self):

@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 import time
 
-from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtMultimedia import QMediaDevices, QMediaPlayer
 
 from core.audio_profile import (
@@ -208,6 +208,7 @@ class LoudnessMeasurementWorker(QThread):
 
 class AudioEffectsController(QObject):
     _RAM_CACHE_LIMIT = 256
+    _stream_natural_eof = Signal(int)
 
     def __init__(self, window, root):
         super().__init__(window)
@@ -237,9 +238,15 @@ class AudioEffectsController(QObject):
         self.volume_control.user_changed.connect(self._on_user_volume_changed)
         window.audio_output.mutedChanged.connect(self._on_muted_changed)
 
+        self._source_gen = 0
+        self._eof_dispatched_source_gen = -1
+        self._eof_stall_ticks = 0
+        self._stream_natural_eof.connect(self._on_stream_natural_eof, Qt.ConnectionType.QueuedConnection)
+
         self.stream = AudioStreamEngine(
             on_before_exclusive=self._pause_smtc_for_exclusive,
             on_after_exclusive=self._resume_smtc_after_exclusive,
+            on_natural_eof=self._emit_stream_natural_eof,
         )
         self.stream.set_user_volume(self.volume(), window.audio_output.isMuted())
 
@@ -1088,6 +1095,9 @@ class AudioEffectsController(QObject):
         )
         self.stream.stop(release_exclusive=not keep_exclusive)
         self._original = source
+        self._source_gen += 1
+        self._eof_dispatched_source_gen = -1
+        self._eof_stall_ticks = 0
         self._failed_request = None
         self._track = 0
         self._measurement = None
@@ -1167,7 +1177,7 @@ class AudioEffectsController(QObject):
         else:
             self._refresh_gain_live()
 
-    def _start_or_reconfigure_stream(self):
+    def _start_or_reconfigure_stream(self, start_ms_override: int | None = None):
         if self._closed or not self._use_stream_engine():
             return
         source_path = self._original.toLocalFile()
@@ -1184,7 +1194,14 @@ class AudioEffectsController(QObject):
         paused = (not self._starting_playback) and (
             self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState
         )
-        start_pos_ms = self._effective_start_position_ms()
+        if not paused:
+            self._eof_dispatched_source_gen = -1
+            self._eof_stall_ticks = 0
+        start_pos_ms = (
+            max(0, int(start_ms_override))
+            if start_ms_override is not None
+            else self._effective_start_position_ms()
+        )
         try:
             self.stream.set_user_volume(self.volume(), self.window.audio_output.isMuted())
             info = self.stream.start_or_reconfigure(
@@ -1328,10 +1345,18 @@ class AudioEffectsController(QObject):
         if self._closed or not self._use_stream_engine():
             return
         pos = max(0, int(target_ms))
+        self._eof_dispatched_source_gen = -1
+        self._eof_stall_ticks = 0
         self._last_pos_sample = (pos, time.monotonic())
         self._last_sync_at = time.monotonic()
-        if self.stream.is_active() and abs(self.stream.position_ms() - pos) > 500:
-            self._safe_stream_seek(pos)
+        if self.stream.is_active():
+            if abs(self.stream.position_ms() - pos) > 500:
+                self._safe_stream_seek(pos)
+        elif (
+            self._source_info is not None
+            and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        ):
+            self._start_or_reconfigure_stream(start_ms_override=pos)
 
     def _seek_requested(self, _position):
         if not self._closed and self._use_stream_engine():
@@ -1341,9 +1366,62 @@ class AudioEffectsController(QObject):
         if self._closed or not self._use_stream_engine():
             return
         pos = self.player.position()
+        self._eof_dispatched_source_gen = -1
+        self._eof_stall_ticks = 0
         self._last_pos_sample = (pos, time.monotonic())
         self._last_sync_at = time.monotonic()
         self._safe_stream_seek(pos)
+
+    def _emit_stream_natural_eof(self, op_id: int):
+        if not self._closed:
+            try:
+                self._stream_natural_eof.emit(int(op_id))
+            except RuntimeError:
+                pass
+
+    def _is_current_source_audio_only(self) -> bool:
+        try:
+            from ui.library_grid_view import _AUDIO_EXTENSIONS, _is_audio_media
+            item = getattr(self.window, 'current_media_item', None)
+            if item is not None and _is_audio_media(item):
+                return True
+            src = self._original.toLocalFile() if isinstance(self._original, QUrl) and self._original.isLocalFile() else ''
+            if src:
+                ext = Path(src).suffix.lower()
+                if ext in _AUDIO_EXTENSIONS:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _dispatch_end_of_media_once(self) -> None:
+        if self._closed or self._eof_dispatched_source_gen == self._source_gen:
+            return
+        self._eof_dispatched_source_gen = self._source_gen
+        self._eof_stall_ticks = 0
+        self._sync_timer.stop()
+        handler = getattr(self.window, 'handle_media_status', None)
+        if callable(handler):
+            handler(QMediaPlayer.MediaStatus.EndOfMedia)
+
+    def _on_stream_natural_eof(self, op_id: int = 0):
+        if self._closed or not self._use_stream_engine():
+            return
+        if op_id > 0 and hasattr(self.stream, '_op_id') and int(op_id) != int(getattr(self.stream, '_op_id', 0)):
+            return
+        if self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+            return
+        if self.window.playback_bar.time_slider.isSliderDown():
+            return
+        if self._eof_dispatched_source_gen == self._source_gen:
+            return
+        # Clear pending flag so _sync_tick does not fire a duplicate EOF.
+        if hasattr(self.stream, 'consume_natural_eof'):
+            self.stream.consume_natural_eof()
+        if self._is_current_source_audio_only():
+            # Qt6 FFmpeg QMediaPlayer with audioOutput()==None never emits EndOfMedia for audio-only
+            # files (FLAC/MP3/WAV/M4A/etc.), so natural PCM EOF from AudioStreamEngine is authoritative.
+            self._dispatch_end_of_media_once()
 
     def _position_changed(self, position):
         if self._closed or not self._use_stream_engine():
@@ -1375,8 +1453,26 @@ class AudioEffectsController(QObject):
             else:
                 self._fallback_to_qt_native(stream_err)
             return
-        if not self.stream.is_active():
+        if hasattr(self.stream, 'consume_natural_eof') and self.stream.consume_natural_eof():
+            self._on_stream_natural_eof(0)
             return
+        if not self.stream.is_active():
+            if (
+                not self.window.playback_bar.time_slider.isSliderDown()
+                and self.player.audioOutput() is None
+                and self._eof_dispatched_source_gen != self._source_gen
+            ):
+                dur = int(self.player.duration() or 0)
+                pos = int(self.player.position() or 0)
+                if dur > 0 and pos >= max(0, dur - 250):
+                    self._eof_stall_ticks += 1
+                    needed = 1 if self._is_current_source_audio_only() else 2
+                    if self._eof_stall_ticks >= needed:
+                        self._dispatch_end_of_media_once()
+                else:
+                    self._eof_stall_ticks = 0
+            return
+        self._eof_stall_ticks = 0
         if self.window.playback_bar.time_slider.isSliderDown():
             return
         if time.monotonic() - self._last_sync_at < 8.0:

@@ -176,6 +176,9 @@ class PlaybackBar(QFrame):
         self.init_ui()
         self.video_mini_placeholder.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.mini_video_dock = MiniVideoDock(self.video_mini_placeholder)
+        from .audio_hifi_stage import MiniAudioCoverWidget
+        self.mini_audio_cover = MiniAudioCoverWidget(self.video_mini_placeholder)
+        self.mini_video_dock.set_audio_cover_widget(self.mini_audio_cover)
         self.info_popup = VideoInfoPopup(None)
         self._current_item_data = None # Biến lưu data bài hát hiện tại
         self.setStyleSheet(PLAYBACK_STYLE)
@@ -533,6 +536,13 @@ class PlaybackBar(QFrame):
             main_win.media_manager.update_metadata(title, artist)
             main_win.media_manager.set_playing(True)
     
+    def set_mini_audio_art(self, is_audio: bool, *, cover_path: str | None = None, file_path: str = ""):
+        """Show crisp album cover + format pill inside the 140x80 mini preview for audio-only files."""
+        if hasattr(self, "mini_audio_cover") and is_audio:
+            self.mini_audio_cover.set_track(cover_path=cover_path, file_path=file_path)
+        if hasattr(self, "mini_video_dock"):
+            self.mini_video_dock.set_audio_mode(bool(is_audio))
+
     # Thêm vào class PlaybackBar
     def set_mini_video_visible(self, visible):
         """Ẩn/Hiện khung chứa video nhỏ"""
