@@ -778,5 +778,190 @@ class FinalAuditPerformanceAndStabilityTests(unittest.TestCase):
             self.assertTrue(SubtitleToolsDialogLogic._can_run_table_shortcut(dummy_tab1))
 
 
+class AudioOnlyStageAndAutoNextTests(unittest.TestCase):
+    def test_audio_only_stage_visible_across_mini_foryou_large_and_restores_video(self):
+        with isolated_window() as pair:
+            w = pair[0] if isinstance(pair, tuple) else pair
+            w.show()
+            w.resize(1200, 720)
+            pump(40)
+
+            audio_item = SimpleNamespace(
+                id="aud_1",
+                title="Best friends",
+                artist="Maon Kurosaki",
+                path="C:/nonexistent/Best friends.flac",
+                duration=298.0,
+                duration_str="04:58",
+                thumbnail=None,
+                media_type="audio",
+            )
+            video_item = SimpleNamespace(
+                id="vid_2",
+                title="Morning Star",
+                artist="Akane Rin",
+                path="C:/nonexistent/Morning Star.mp4",
+                duration=187.0,
+                duration_str="03:07",
+                thumbnail=None,
+                media_type="video",
+            )
+
+            # 1. Home (Mini mode) -> mini_audio_cover visible, video_display hidden
+            w.current_media_item = audio_item
+            w.content_stack.setCurrentWidget(w.home_page)
+            w.manage_video_state("mini")
+            pump(280)
+            self.assertFalse(w.playback_bar.mini_audio_cover.isHidden())
+            self.assertTrue(w.playback_bar.mini_video_dock._audio_mode)
+            self.assertTrue(w.video_display.isHidden())
+            self.assertTrue(w.audio_hifi_stage.isHidden())
+
+            # 2. Large mode -> AudioHiFiStage stays visible even AFTER 200ms final_show timer
+            w.manage_video_state("large")
+            pump(300)
+            self.assertFalse(w.audio_hifi_stage.isHidden())
+            self.assertIs(w.audio_hifi_stage.parent(), w.video_container)
+            self.assertEqual(w.audio_hifi_stage._corner_radius, 0)
+            self.assertTrue(w.video_display.isHidden())
+
+            # 3. For You tab (normal mode) -> AudioHiFiStage mounted in foryou video_container with 12px radius
+            fy_row = next(i for i in range(w.sidebar.count()) if w.sidebar.page_key_at(i) == "for_you")
+            w.handle_sidebar_click(w.sidebar.item(fy_row))
+            pump(320)
+            self.assertFalse(w.audio_hifi_stage.isHidden())
+            self.assertIs(w.audio_hifi_stage.parent(), w.foryou_page.video_container)
+            self.assertEqual(w.audio_hifi_stage._corner_radius, 12)
+            self.assertTrue(w.video_display.isHidden())
+
+            # 4. Switching back to a video track hides Hi-Fi stage & mini cover and restores video_display
+            w.current_media_item = video_item
+            w._sync_audio_hifi_stage()
+            pump(40)
+            self.assertTrue(w.audio_hifi_stage.isHidden())
+            self.assertTrue(w.playback_bar.mini_audio_cover.isHidden())
+            self.assertFalse(w.playback_bar.mini_video_dock._audio_mode)
+            self.assertFalse(w.video_display.isHidden())
+
+    def test_audio_stream_natural_eof_advances_playlist_and_restarts_repeat_one(self):
+        from PySide6.QtMultimedia import QMediaPlayer
+
+        # Engine natural EOF flag semantics
+        eng = AudioStreamEngine()
+        self.addCleanup(eng.shutdown)
+        eng._op_id = 5
+        eng._natural_eof_op_id = 4  # stale op_id must not trigger
+        self.assertFalse(eng.consume_natural_eof())
+        eng._natural_eof_op_id = 5
+        self.assertTrue(eng.consume_natural_eof())
+        self.assertFalse(eng.consume_natural_eof())  # consumed once
+        eng._natural_eof_op_id = 5
+        eng.stop()
+        self.assertFalse(eng.consume_natural_eof())
+
+        # Controller EOF dispatch + deduplication + Repeat One restart
+        with isolated_window() as pair:
+            w = pair[0] if isinstance(pair, tuple) else pair
+            fx = w.audio_effects
+            it1 = SimpleNamespace(
+                id="flac_1",
+                title="Best friends",
+                artist="Maon Kurosaki",
+                path="C:/nonexistent/Best friends.flac",
+                duration=298.0,
+                duration_str="04:58",
+                thumbnail=None,
+                media_type="audio",
+            )
+            it2 = SimpleNamespace(
+                id="mp4_2",
+                title="Morning Star",
+                artist="Akane Rin",
+                path="C:/nonexistent/Morning Star.mp4",
+                duration=187.0,
+                duration_str="03:07",
+                thumbnail=None,
+                media_type="video",
+            )
+            w.active_playlist = [it1, it2]
+            w.current_media_item = it1
+            fx._source_gen = 11
+            fx._eof_dispatched_source_gen = -1
+            fx.stream._op_id = 7
+
+            with patch.object(fx, "_use_stream_engine", return_value=True), \
+                 patch.object(fx.player, "playbackState", return_value=QMediaPlayer.PlaybackState.PlayingState), \
+                 patch.object(w, "play_next") as mock_next:
+                # Stale op_id ignored
+                fx._on_stream_natural_eof(6)
+                mock_next.assert_not_called()
+
+                # Matching op_id dispatches EndOfMedia -> play_next once
+                fx._on_stream_natural_eof(7)
+                mock_next.assert_called_once()
+
+                # Duplicate signal for same _source_gen ignored
+                fx._on_stream_natural_eof(7)
+                mock_next.assert_called_once()
+
+            # Repeat One: replay after stopped WASAPI stream restarts with explicit start_ms_override=0
+            w.set_repeat_mode("one", persist=False)
+            fx._source_info = {"sample_rate": 44100, "channels": 2, "codec": "flac", "track": 0}
+            fx._eof_dispatched_source_gen = fx._source_gen
+            with patch.object(fx, "_use_stream_engine", return_value=True), \
+                 patch.object(fx.stream, "is_active", return_value=False), \
+                 patch.object(fx.player, "playbackState", return_value=QMediaPlayer.PlaybackState.PlayingState), \
+                 patch.object(fx, "_start_or_reconfigure_stream") as mock_start:
+                w._replay_current_media_item()
+                mock_start.assert_called_once_with(start_ms_override=0)
+                self.assertEqual(fx._eof_dispatched_source_gen, -1)
+
+    def test_thumbnail_manager_flac_cover_ffmpeg_args_and_audio_skip(self):
+        import thumbnail.thumbnail_manager as tm_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_flac = tmp_path / "song.flac"
+            fake_flac.write_bytes(b"fLaC" + b"\x00" * 64)
+            cache_dir = tmp_path / "thumbs"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            item = SimpleNamespace(id="flac_test_1", path=str(fake_flac))
+
+            calls = []
+
+            def fake_run_ok(cmd, **_kwargs):
+                calls.append(list(cmd))
+                out = Path(cmd[-1])
+                out.write_bytes(b"\xff\xd8\xff" + b"\x00" * 2048)
+                return SimpleNamespace(returncode=0)
+
+            with patch.object(tm_mod, "CACHE_DIR", cache_dir), \
+                 patch("core.audio_effects.find_tool", return_value="C:/bundled/ffmpeg.exe"), \
+                 patch("subprocess.run", side_effect=fake_run_ok):
+                res = tm_mod.ThumbnailManager.get_thumbnail(item)
+                self.assertIsNotNone(res)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], "C:/bundled/ffmpeg.exe")
+                self.assertIn("-an", calls[0])
+                self.assertIn("-update", calls[0])
+                self.assertIn("-frames:v", calls[0])
+
+            # When FLAC has no embedded cover, must NOT invoke video 00:00:15 / 00:00:01 frame capture
+            item2 = SimpleNamespace(id="flac_no_cover", path=str(fake_flac))
+            calls2 = []
+
+            def fake_run_empty(cmd, **_kwargs):
+                calls2.append(list(cmd))
+                return SimpleNamespace(returncode=1)
+
+            with patch.object(tm_mod, "CACHE_DIR", cache_dir), \
+                 patch("core.audio_effects.find_tool", return_value="C:/bundled/ffmpeg.exe"), \
+                 patch("subprocess.run", side_effect=fake_run_empty):
+                res2 = tm_mod.ThumbnailManager.get_thumbnail(item2)
+                self.assertIsNone(res2)
+                self.assertEqual(len(calls2), 1)
+                self.assertNotIn("-ss", calls2[0])
+
+
 if __name__ == "__main__":
     unittest.main()

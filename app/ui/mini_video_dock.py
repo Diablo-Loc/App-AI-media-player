@@ -8,11 +8,23 @@ class MiniVideoDock(QObject):
         super().__init__(container)
         self.container = container
         self.video = None
+        self._audio_cover = None
+        self._audio_mode = False
         self._awaiting_frame = True
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.refresh)
         container.installEventFilter(self)
+
+    def set_audio_cover_widget(self, widget):
+        self._audio_cover = widget
+        if widget is not None:
+            widget.hide()
+
+    def set_audio_mode(self, enabled: bool):
+        flag = bool(enabled)
+        self._audio_mode = flag
+        self.refresh()
 
     def bind(self, video):
         if self.video is video:
@@ -39,6 +51,8 @@ class MiniVideoDock(QObject):
 
     @Slot(QVideoFrame)
     def _on_frame(self, frame):
+        if self._audio_mode:
+            return
         if self.video is None or self.video.parentWidget() is not self.container:
             return
         if self._awaiting_frame and frame.isValid() and self.refresh():
@@ -46,12 +60,24 @@ class MiniVideoDock(QObject):
 
     @Slot()
     def refresh(self):
-        video = self.video
-        if video is None or video.parentWidget() is not self.container:
-            return False
         if self.container.layout():
             self.container.layout().activate()
         rect = self.container.rect()
+        if self._audio_mode and self._audio_cover is not None:
+            if self.video is not None and self.video.parentWidget() is self.container:
+                self.video.hide()
+            if self._audio_cover.geometry() != rect:
+                self._audio_cover.setGeometry(rect)
+            if self.container.isVisible():
+                self._audio_cover.show()
+                self._audio_cover.raise_()
+                self._audio_cover.update()
+            return True
+        if self._audio_cover is not None and not self._audio_cover.isHidden():
+            self._audio_cover.hide()
+        video = self.video
+        if video is None or video.parentWidget() is not self.container:
+            return False
         if video.geometry() != rect:
             video.setGeometry(rect)
         if self.container.isVisible():
