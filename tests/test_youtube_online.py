@@ -2447,6 +2447,160 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
                 yt.player.stream_recovery_needed.disconnect(recovered_vids.append)
             self.assertEqual(recovered_vids, ["jjskoRh8GTE"])
 
+    def test_hifi_natural_eof_auto_next_zero_wait_cache_and_fast_403_recovery(self):
+        """Verify YouTube Hi-Fi natural EOF triggers auto-next, avoids A<->B loops, uses 0ms stream cache, and fails fast on 403."""
+        from PySide6.QtMultimedia import QMediaPlayer
+        from PySide6.QtWidgets import QApplication
+        from core.youtube_online_player import (
+            OnlineAudioStreamEngine,
+            OnlineVideoSurface,
+            YouTubeOnlinePlaybackController,
+        )
+        from ui.pages.youtube_online_page import YouTubeOnlinePage
+
+        _app = QApplication.instance() or QApplication([])
+
+        # 1. OnlineAudioStreamEngine.has_reached_eof() works after base _writer_loop sets _playing=False + _natural_eof_op_id
+        eng = OnlineAudioStreamEngine()
+        self.addCleanup(eng.shutdown)
+        eng._op_id = 3
+        eng._playing = False
+        eng._paused = False
+        eng._natural_eof_op_id = 2  # stale op_id must be ignored
+        self.assertFalse(eng.has_reached_eof())
+        eng._natural_eof_op_id = 3  # current op_id natural EOF -> True!
+        self.assertTrue(eng.has_reached_eof())
+        eng._paused = True
+        self.assertFalse(eng.has_reached_eof())
+        eng._paused = False
+        eng.stop()
+        self.assertFalse(eng.has_reached_eof())
+
+        # 1b. FFmpeg reconnect flags recover 5xx/network glitches while letting 403 fail fast
+        with patch("core.youtube_online_player.find_tool", return_value="ffmpeg.exe"), \
+             patch("subprocess.Popen") as mock_popen:
+            eng._spawn_ffmpeg("https://cdn/audio.webm", 0, 0, "anull", out_sr=48000)
+            cmd = mock_popen.call_args[0][0]
+            self.assertIn("-reconnect_on_network_error", cmd)
+            self.assertIn("-reconnect_on_http_error", cmd)
+            self.assertIn("500,502,503,504", cmd)
+            self.assertNotIn("-avioflags", cmd)
+
+        # 2. Controller _on_hifi_natural_eof emits track_ended once at real EOF & recovers mid-stream premature EOF
+        surf = OnlineVideoSurface()
+        self.addCleanup(surf.deleteLater)
+        ctrl = YouTubeOnlinePlaybackController(surf)
+        self.addCleanup(ctrl.shutdown)
+        stream = ResolvedStream(
+            video_id="dQw4w9WgXcQ",
+            title="Demo",
+            duration_sec=213.0,
+            audio_url="https://cdn/audio.webm",
+            video_streams={"1080p": {"url": "https://cdn/v1080.mp4", "height": 1080}},
+        )
+        ctrl._stream = stream
+        ctrl._duration_ms = 213000
+        ctrl._using_hifi = True
+        ctrl._is_playing = True
+        ctrl._is_paused = False
+        ctrl._eof_emitted = False
+        ctrl._hifi_engine._op_id = 4
+        ctrl._hifi_engine._natural_eof_op_id = 4
+
+        ended: list[bool] = []
+        ctrl.track_ended.connect(lambda: ended.append(True))
+
+        # Stale op_id ignored
+        ctrl._last_pos_ms = 213000
+        with patch.object(ctrl, "position_ms", return_value=213000):
+            ctrl._on_hifi_natural_eof(3)
+            self.assertEqual(ended, [])
+
+        # Premature EOF mid-song recovers in-place instead of ending track
+        ctrl._last_pos_ms = 90000
+        with patch.object(ctrl, "position_ms", return_value=90000), \
+             patch.object(ctrl, "_recover_premature_eof") as mock_rec:
+            ctrl._on_hifi_natural_eof(4)
+            mock_rec.assert_called_once()
+            self.assertEqual(ended, [])
+
+        # Real EOF emits track_ended exactly once
+        ctrl._last_pos_ms = 212800
+        with patch.object(ctrl, "position_ms", return_value=212800):
+            ctrl._on_hifi_natural_eof(4)
+            ctrl._on_hifi_natural_eof(4)
+            self.assertEqual(len(ended), 1)
+            self.assertTrue(ctrl._eof_emitted)
+
+        # 3. Permanent HTTP 403 (rc=3436169992) escalates immediately on 1st tick without 4s retry loop
+        self.assertTrue(ctrl._is_permanent_http_stream_error("FFmpeg produced 0 audio bytes (rc=3436169992)"))
+        self.assertFalse(ctrl._is_permanent_http_stream_error("PortAudioError: AUDCLNT_E_DEVICE_INVALIDATED"))
+        ctrl._is_playing = True
+        ctrl._is_paused = False
+        ctrl._eof_emitted = False
+        ctrl._error_recovery_stream = None
+        ctrl._hifi_engine._stream_error = "FFmpeg produced 0 audio bytes (rc=3436169992)"
+        with patch.object(ctrl, "_trigger_stream_recovery_once") as mock_trig:
+            ctrl._on_clock_tick()
+            mock_trig.assert_called_once()
+
+        # 4. Page zero-wait cached stream hit + non-looping related autoplay + chunked related render
+        with tempfile.TemporaryDirectory(prefix="botube-yt-autonext-") as yt_td, \
+             patch("core.youtube_online_client.storage_dir", return_value=Path(yt_td)):
+            page = YouTubeOnlinePage()
+            try:
+                it_a = OnlineVideoItem(video_id="aaaaaaaaaaa", title="Song A")
+                it_b = OnlineVideoItem(video_id="bbbbbbbbbbb", title="Song B")
+                it_c = OnlineVideoItem(video_id="ccccccccccc", title="Song C")
+                cached_b = ResolvedStream(
+                    video_id=it_b.video_id,
+                    title=it_b.title,
+                    duration_sec=180.0,
+                    audio_url="https://cdn/b.webm",
+                    video_streams={"1080p": {"url": "https://cdn/b.mp4", "height": 1080}},
+                )
+                page.client._stream_cache[it_b.video_id] = cached_b
+                self.assertIs(page.client.get_cached_stream(it_b.video_id), cached_b)
+                page.client.invalidate_cached_stream(it_b.video_id)
+                self.assertIsNone(page.client.get_cached_stream(it_b.video_id))
+                page.client._stream_cache[it_b.video_id] = cached_b
+
+                # Zero-wait cache hit in _start_watching_item must NOT spawn a 'stream' worker thread
+                async_slots: list[str] = []
+                with patch.object(page, "_run_async", side_effect=lambda slot, *a, **kw: async_slots.append(slot)), \
+                     patch.object(page, "_on_stream_resolved") as mock_res:
+                    page._start_watching_item(it_b)
+                    mock_res.assert_called_once_with(cached_b)
+                    self.assertNotIn("stream", async_slots)
+                    self.assertIn("watch_meta", async_slots)
+
+                # Auto-next skips recently played Song A & current Song B to avoid A<->B loop and picks Song C
+                page._current_item = it_b
+                page._queue = [it_a, it_b]
+                page._queue_index = 1
+                page._current_watch = OnlineWatchInfo(video_id=it_b.video_id, related=[it_a, it_b, it_c])
+                self.assertEqual(page._pick_next_related_item().video_id, it_c.video_id)
+
+                # Manual Next (force_related=True) advances even when autoplay=False and repeat=True
+                page._autoplay = False
+                page._repeat_mode = True
+                with patch.object(page, "_start_watching_item") as mock_watch:
+                    page.play_next(force_related=True)
+                    mock_watch.assert_called_once()
+                    self.assertEqual(mock_watch.call_args[0][0].video_id, it_c.video_id)
+
+                # Chunked related list renders first 6 immediately and finishes remaining rows cleanly
+                many_rel = [OnlineVideoItem(video_id=f"vid_{i:07d}", title=f"Rel {i}") for i in range(14)]
+                page._render_related_list(many_rel)
+                self.assertEqual(len(page._related_pending_items), 8)
+                while page._related_pending_items:
+                    page._drain_related_batch()
+                self.assertEqual(len(page._related_pending_items), 0)
+            finally:
+                page.shutdown()
+                page.deleteLater()
+                QApplication.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
