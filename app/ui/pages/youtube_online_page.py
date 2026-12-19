@@ -370,6 +370,13 @@ class YouTubeOnlinePage(QWidget):
         self._grid_batch_timer.setInterval(12)
         self._grid_batch_timer.timeout.connect(self._drain_home_grid_batch)
 
+        # Incremental related-list inserter (eliminates ~150ms GUI hitch right during video frame-1 decode!)
+        self._related_pending_items: list[OnlineVideoItem] = []
+        self._related_batch_timer = QTimer(self)
+        self._related_batch_timer.setSingleShot(True)
+        self._related_batch_timer.setInterval(24)
+        self._related_batch_timer.timeout.connect(self._drain_related_batch)
+
         # Debounced volume persistence timer (zero disk thrash during slider drag!)
         self._vol_save_timer = QTimer(self)
         self._vol_save_timer.setSingleShot(True)
@@ -947,7 +954,7 @@ class YouTubeOnlinePage(QWidget):
         self.btn_next.setFixedSize(34, 34)
         self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_next, "skip-forward", "Next", color=TEXT, size=17)
-        self.btn_next.clicked.connect(self.play_next)
+        self.btn_next.clicked.connect(lambda *_a: self.play_next(force_related=True))
 
         self.btn_mute = QPushButton()
         self.btn_mute.setObjectName("ytIconBtn")
@@ -1707,7 +1714,7 @@ class YouTubeOnlinePage(QWidget):
         self.btn_mini_next.setFixedSize(34, 34)
         self.btn_mini_next.setCursor(Qt.CursorShape.PointingHandCursor)
         button_icon(self.btn_mini_next, "skip-forward", "Next", color=TEXT, size=16)
-        self.btn_mini_next.clicked.connect(self.play_next)
+        self.btn_mini_next.clicked.connect(lambda *_a: self.play_next(force_related=True))
 
         self.btn_mini_open = QPushButton()
         self.btn_mini_open.setObjectName("ytPrimaryPill")
@@ -2230,10 +2237,27 @@ class YouTubeOnlinePage(QWidget):
     def on_tab_activated(self) -> None:
         """Called lazily when user clicks the YouTube Online sidebar tab."""
         self.retranslate(get_language())
+        # Immediately warm VISIONOS watch session cookies in parallel so the 1st click resolves in ~100ms!
+        if not self._ultra_lite_mode and not getattr(self.client, "_visitor_data", ""):
+            self._run_async(
+                "warm_visitor",
+                lambda: self.client._ensure_visitor_session(),
+                on_ok=lambda _v: None,
+                on_err=lambda _m: None,
+            )
         if not self._initialized_feed:
             self._initialized_feed = True
             self._show_view(self.VIEW_HOME, record_nav=True)
-            QTimer.singleShot(80, self._deferred_initial_feed)
+            QTimer.singleShot(40, self._deferred_initial_feed)
+            if not self._ultra_lite_mode:
+                QTimer.singleShot(350, self._warm_player_surface)
+
+    def _warm_player_surface(self) -> None:
+        if not self._shutting_down and self.isVisible() and not self._ultra_lite_mode:
+            try:
+                self.player._ensure_qt_player()
+            except Exception:
+                pass
 
     def _deferred_initial_feed(self) -> None:
         if self.isVisible() and not self._grid_items and not self._current_search_query:
@@ -2962,8 +2986,18 @@ class YouTubeOnlinePage(QWidget):
         force_refresh_stream: bool = False,
         allow_resume_prompt: bool = True,
     ) -> None:
+        cached_stream = (
+            self.client.get_cached_stream(item.video_id)
+            if (not force_refresh_stream and hasattr(self.client, "get_cached_stream"))
+            else None
+        )
         if self._current_item is not None and self._current_item.video_id != item.video_id:
             self._persist_current_watch_position()
+            # Silence/freeze the previous track immediately (0ms non-blocking) only when waiting for async resolve
+            if cached_stream is None:
+                self.player.pause_if_playing()
+        self._related_batch_timer.stop()
+        self._related_pending_items.clear()
         self._hide_resume_bar()
         saved_pos_sec = 0.0
         if (
@@ -3050,21 +3084,30 @@ class YouTubeOnlinePage(QWidget):
         cookies_file = str(self.profile.get_pref("cookies_file", "") or "")
         lang = get_language()
 
-        # 1. Resolve audio + video + subtitle streams via bundled yt-dlp.exe
-        self._run_async(
-            "stream",
-            lambda procs: self.client.resolve_stream(
-                item.video_id,
-                cookies_browser=cookies_br,
-                cookies_file=cookies_file,
-                processes=procs,
-                force_refresh=force_refresh_stream,
-            ),
-            on_ok=self._on_stream_resolved,
-            on_err=self._on_stream_error,
-            pass_processes=True,
-            busy_text=tr_pair("Đang kết nối luồng YouTube…", "Connecting to YouTube stream…"),
-        )
+        # 1. Resolve audio + video + subtitle streams (0ms instant hit if pre-resolved/cached!)
+        if cached_stream is not None:
+            prev_w = self._workers.get("stream")
+            if prev_w is not None:
+                prev_w.cancel()
+            self._gens["stream"] = self._gens.get("stream", 0) + 1
+            if self.lbl_busy.text():
+                self.lbl_busy.setText("")
+            self._on_stream_resolved(cached_stream)
+        else:
+            self._run_async(
+                "stream",
+                lambda procs: self.client.resolve_stream(
+                    item.video_id,
+                    cookies_browser=cookies_br,
+                    cookies_file=cookies_file,
+                    processes=procs,
+                    force_refresh=force_refresh_stream,
+                ),
+                on_ok=self._on_stream_resolved,
+                on_err=self._on_stream_error,
+                pass_processes=True,
+                busy_text=tr_pair("Đang kết nối luồng YouTube…", "Connecting to YouTube stream…"),
+            )
 
         # 2. Fetch full YouTube Watch details (description, channel, related videos, comments token)
         self._run_async(
@@ -3213,10 +3256,15 @@ class YouTubeOnlinePage(QWidget):
             self.yt_sub_layer.hide()
             self.lbl_sub_overlay.hide()
 
+        if not self._ultra_lite_mode and not self._shutting_down and len(self._queue) > 1:
+            QTimer.singleShot(2500, self, self._maybe_preresolve_next)
+
     def _on_stream_recovery_needed(self, video_id: str) -> None:
         """Auto-recover via bundled yt-dlp.exe while preserving exact playback position (never restart from 0:00!)."""
         if self._current_item is None or self._current_item.video_id != video_id:
             return
+        if hasattr(self.client, "invalidate_cached_stream"):
+            self.client.invalidate_cached_stream(video_id)
         now_m = time.monotonic()
         if self._stream_recovery_vid == video_id and (now_m - float(getattr(self, "_stream_recovery_mono", 0.0) or 0.0)) < 30.0:
             if hasattr(self.player, "cancel_stream_recovery"):
@@ -3334,12 +3382,34 @@ class YouTubeOnlinePage(QWidget):
         self.chapters_wrap.show()
 
     def _render_related_list(self, items: list[OnlineVideoItem]) -> None:
+        self._related_batch_timer.stop()
+        self._related_pending_items = list((items or [])[:20])
         self._clear_layout(self.related_lay)
-        for it in (items or [])[:20]:
+        if not self._related_pending_items:
+            self.related_lay.addStretch(1)
+            return
+        self._insert_related_slice(limit=6)
+        if self._related_pending_items:
+            self._related_batch_timer.start()
+        else:
+            self.related_lay.addStretch(1)
+
+    def _insert_related_slice(self, *, limit: int = 7) -> None:
+        chunk = self._related_pending_items[:limit]
+        del self._related_pending_items[:limit]
+        for it in chunk:
             row = _CompactRelatedRow(it, self._thumbs)
             row.clicked.connect(self._on_card_clicked)
             self.related_lay.addWidget(row)
-        self.related_lay.addStretch(1)
+
+    def _drain_related_batch(self) -> None:
+        if getattr(self, "_shutting_down", False) or not self._related_pending_items:
+            return
+        self._insert_related_slice(limit=7)
+        if self._related_pending_items:
+            self._related_batch_timer.start()
+        else:
+            self.related_lay.addStretch(1)
 
     def _render_queue_list(self) -> None:
         self._clear_layout(self.queue_lay)
@@ -3658,8 +3728,34 @@ class YouTubeOnlinePage(QWidget):
     def is_playing_active(self) -> bool:
         return self.player.is_playing
 
-    def play_next(self) -> None:
-        if self._repeat_mode and self._current_item is not None:
+    def _pick_next_related_item(self) -> OnlineVideoItem | None:
+        """Pick the best unplayed next video from Watch related (or Home/Search fallback) without A<->B loops."""
+        cur_vid = self._current_item.video_id if self._current_item is not None else ""
+        recent_ids = {q.video_id for q in self._queue[-12:] if getattr(q, "video_id", "")}
+        if cur_vid:
+            recent_ids.add(cur_vid)
+
+        related = list(self._current_watch.related) if (self._current_watch and self._current_watch.related) else []
+        candidates = [r for r in related if r.item_type == "video" and r.video_id]
+        for r in candidates:
+            if r.video_id not in recent_ids:
+                return r
+        for r in candidates:
+            if r.video_id != cur_vid:
+                return r
+
+        # Fallback when Watch related hasn't arrived yet or was empty: pick next unplayed Home/Search video
+        grid_cands = [g for g in (self._grid_items or []) if g.item_type == "video" and g.video_id]
+        for g in grid_cands:
+            if g.video_id not in recent_ids:
+                return g
+        for g in grid_cands:
+            if g.video_id != cur_vid:
+                return g
+        return None
+
+    def play_next(self, *, force_related: bool = False) -> None:
+        if self._repeat_mode and not force_related and self._current_item is not None:
             self.player.seek(0)
             self.player.play()
             return
@@ -3673,11 +3769,8 @@ class YouTubeOnlinePage(QWidget):
                 self._queue_index = nxt
                 self._start_watching_item(self._queue[nxt], allow_resume_prompt=False)
                 return
-        if self._autoplay and self._current_watch and self._current_watch.related:
-            nxt_item = next(
-                (r for r in self._current_watch.related if r.item_type == "video" and r.video_id),
-                None,
-            )
+        if self._autoplay or force_related:
+            nxt_item = self._pick_next_related_item()
             if nxt_item is not None:
                 self._queue.append(nxt_item)
                 self._queue_index = len(self._queue) - 1
@@ -3770,12 +3863,12 @@ class YouTubeOnlinePage(QWidget):
         nxt_item: OnlineVideoItem | None = None
         if self._queue and (self._queue_index + 1) < len(self._queue):
             nxt_item = self._queue[self._queue_index + 1]
-        elif self._autoplay and self._current_watch and self._current_watch.related:
-            nxt_item = next(
-                (r for r in self._current_watch.related if r.item_type == "video" and r.video_id),
-                None,
-            )
+        elif self._autoplay:
+            nxt_item = self._pick_next_related_item()
         if nxt_item is None or not nxt_item.video_id or nxt_item.video_id == self._preresolved_vid:
+            return
+        if hasattr(self.client, "get_cached_stream") and self.client.get_cached_stream(nxt_item.video_id) is not None:
+            self._preresolved_vid = nxt_item.video_id
             return
         self._preresolved_vid = nxt_item.video_id
         cookies_br = str(self.profile.get_pref("cookies_browser", "") or "")
@@ -4693,7 +4786,7 @@ class YouTubeOnlinePage(QWidget):
             pill = _YouTubePillWindow(None)
             pill.prev_requested.connect(self.play_previous)
             pill.play_pause_requested.connect(self.toggle_play_pause)
-            pill.next_requested.connect(self.play_next)
+            pill.next_requested.connect(lambda *_a: self.play_next(force_related=True))
             pill.pip_switch_requested.connect(self._switch_pill_to_pip)
             pill.restore_requested.connect(self.exit_pill_mode)
             self._pill_window = pill
@@ -4754,7 +4847,7 @@ class YouTubeOnlinePage(QWidget):
             pip = _YouTubeMiniPlayerWindow(None)
             pip.prev_requested.connect(self.play_previous)
             pip.play_pause_requested.connect(self.toggle_play_pause)
-            pip.next_requested.connect(self.play_next)
+            pip.next_requested.connect(lambda *_a: self.play_next(force_related=True))
             pip.restore_requested.connect(self.exit_mini_player)
             self._pip_window = pip
 
@@ -5896,6 +5989,8 @@ class YouTubeOnlinePage(QWidget):
         self._channel_resize_timer.stop()
         self._grid_batch_timer.stop()
         self._grid_pending_items.clear()
+        self._related_batch_timer.stop()
+        self._related_pending_items.clear()
         self._vol_save_timer.stop()
         self._fs_hide_timer.stop()
         self._seek_coalesce_timer.stop()

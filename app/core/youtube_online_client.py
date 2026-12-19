@@ -3160,6 +3160,25 @@ class YouTubeOnlineClient:
                 logger.debug("YouTube visitor session warm-up failed: %s", err)
         return self._visitor_data
 
+    def get_cached_stream(self, video_id: str) -> ResolvedStream | None:
+        """Fast O(1) lock-protected cache lookup so pre-resolved/revisited videos start with 0ms thread latency."""
+        vid = str(video_id or "").strip()
+        if not vid:
+            return None
+        with self._cache_lock:
+            cached = self._stream_cache.get(vid)
+            if cached is not None and (time.monotonic() - cached.resolved_at_mono) < self._STREAM_CACHE_TTL_SEC:
+                return cached
+        return None
+
+    def invalidate_cached_stream(self, video_id: str) -> None:
+        """Evict a stale/rejected stream URL immediately on HTTP 403 or ResourceError recovery."""
+        vid = str(video_id or "").strip()
+        if not vid:
+            return
+        with self._cache_lock:
+            self._stream_cache.pop(vid, None)
+
     def _resolve_stream_innertube_visionos(self, vid: str) -> ResolvedStream | None:
         """Ultra-fast (~0.14s) InnerTube VISIONOS 1.02 direct stream resolver (zero 403 in FFmpeg & QMediaPlayer!)."""
         vis_ua = (
@@ -3395,8 +3414,8 @@ class YouTubeOnlineClient:
                 if resolved2.audio_url or resolved2.progressive_url:
                     resolved = resolved2
         with self._cache_lock:
-            if len(self._stream_cache) >= 12:
-                oldest = sorted(self._stream_cache.items(), key=lambda kv: kv[1].resolved_at_mono)[:4]
+            if len(self._stream_cache) >= 40:
+                oldest = sorted(self._stream_cache.items(), key=lambda kv: kv[1].resolved_at_mono)[:10]
                 for k, _ in oldest:
                     self._stream_cache.pop(k, None)
             self._stream_cache[vid] = resolved
