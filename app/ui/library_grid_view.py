@@ -3,6 +3,7 @@ import math
 from collections import deque
 from pathlib import Path
 from PySide6.QtCore import QObject, QEvent, QRect, Qt, QTimer
+from PySide6.QtWidgets import QToolTip
 from .media_card import MediaCard
 
 _AUDIO_EXTENSIONS = frozenset({
@@ -28,6 +29,7 @@ class LibraryGridView(QObject):
         self.query = ''
         self.sort_mode = 'default'
         self.media_type = 'all'
+        self.playing_media_id = getattr(page, '_pending_playing_media_id', None)
         self.job = None
         self.closed = False
         self.timer = QTimer(self)
@@ -250,19 +252,61 @@ class LibraryGridView(QObject):
         self.cards = ordered_cards
         available = max(0, viewport.width()-margins.left()-margins.right()-gap*(columns-1))
         width, remainder = divmod(available, columns)
+        rebound = bool(spare_cards)
+        playing_id = self.playing_media_id
         for card, index in zip(self.cards, indices):
             item = self.visible[index]
+            is_playing = bool(playing_id and item.id == playing_id)
             signature = (id(item), item.id, item.title, item.mtime, item.thumbnail)
             if getattr(card, '_row_signature', None) != signature:
-                card.bind_media(item)
+                card.bind_media(item, is_active=is_playing)
                 card._row_signature = signature
+                rebound = True
+            else:
+                card.set_active(is_playing)
             row, column = divmod(index, columns)
             x = margins.left()+column*(width+gap)+min(column, remainder)
             card.setGeometry(QRect(x, margins.top()+row*pitch,
                                    max(200, width+(column < remainder)), 210))
             card.show()
+        if rebound and QToolTip.isVisible():
+            QToolTip.hideText()
         self._sync_empty_state(viewport)
         self._publish()
+
+    def set_playing_media_id(self, media_id):
+        self.playing_media_id = media_id
+        for card in self.cards:
+            try:
+                card.set_active(bool(media_id and card.id == media_id))
+            except RuntimeError:
+                pass
+
+    def refresh_thumbnail(self, media_id, thumb_path):
+        if not media_id or not thumb_path:
+            return
+        for seq in (self.source, self.order, self.visible):
+            for it in seq:
+                if getattr(it, 'id', None) == media_id and getattr(it, 'thumbnail', None) != thumb_path:
+                    it.thumbnail = thumb_path
+        for card in self.cards:
+            try:
+                if card.id == media_id:
+                    card.update_thumbnail(thumb_path)
+                    it = card.metadata
+                    card._row_signature = (id(it), it.id, it.title, it.mtime, it.thumbnail)
+            except RuntimeError:
+                pass
+
+    def retranslate_ui(self, lang=None):
+        for card in self.cards:
+            try:
+                card.retranslate_ui(lang)
+            except RuntimeError:
+                pass
+        lbl = getattr(self, '_empty_label', None)
+        if lbl is not None and lbl.isVisible():
+            self._sync_empty_state(self.page.scroll_area.viewport())
 
     def clear(self):
         self.timer.stop()
@@ -272,8 +316,11 @@ class LibraryGridView(QObject):
         self.order = []
         self.source, self.visible = [], []
         self.query = ''
+        if QToolTip.isVisible():
+            QToolTip.hideText()
         for card in self.cards:
             card.hide()
+            card.set_active(False)
             card.thumb_label.clear()
             card._row_signature = None
             card._is_loaded = False

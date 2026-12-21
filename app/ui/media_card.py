@@ -6,6 +6,7 @@ from PySide6.QtGui import QImage, QImageReader, QPixmap, QPixmapCache
 from PySide6.QtCore import Qt, QSize, Signal, QThreadPool, QRunnable, QObject, QPoint, QRect, QEvent
 from PySide6.QtWidgets import (QWidget, QLabel, QVBoxLayout, QSizePolicy, QFrame, QAbstractScrollArea, QApplication)
 from .icons import label_icon
+from .i18n import tr_pair
 from .library_thumbnail_queue import library_thumbnail_queue
 
 QPixmapCache.setCacheLimit(102400)
@@ -90,9 +91,11 @@ class MediaCard(QFrame):
         self.id = metadata.id
         self.metadata = metadata
         self._is_active = False
+        self._styled_active_state = None
         self._is_loaded = False # Cờ đánh dấu đã load xong chưa
         self._current_worker = None #Theo dõi worker hiện tại
         self._attempt_key = None
+        self.setProperty("_i18n_skip_tip", True)
         
         # Tạo Cache Key khởi tạo
         self._update_cache_key()
@@ -133,18 +136,40 @@ class MediaCard(QFrame):
 
         # --- THUMBNAIL ---
         self.thumb_label = QLabel()
+        self.thumb_label.setObjectName("cardThumb")
         self.thumb_label.setFixedHeight(125) 
         self.thumb_label.setAlignment(Qt.AlignCenter)
         self.thumb_label.setStyleSheet("""
-            background-color: #000000; 
-            border-radius: 6px;
-            border: 1px solid #333;
+            QLabel#cardThumb {
+                background-color: #000000; 
+                border-radius: 6px;
+                border: 1px solid #333;
+            }
         """)
+
+        # Compact floating active-track indicator pill (shown only while playing)
+        self.playing_badge = QLabel(tr_pair("▸ Đang phát", "▸ Playing"), self.thumb_label)
+        self.playing_badge.setObjectName("cardPlayingBadge")
+        self.playing_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.playing_badge.setStyleSheet("""
+            QLabel#cardPlayingBadge {
+                background-color: rgba(11, 22, 19, 226);
+                color: #8CF5D2;
+                border: 1px solid rgba(119, 224, 190, 0.78);
+                border-radius: 6px;
+                padding: 2px 8px;
+                font-size: 10.5px;
+                font-weight: 700;
+            }
+        """)
+        self.playing_badge.adjustSize()
+        self.playing_badge.move(8, 8)
+        self.playing_badge.hide()
         
         # --- INFO ---
         self.title_label = QLabel(self.metadata.title)
         self.title_label.setObjectName("cardTitle")
-        self.title_label.setToolTip(str(self.metadata.title or ""))
+        self.title_label.setProperty("_i18n_skip", True)
         self.title_label.setWordWrap(True)
         self.title_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.title_label.setFixedHeight(36) 
@@ -162,7 +187,10 @@ class MediaCard(QFrame):
         
         self.date_label = QLabel(date_text)
         self.date_label.setObjectName("cardDate")
+        self.date_label.setProperty("_i18n_skip", True)
         self.date_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+
+        self._apply_tooltip(self.metadata)
 
         layout.addWidget(self.thumb_label)
         layout.addWidget(self.title_label)
@@ -170,6 +198,16 @@ class MediaCard(QFrame):
         layout.addStretch()
 
         self.refresh_style()
+
+    def _apply_tooltip(self, metadata):
+        title = str(getattr(metadata, "title", "") or "")
+        artist = str(getattr(metadata, "artist", "") or "").strip()
+        if artist and artist.lower() not in ("unknown", "unknown artist"):
+            tip = f"{title}\n{artist}"
+        else:
+            tip = title
+        self.title_label.setToolTip(title)
+        self.setToolTip(tip)
 
     def paintEvent(self, event):
         """Lazy Loading: Chỉ load khi Widget thực sự vẽ lên màn hình"""
@@ -326,8 +364,9 @@ class MediaCard(QFrame):
             self.update()
         return super().event(event)
 
-    def bind_media(self, metadata):
+    def bind_media(self, metadata, is_active=None):
         """Reuse a presentation card; emitted selection always uses current metadata."""
+        old_id = self.id
         self._cancel_thumbnail()
         self.media_item = self.metadata = metadata
         self.id = metadata.id
@@ -335,7 +374,7 @@ class MediaCard(QFrame):
         self._attempt_key = None
         self._missing_thumb_path = None
         self.title_label.setText(metadata.title)
-        self.title_label.setToolTip(str(metadata.title or ""))
+        self._apply_tooltip(metadata)
         raw_date = getattr(metadata, 'mtime', None)
         date_text = raw_date if isinstance(raw_date, str) else ''
         if isinstance(raw_date, (float, int)) and raw_date > 0:
@@ -346,12 +385,16 @@ class MediaCard(QFrame):
         self.date_label.setText(date_text)
         self._update_cache_key()
         self.show_default_icon()
+        if is_active is not None:
+            self.set_active(bool(is_active))
+        elif old_id != self.id and self._is_active:
+            self.set_active(False)
 
     def show_default_icon(self):
         self.thumb_label.clear()
         label_icon(self.thumb_label, "music", size=36)
         self.thumb_label.setStyleSheet("""
-            QLabel {
+            QLabel#cardThumb {
                 background-color: #101722;
                 border-radius: 8px;
                 color: #555; 
@@ -360,18 +403,37 @@ class MediaCard(QFrame):
             }
         """)
 
+    def retranslate_ui(self, lang=None):
+        if hasattr(self, "playing_badge") and self.playing_badge is not None:
+            self.playing_badge.setText(tr_pair("▸ Đang phát", "▸ Playing", lang))
+            self.playing_badge.adjustSize()
+
     def set_active(self, is_active: bool):
-        self._is_active = is_active
+        active_bool = bool(is_active)
+        if self._is_active == active_bool and self._styled_active_state == active_bool:
+            return
+        self._is_active = active_bool
         self.refresh_style()
+
+    set_playing = set_active
 
     def refresh_style(self):
         """CSS Styling"""
+        self._styled_active_state = bool(self._is_active)
         if self._is_active:
-            bg_color = "#19372F"
+            bg_color = "#16332B"
+            hover_bg = "#1D4036"
             border_color = "#77E0BE"
+            hover_border = "#96F0D3"
+            title_color = "#A9F1D9"
+            date_color = "#7EC9B2"
         else:
             bg_color = "#151C26"
+            hover_bg = "#1B2431"
             border_color = "#273445"
+            hover_border = "#3A4D65"
+            title_color = "#FFFFFF"
+            date_color = "#AAAAAA"
 
         self.setStyleSheet(f"""
             MediaCard {{
@@ -380,22 +442,32 @@ class MediaCard(QFrame):
                 border: 2px solid {border_color};
             }}
             MediaCard:hover {{
-                background-color: #1B2431;
+                background-color: {hover_bg};
+                border: 2px solid {hover_border};
             }}
             #cardTitle {{
                 font-weight: bold;
                 font-size: 13px;
-                color: #FFFFFF;
+                color: {title_color};
                 background: transparent;
                 border: none;
             }}
             #cardDate {{
                 font-size: 11px;
-                color: #AAAAAA;
+                color: {date_color};
                 background: transparent;
                 border: none;
             }}
         """)
+        if hasattr(self, "playing_badge") and self.playing_badge is not None:
+            if self._is_active:
+                self.playing_badge.setText(tr_pair("▸ Đang phát", "▸ Playing"))
+                self.playing_badge.adjustSize()
+                self.playing_badge.move(8, 8)
+                self.playing_badge.show()
+                self.playing_badge.raise_()
+            else:
+                self.playing_badge.hide()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:

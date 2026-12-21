@@ -3,7 +3,7 @@ from math import ceil
 import time
 
 from PySide6.QtCore import QObject, QEvent, QTimer, Qt
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QToolTip
 
 from .elided_label import ElidedLabel
 from .icons import label_icon
@@ -172,6 +172,8 @@ class PlaylistViewport(QObject):
 
     def refresh(self, prepared_indices=None):
         p = self.page
+        if QToolTip.isVisible():
+            QToolTip.hideText()
         self.index_by_id = (prepared_indices if prepared_indices is not None else
                             {item.id: i for i, item in enumerate(p.all_items_data)})
         self.indices.clear()
@@ -218,8 +220,13 @@ class PlaylistViewport(QObject):
             label_icon(thumb, 'music', size=24)
             thumb.setStyleSheet('background-color: #222; border: none;')
             card._bound_item = item
-        card._playlist_title.setText(item.title)
-        card._playlist_artist.setText(getattr(item, 'artist', 'Unknown'))
+        title = str(getattr(item, 'title', '') or '')
+        artist = str(getattr(item, 'artist', None) or 'Unknown')
+        card._playlist_title.setText(title)
+        card._playlist_title.setToolTip(title)
+        card._playlist_artist.setText(artist)
+        card._playlist_artist.setToolTip(artist)
+        card.setToolTip(title)
         card._playlist_item = item
         card._playlist_index.setText(str(index + 1))
         largest = max(index + 1, len(p.all_items_data))
@@ -243,6 +250,7 @@ class PlaylistViewport(QObject):
         available += [card for card in self.rows if card not in self.indices.values()]
         retained = {i: card for i, card in self.indices.items() if i in wanted}
         p.playlist_items_widget.setUpdatesEnabled(False)
+        rebound = False
         try:
             for i in range(first, last):
                 item = p.all_items_data[i]
@@ -251,6 +259,7 @@ class PlaylistViewport(QObject):
                     card = available.pop() if available else self._new_card(i, item)
                     self._bind(card, i, item)
                     retained[i] = card
+                    rebound = True
                 card.setGeometry(self.MARGIN, self.MARGIN + i * self.PITCH,
                                  max(1, viewport.width() - 20), self.ROW_HEIGHT)
                 card.show()
@@ -264,6 +273,7 @@ class PlaylistViewport(QObject):
                     thumb._current_worker = None
             for card in available:
                 card.hide()
+                rebound = True
                 card._playlist_thumb.setProperty('playlist_visible', False)
                 if card._playlist_thumb._current_worker:
                     card._playlist_thumb._current_worker.cancel()
@@ -274,6 +284,33 @@ class PlaylistViewport(QObject):
             p.is_loading = False
         finally:
             p.playlist_items_widget.setUpdatesEnabled(True)
+        if rebound and QToolTip.isVisible():
+            QToolTip.hideText()
+
+    def refresh_thumbnail(self, media_id, thumb_path):
+        if not media_id or not thumb_path:
+            return
+        p = self.page
+        for seq in (p.master_data, p.original_data, p.all_items_data, self.playback_order):
+            for it in seq or ():
+                if getattr(it, 'id', None) == media_id and getattr(it, 'thumbnail', None) != thumb_path:
+                    it.thumbnail = thumb_path
+        card = p.cards_map.get(media_id)
+        if card is not None:
+            thumb = getattr(card, '_playlist_thumb', None)
+            if thumb is not None:
+                thumb.item_data = getattr(card, '_playlist_item', thumb.item_data)
+                if thumb.item_data is not None:
+                    thumb.item_data.thumbnail = thumb_path
+                old_key = thumb.cache_key
+                thumb._build_cache_key()
+                if old_key != thumb.cache_key or not thumb._is_loaded:
+                    if thumb._current_worker:
+                        thumb._current_worker.cancel()
+                        thumb._current_worker = None
+                    thumb._is_loaded = False
+                    if p.isVisible() and thumb.property('playlist_visible') is True:
+                        thumb._start_async_loading()
 
     def mark(self, media_id):
         p = self.page

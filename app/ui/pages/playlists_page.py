@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -176,6 +177,7 @@ class _CollectionTrackRow(QFrame):
         self.setFixedHeight(78)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setProperty("_i18n_skip_tip", True)
         self.media_item: Optional[Any] = None
         self._bound_thumb_key: Optional[str] = None
 
@@ -200,12 +202,14 @@ class _CollectionTrackRow(QFrame):
         info_col.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.lbl_title = ElidedLabel("", max_lines=1)
+        self.lbl_title.setProperty("_i18n_skip", True)
         self.lbl_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.lbl_title.setStyleSheet("color: #F0F5FB; font-size: 13.5px; font-weight: 600;")
+        self.lbl_title.setStyleSheet("ElidedLabel { color: #F0F5FB; font-size: 13.5px; font-weight: 600; background: transparent; border: none; }")
 
         self.lbl_artist = ElidedLabel("", max_lines=1)
+        self.lbl_artist.setProperty("_i18n_skip", True)
         self.lbl_artist.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.lbl_artist.setStyleSheet("color: #8A9BB0; font-size: 12px;")
+        self.lbl_artist.setStyleSheet("ElidedLabel { color: #8A9BB0; font-size: 12px; background: transparent; border: none; }")
 
         self.lbl_top_meta = QLabel()
         self.lbl_top_meta.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -332,11 +336,14 @@ class _CollectionTrackRow(QFrame):
             self.thumb.setStyleSheet("background-color: #131B26; border-radius: 7px; border: none;")
             self._bound_thumb_key = self.thumb.cache_key
 
-        self.lbl_title.setText(getattr(media, "title", "Unknown"))
-        artist = getattr(media, "artist", "Unknown Artist") or "Unknown Artist"
+        title_str = str(getattr(media, "title", "Unknown") or "Unknown")
+        self.lbl_title.setText(title_str)
+        raw_artist = str(getattr(media, "artist", "Unknown Artist") or "Unknown Artist")
+        artist = raw_artist
         if getattr(media, "path", "") and not os.path.exists(media.path):
             artist = f"{artist}  ·  {translate_text('Thiếu file gốc')}"
         self.lbl_artist.setText(artist)
+        self.setToolTip(f"{title_str}\n{raw_artist}" if raw_artist and raw_artist != "Unknown Artist" else title_str)
         dur = float(getattr(media, "duration", 0.0) or 0.0)
         self.lbl_duration.setText(format_duration_mmss(dur) if dur > 0 else "--:--")
 
@@ -368,10 +375,10 @@ class _CollectionTrackRow(QFrame):
 
         if is_playing:
             self.setStyleSheet(self.STYLE_ACTIVE)
-            self.lbl_title.setStyleSheet("color: #8CF0D0; font-size: 13.5px; font-weight: 700;")
+            self.lbl_title.setStyleSheet("ElidedLabel { color: #8CF0D0; font-size: 13.5px; font-weight: 700; background: transparent; border: none; }")
         else:
             self.setStyleSheet(self.STYLE_NORMAL)
-            self.lbl_title.setStyleSheet("color: #F0F5FB; font-size: 13.5px; font-weight: 600;")
+            self.lbl_title.setStyleSheet("ElidedLabel { color: #F0F5FB; font-size: 13.5px; font-weight: 600; background: transparent; border: none; }")
 
         button_icon(
             self.btn_fav,
@@ -453,6 +460,8 @@ class _CollectionTrackViewport(QObject):
                 row.thumb._current_worker.cancel()
                 row.thumb._current_worker = None
         self.active.clear()
+        if QToolTip.isVisible():
+            QToolTip.hideText()
         total_h = max(0, len(self.items) * self.PITCH + self.TOP_PAD * 2) if self.items else 0
         self.page.track_canvas.setMinimumHeight(total_h)
         self.render()
@@ -481,6 +490,7 @@ class _CollectionTrackViewport(QObject):
         in_fav_view = self.page.selected_collection_id == FAVORITES_COLLECTION_ID
 
         self.page.track_canvas.setUpdatesEnabled(False)
+        rebound = False
         try:
             for idx in range(first, last):
                 media = self.items[idx]
@@ -516,6 +526,7 @@ class _CollectionTrackViewport(QObject):
                         top_view=tv,
                     )
                     row._row_bind_sig = row_sig
+                    rebound = True
                 y = self.TOP_PAD + idx * self.PITCH
                 row.setGeometry(self.SIDE_PAD, y, vp_w, self.ROW_H)
                 row.show()
@@ -530,6 +541,7 @@ class _CollectionTrackViewport(QObject):
 
             for row in free:
                 row.hide()
+                rebound = True
                 row.thumb.setProperty("playlist_visible", False)
                 if row.thumb._current_worker:
                     row.thumb._current_worker.cancel()
@@ -537,6 +549,8 @@ class _CollectionTrackViewport(QObject):
             self.active = retained
         finally:
             self.page.track_canvas.setUpdatesEnabled(True)
+        if rebound and QToolTip.isVisible():
+            QToolTip.hideText()
 
     def _create_row(self) -> _CollectionTrackRow:
         row = _CollectionTrackRow(self.page.track_canvas)
@@ -714,13 +728,18 @@ class PlaylistsPage(QWidget):
         rail_layout.addLayout(folder_hdr)
 
         self.folder_scroll = QScrollArea()
+        self.folder_scroll.setObjectName("folderScroll")
         self.folder_scroll.setWidgetResizable(True)
         self.folder_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.folder_scroll.setMaximumHeight(150)
-        self.folder_scroll.setStyleSheet("background: transparent; border: none;")
+        self.folder_scroll.setStyleSheet(
+            "QScrollArea#folderScroll, QScrollArea#folderScroll > QWidget#qt_scrollarea_viewport { "
+            "background: transparent; border: none; }"
+        )
 
         self.folder_container = QWidget()
-        self.folder_container.setStyleSheet("background: transparent;")
+        self.folder_container.setObjectName("folderContainer")
+        self.folder_container.setStyleSheet("QWidget#folderContainer { background: transparent; }")
         self.folder_layout = QVBoxLayout(self.folder_container)
         self.folder_layout.setContentsMargins(2, 0, 2, 0)
         self.folder_layout.setSpacing(3)
@@ -759,7 +778,7 @@ class PlaylistsPage(QWidget):
         hero_meta.setSpacing(4)
         hero_meta.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.lbl_collection_title = ElidedLabel("Bài hát Yêu thích", max_lines=1)
-        self.lbl_collection_title.setStyleSheet("font-size: 24px; font-weight: 700; color: #F4F8FC;")
+        self.lbl_collection_title.setStyleSheet("ElidedLabel { font-size: 24px; font-weight: 700; color: #F4F8FC; background: transparent; border: none; }")
         self.lbl_collection_stats = QLabel("0 bài hát")
         self.lbl_collection_stats.setStyleSheet("font-size: 12.5px; color: #8A9BB0;")
         hero_meta.addWidget(self.lbl_collection_title)
@@ -789,7 +808,7 @@ class PlaylistsPage(QWidget):
             lbl_val.setMinimumWidth(0)
             lbl_val.setFixedHeight(22)
             lbl_val.setStyleSheet(
-                f"color: {'#77E0BE' if accent else '#EDF3FA'}; font-size: 15px; font-weight: 700;"
+                f"ElidedLabel {{ color: {'#77E0BE' if accent else '#EDF3FA'}; font-size: 15px; font-weight: 700; background: transparent; border: none; }}"
             )
             col_lay.addWidget(lbl_cap)
             col_lay.addWidget(lbl_val)
@@ -968,12 +987,17 @@ class PlaylistsPage(QWidget):
         empty_layout.addWidget(self.lbl_empty_desc, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.track_scroll = QScrollArea()
+        self.track_scroll.setObjectName("collectionTrackScroll")
         self.track_scroll.setWidgetResizable(True)
         self.track_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.track_scroll.setStyleSheet("background: transparent; border: none;")
+        self.track_scroll.setStyleSheet(
+            "QScrollArea#collectionTrackScroll, QScrollArea#collectionTrackScroll > QWidget#qt_scrollarea_viewport { "
+            "background: transparent; border: none; }"
+        )
 
         self.track_canvas = QWidget()
-        self.track_canvas.setStyleSheet("background: transparent;")
+        self.track_canvas.setObjectName("collectionTrackCanvas")
+        self.track_canvas.setStyleSheet("QWidget#collectionTrackCanvas { background: transparent; }")
         self.track_scroll.setWidget(self.track_canvas)
 
         right_col.addWidget(self.empty_card, 1)
@@ -1267,8 +1291,9 @@ class PlaylistsPage(QWidget):
 
             folder_name = Path(fpath).name or fpath
             lbl = ElidedLabel(folder_name, max_lines=1)
+            lbl.setProperty("_i18n_skip", True)
             lbl.setToolTip(fpath)
-            lbl.setStyleSheet("color: #B9C8D9; font-size: 12px; font-weight: 500; border: none;")
+            lbl.setStyleSheet("ElidedLabel { color: #B9C8D9; font-size: 12px; font-weight: 500; border: none; background: transparent; }")
 
             btn_rm = QPushButton()
             btn_rm.setFixedSize(22, 22)

@@ -15,10 +15,16 @@ class BaseVideoPage(QWidget):
         self.layout.addWidget(description)
 
         self.scroll_area = QScrollArea() # Đặt tên trùng với MainWindow để dễ trỏ
+        self.scroll_area.setObjectName("mediaGridScroll")
         self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setStyleSheet("background: transparent; border: none;")
+        self.scroll_area.setStyleSheet(
+            "QScrollArea#mediaGridScroll, QScrollArea#mediaGridScroll > QWidget#qt_scrollarea_viewport { "
+            "background: transparent; border: none; }"
+        )
         
         self.grid_container = QWidget()
+        self.grid_container.setObjectName("mediaGridContainer")
+        self.grid_container.setStyleSheet("QWidget#mediaGridContainer { background: transparent; }")
         self.grid_layout = QGridLayout(self.grid_container) # Đây là nơi MainWindow sẽ vẽ video vào
         self.grid_layout.setSpacing(15)
         self.grid_layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)

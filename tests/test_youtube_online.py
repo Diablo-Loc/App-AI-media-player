@@ -2545,6 +2545,7 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
             mock_trig.assert_called_once()
 
         # 4. Page zero-wait cached stream hit + non-looping related autoplay + chunked related render
+        import time
         with tempfile.TemporaryDirectory(prefix="botube-yt-autonext-") as yt_td, \
              patch("core.youtube_online_client.storage_dir", return_value=Path(yt_td)):
             page = YouTubeOnlinePage()
@@ -2558,6 +2559,7 @@ class TestYouTubeBugfixBatch10(unittest.TestCase):
                     duration_sec=180.0,
                     audio_url="https://cdn/b.webm",
                     video_streams={"1080p": {"url": "https://cdn/b.mp4", "height": 1080}},
+                    resolved_at_mono=time.monotonic(),
                 )
                 page.client._stream_cache[it_b.video_id] = cached_b
                 self.assertIs(page.client.get_cached_stream(it_b.video_id), cached_b)

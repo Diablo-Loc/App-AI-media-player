@@ -962,6 +962,143 @@ class AudioOnlyStageAndAutoNextTests(unittest.TestCase):
                 self.assertEqual(len(calls2), 1)
                 self.assertNotIn("-ss", calls2[0])
 
+    def test_recycled_tooltips_qtooltip_style_and_library_home_playing_highlight(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QApplication, QToolTip
+        from ui.elided_label import ElidedLabel
+        from ui.i18n import set_language
+        from ui.library_grid_view import library_grid
+        from ui.media_card import MediaCard
+
+        # 1. ElidedLabel.setText updates tooltip and clears line cache
+        lbl = ElidedLabel("The Everlasting Guilty Crown", max_lines=2)
+        self.addCleanup(lbl.deleteLater)
+        self.assertEqual(lbl.toolTip(), "The Everlasting Guilty Crown")
+        lbl.resize(120, lbl.sizeHint().height())
+        _ = lbl.visible_lines()
+        self.assertIsNotNone(lbl._line_cache)
+        lbl.setText("水月友希原创曲「雨中月」")
+        self.assertIsNone(lbl._line_cache)
+        self.assertEqual(lbl.toolTip(), "水月友希原创曲「雨中月」")
+
+        def _make_items(count: int):
+            return [
+                SimpleNamespace(
+                    id=f"trk_{i}",
+                    title=f"Track Title {i:02d} — {'The Everlasting Guilty Crown' if i == 0 else '雨中月'}",
+                    artist=f"Artist {i:02d}",
+                    path=f"C:/nonexistent/track_{i:02d}.mp4",
+                    duration=180.0 + i,
+                    duration_str="03:00",
+                    mtime=1700000000.0 + i,
+                    thumbnail=None,
+                    media_type="video",
+                )
+                for i in range(count)
+            ]
+
+        items = _make_items(60)
+        with isolated_window() as pair:
+            w = pair[0] if isinstance(pair, tuple) else pair
+            w.show()
+            w.resize(1200, 760)
+            pump(40)
+
+            # 2. For You PlaylistViewport recycles rows without stale tooltips AND styles QToolTip cleanly
+            w.content_stack.setCurrentWidget(w.foryou_page)
+            w.foryou_page.load_playlist(items)
+            w.foryou_page.mark_playing_item(items[12].id)
+            pump(60)
+            bar = w.foryou_page.playlist_scroll.verticalScrollBar()
+            bar.setValue(bar.maximum())
+            pump(60)
+            bar.setValue(0)
+            pump(60)
+            w.foryou_page.mark_playing_item(items[12].id)
+            pump(60)
+            for mid, card in w.foryou_page.cards_map.items():
+                bound = card._playlist_item
+                self.assertEqual(card._playlist_title.text(), bound.title)
+                self.assertEqual(card._playlist_title.toolTip(), bound.title)
+                self.assertEqual(card._playlist_artist.toolTip(), bound.artist)
+                self.assertEqual(card.toolTip(), bound.title)
+
+            # Live QTipLabel on active For You title must use Dark Studio slate (#202c3b), NOT pure black bold
+            active_card = w.foryou_page.cards_map[items[12].id]
+            active_title = active_card._playlist_title
+            QToolTip.showText(active_title.mapToGlobal(QPoint(8, 8)), active_title.toolTip(), active_title)
+            pump(40)
+            tip_found = False
+            for tl in QApplication.topLevelWidgets():
+                if tl.metaObject().className() == "QTipLabel" and tl.isVisible():
+                    tip_found = True
+                    img = tl.grab().toImage()
+                    self.assertNotEqual(img.pixelColor(3, 3).name(), "#000000")
+                    self.assertEqual(img.pixelColor(3, 3).name(), "#202c3b")
+                    self.assertFalse(tl.font().bold())
+            QToolTip.hideText()
+            self.assertTrue(tip_found)
+
+            # 3. LibraryGridView playing highlight: tracks active item, moves cleanly, never leaks on recycle
+            w.content_stack.setCurrentWidget(w.library_page)
+            grid = library_grid(w, w.library_page)
+            w._sync_playing_card_highlights(items[0].id)
+            grid.load(items)
+            pump(60)
+            active_cards = [c for c in grid.cards if c._is_active]
+            self.assertEqual([c.id for c in active_cards], [items[0].id])
+            self.assertTrue(active_cards[0].playing_badge.isVisible())
+            self.assertEqual(active_cards[0].playing_badge.text(), "▸ Đang phát")
+
+            # Scroll to bottom: pooled cards reused for tail items must NOT inherit active highlight or stale tooltip
+            lbar = w.library_page.scroll_area.verticalScrollBar()
+            lbar.setValue(lbar.maximum())
+            pump(60)
+            self.assertEqual([c.id for c in grid.cards if c._is_active], [])
+            for c in grid.cards:
+                self.assertEqual(c.title_label.toolTip(), c.metadata.title)
+                self.assertIn(c.metadata.title, c.toolTip())
+                self.assertFalse(c.playing_badge.isVisible())
+
+            # Highlight a bottom track, then clear & reload (simulating tab switch): highlight persists!
+            tail_id = grid.cards[-1].id
+            w._sync_playing_card_highlights(tail_id)
+            pump(30)
+            self.assertEqual([c.id for c in grid.cards if c._is_active], [tail_id])
+            grid.clear()
+            self.assertEqual(grid.playing_media_id, tail_id)
+            self.assertTrue(all(not c._is_active for c in grid.cards))
+            grid.load(items)
+            pump(40)
+            lbar.setValue(lbar.maximum())
+            pump(60)
+            self.assertEqual([c.id for c in grid.cards if c._is_active], [tail_id])
+
+            # 4. Language switch VI -> EN retranslates badge to '▶ Playing' without mutating song title
+            try:
+                set_language("en", persist=False)
+                w._retranslate_offline_chrome("en")
+                pump(30)
+                active_tail = [c for c in grid.cards if c._is_active][0]
+                self.assertEqual(active_tail.playing_badge.text(), "▸ Playing")
+                self.assertIn("Track Title", active_tail.title_label.text())
+            finally:
+                set_language("vi", persist=False)
+                w._retranslate_offline_chrome("vi")
+                pump(20)
+
+            # 5. Home page MediaCards reflect active track on creation AND on track switch
+            w.content_stack.setCurrentWidget(w.home_page)
+            w.current_media_item = items[2]
+            w._sync_playing_card_highlights(items[2].id)
+            w.update_media_grid(items[:8])
+            pump(120)
+            home_cards = w.home_page.grid_container.findChildren(MediaCard)
+            self.assertEqual([c.id for c in home_cards if c._is_active], [items[2].id])
+            w._sync_playing_card_highlights(items[5].id)
+            pump(20)
+            self.assertEqual([c.id for c in home_cards if c._is_active], [items[5].id])
+
 
 if __name__ == "__main__":
     unittest.main()
