@@ -3029,7 +3029,9 @@ class YouTubeOnlinePage(QWidget):
             self._pip_window.set_title(item.title or item.video_id)
 
         self.lbl_watch_title.setText(item.title or item.video_id)
+        self.lbl_watch_title.setToolTip(item.title or item.video_id)
         self.lbl_audio_title.setText(item.title or item.video_id)
+        self.lbl_audio_title.setToolTip(item.title or item.video_id)
         self.lbl_audio_artist.setText(item.channel_name or "YouTube Hi-Fi")
         self.btn_watch_channel.setText(item.channel_name or "YouTube")
         self.lbl_ch_avatar.setText((item.channel_name or "Y")[:1].upper())
@@ -3075,7 +3077,9 @@ class YouTubeOnlinePage(QWidget):
         if item.channel_avatar:
             self._thumbs.load(item.channel_avatar, self.lbl_ch_avatar, QSize(40, 40), radius=20)
         self.lbl_mini_title.setText(item.title)
+        self.lbl_mini_title.setToolTip(item.title or "")
         self.lbl_mini_sub.setText(item.channel_name or "YouTube")
+        self.lbl_mini_sub.setToolTip(item.channel_name or "YouTube")
 
         self._render_queue_list()
         self.profile.record_watch(item, position_sec=saved_pos_sec)
@@ -3126,8 +3130,11 @@ class YouTubeOnlinePage(QWidget):
         if stream.title and self._current_item.title == self._current_item.video_id:
             self._current_item.title = stream.title
             self.lbl_watch_title.setText(stream.title)
+            self.lbl_watch_title.setToolTip(stream.title)
             self.lbl_audio_title.setText(stream.title)
+            self.lbl_audio_title.setToolTip(stream.title)
             self.lbl_mini_title.setText(stream.title)
+            self.lbl_mini_title.setToolTip(stream.title)
         if stream.duration_sec > 0 and self._current_item.duration_sec <= 0:
             self._current_item.duration_sec = int(stream.duration_sec)
         if stream.channel_name and not self._current_item.channel_name:
@@ -3397,8 +3404,9 @@ class YouTubeOnlinePage(QWidget):
     def _insert_related_slice(self, *, limit: int = 7) -> None:
         chunk = self._related_pending_items[:limit]
         del self._related_pending_items[:limit]
+        cur_vid = self._current_item.video_id if self._current_item is not None else ""
         for it in chunk:
-            row = _CompactRelatedRow(it, self._thumbs)
+            row = _CompactRelatedRow(it, self._thumbs, is_active=(bool(cur_vid) and it.video_id == cur_vid))
             row.clicked.connect(self._on_card_clicked)
             self.related_lay.addWidget(row)
 
@@ -5769,10 +5777,12 @@ class YouTubeOnlinePage(QWidget):
                     hdr_cnt.setStyleSheet("color: #8DE7CA; font-size: 12px; font-weight: 600; padding: 2px 4px;")
                     self.lib_lay.addWidget(hdr_cnt)
                 prog_map = self.profile.get_watch_progress_map() if hasattr(self.profile, "get_watch_progress_map") else {}
+                cur_vid = self._current_item.video_id if self._current_item is not None else ""
                 for idx, it in enumerate(items[:100]):
                     row = _CompactRelatedRow(
                         it,
                         self._thumbs,
+                        is_active=(bool(cur_vid) and it.video_id == cur_vid),
                         index_num=idx + 1,
                         progress_ratio=prog_map.get(it.video_id, 0.0),
                     )
@@ -5791,8 +5801,14 @@ class YouTubeOnlinePage(QWidget):
                 hdr_sv.setStyleSheet("color: #8DE7CA; font-size: 13px; font-weight: 700; padding: 4px 2px;")
                 self.lib_lay.addWidget(hdr_sv)
                 q_title = tr_pair("Kênh đăng ký (YouTube)", "Subscriptions (YouTube)")
+                cur_vid = self._current_item.video_id if self._current_item is not None else ""
                 for idx, it in enumerate(yt_subs_videos[:60]):
-                    row = _CompactRelatedRow(it, self._thumbs, index_num=idx + 1)
+                    row = _CompactRelatedRow(
+                        it,
+                        self._thumbs,
+                        is_active=(bool(cur_vid) and it.video_id == cur_vid),
+                        index_num=idx + 1,
+                    )
                     row.clicked.connect(lambda item_obj, i=idx, arr=yt_subs_videos[:60], qt=q_title: self.play_video_item(item_obj, queue=arr, queue_index=i, queue_title=qt))
                     self.lib_lay.addWidget(row)
             if subs:

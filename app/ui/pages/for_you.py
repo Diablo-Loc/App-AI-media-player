@@ -431,7 +431,8 @@ class ForYouPage(QWidget):
         
         # --- 3. BODY CONTAINER ---
         self.body_container = QWidget()
-        self.body_container.setStyleSheet("background-color: #0D1118;")
+        self.body_container.setObjectName("forYouBody")
+        self.body_container.setStyleSheet("QWidget#forYouBody { background-color: #0D1118; }")
         self.main_layout = QHBoxLayout(self.body_container)
         self.main_layout.setContentsMargins(PAGE_GUTTER, PAGE_GUTTER, PAGE_GUTTER, PAGE_GUTTER)
         self.main_layout.setSpacing(PAGE_GUTTER)
@@ -493,7 +494,7 @@ class ForYouPage(QWidget):
         row1.setSpacing(10)
         self.lbl_pl_title = ElidedLabel("Danh sách phát", max_lines=1)
         self.lbl_pl_title.setMinimumWidth(0)
-        self.lbl_pl_title.setStyleSheet("font-size: 16px; font-weight: bold; color: white; border: none;")
+        self.lbl_pl_title.setStyleSheet("ElidedLabel { font-size: 16px; font-weight: bold; color: white; border: none; background: transparent; }")
         self.lbl_count = QLabel("0/0")
         self.lbl_count.setStyleSheet("color: #aaa; font-size: 12px; border: none;")
         
@@ -523,11 +524,16 @@ class ForYouPage(QWidget):
         pl_header_layout.addLayout(row2)
         
         self.playlist_scroll = QScrollArea()
+        self.playlist_scroll.setObjectName("forYouPlaylistScroll")
         self.playlist_scroll.setWidgetResizable(True)
-        self.playlist_scroll.setStyleSheet("border: none; background: transparent;")
+        self.playlist_scroll.setStyleSheet(
+            "QScrollArea#forYouPlaylistScroll, QScrollArea#forYouPlaylistScroll > QWidget#qt_scrollarea_viewport { "
+            "border: none; background: transparent; }"
+        )
         
         self.playlist_items_widget = QWidget()
-        self.playlist_items_widget.setStyleSheet("background: transparent;")
+        self.playlist_items_widget.setObjectName("playlistItemsWidget")
+        self.playlist_items_widget.setStyleSheet("QWidget#playlistItemsWidget { background: transparent; }")
         self.playlist_items_layout = QVBoxLayout(self.playlist_items_widget)
         self.playlist_items_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.playlist_items_layout.setContentsMargins(10, 10, 10, 10)
@@ -591,13 +597,18 @@ class ForYouPage(QWidget):
         info.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         t = ElidedLabel(title, max_lines=2)
         t.setProperty("is_title", True)
-        t.setStyleSheet("color:white; font-weight:600; border:none; font-size: 13px;")
+        t.setProperty("_i18n_skip", True)
+        t.setStyleSheet("ElidedLabel { color: white; font-weight: 600; border: none; font-size: 13px; background: transparent; }")
         t.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         t.setMaximumHeight(38)
-        t.setToolTip(title)
+        t.setToolTip(str(title or ""))
         
         a = ElidedLabel(author)
-        a.setStyleSheet("color:#A3AFBF; font-size: 12px; border:none; background:transparent;")
+        a.setProperty("_i18n_skip", True)
+        a.setStyleSheet("ElidedLabel { color: #A3AFBF; font-size: 12px; border: none; background: transparent; }")
+        a.setToolTip(str(author or ""))
+        card.setProperty("_i18n_skip_tip", True)
+        card.setToolTip(str(title or ""))
         info.addWidget(t)
         info.addWidget(a)
         
@@ -736,16 +747,19 @@ class ForYouPage(QWidget):
         card.setStyleSheet(self.CARD_STYLE_ACTIVE)
         for label in card.findChildren(QLabel):
             if label.property("is_title"):
-                label.setStyleSheet("color: #A9F1D9; font-weight: bold; font-size: 13px; border: none;")
+                label.setStyleSheet("ElidedLabel { color: #A9F1D9; font-weight: bold; font-size: 13px; border: none; background: transparent; }")
 
     def set_card_normal_style(self, card):
         card.setStyleSheet(self.CARD_STYLE_NORMAL)
         for label in card.findChildren(QLabel):
             if label.property("is_title"):
-                label.setStyleSheet("color: #efefef; font-weight: 600; font-size: 13px; border: none;")
+                label.setStyleSheet("ElidedLabel { color: #efefef; font-weight: 600; font-size: 13px; border: none; background: transparent; }")
     
     def mark_playing_item(self, media_id):
         return playlist_view(self).mark(media_id)
+
+    def refresh_thumbnail(self, media_id, thumb_path):
+        return playlist_view(self).refresh_thumbnail(media_id, thumb_path)
 
     # ==========================================
     # CÁC SỰ KIỆN HIỂN THỊ / ẨN (ĐÃ DỌN ĐÙNG HÀM LẶP)

@@ -34,7 +34,7 @@ QWidget#applicationShell QScrollBar::handle:vertical { background: #344254; min-
 QWidget#applicationShell QScrollBar::handle:vertical:hover { background: #53667D; }
 QWidget#applicationShell QScrollBar::add-line:vertical, QWidget#applicationShell QScrollBar::sub-line:vertical { height: 0; }
 QWidget#applicationShell QScrollBar::add-page:vertical, QWidget#applicationShell QScrollBar::sub-page:vertical { background: transparent; }
-QToolTip { background: #202C3B; color: #EDF3FA; border: 1px solid #405267; padding: 6px; }
+QToolTip { background-color: #202C3B; color: #EDF3FA; border: 1px solid #405267; padding: 5px 9px; font-size: 12px; font-weight: normal; }
 """
 
 SIDEBAR_STYLE = """

@@ -10,7 +10,7 @@
   #define AppName "BoTube"
 #endif
 #ifndef AppVersion
-  #define AppVersion "6.3.2"
+  #define AppVersion "6.3.3"
 #endif
 #ifndef AppPublisher
   #define AppPublisher "BoTube Studio"

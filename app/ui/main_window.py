@@ -1911,6 +1911,15 @@ class MainWindow(QMainWindow):
                 self.audio_effects._update_signal_path()
         if hasattr(self, "_update_nav_pin_visual"):
             self._update_nav_pin_visual(lg)
+        lib_page = getattr(self, "library_page", None)
+        lib_virtual = getattr(lib_page, "_library_grid_view", None) if lib_page is not None else None
+        if lib_virtual is not None and hasattr(lib_virtual, "retranslate_ui"):
+            lib_virtual.retranslate_ui(lg)
+        home_page = getattr(self, "home_page", None)
+        if home_page is not None and hasattr(home_page, "grid_container"):
+            for card in home_page.grid_container.findChildren(MediaCard):
+                if hasattr(card, "retranslate_ui"):
+                    card.retranslate_ui(lg)
 
     def _apply_home_grid_view(self, query_text: str | None = None):
         """Unified Home QGridLayout search + media-type filter + sort + resize reflow + empty state."""
@@ -2520,9 +2529,12 @@ class MainWindow(QMainWindow):
         # Lấy vị trí bắt đầu của batch này
         start_index = self.grid_layout.count()
 
+        playing_id = getattr(getattr(self, 'current_media_item', None), 'id', None) or getattr(self, '_playing_media_id', None)
         for i, item in enumerate(items_to_load):
             # A. Tạo Card
             card = MediaCard(item)
+            if playing_id and item.id == playing_id:
+                card.set_active(True)
             card.clicked.connect(self.on_media_clicked)
             card.clicked.connect(lambda i=item: self.sync_to_foryou(i))
             # B. Lưu quản lý
@@ -3015,6 +3027,8 @@ class MainWindow(QMainWindow):
             self.collections_page.set_playing_media_id(media_item.id)
         if hasattr(self, "history_page"):
             self.history_page.set_playing_media_id(media_item.id)
+        if hasattr(self, "_sync_playing_card_highlights"):
+            self._sync_playing_card_highlights(media_item.id)
 
         # =============================
         # 2. CẬP NHẬT GIAO DIỆN (TITLE + ARTIST)
@@ -3442,15 +3456,19 @@ class MainWindow(QMainWindow):
                 self.sync_mini_player_state()
         if hasattr(self, "user_collections"):
             self.user_collections.refresh_media_thumbnail(media_id, thumb_path)
-        for page_attr in ("collections_page", "history_page"):
+        for page_attr in ("collections_page", "history_page", "foryou_page"):
             page = getattr(self, page_attr, None)
             if page is not None and hasattr(page, "refresh_thumbnail"):
                 page.refresh_thumbnail(media_id, thumb_path)
+        lib_page = getattr(self, "library_page", None)
+        lib_virtual = getattr(lib_page, "_library_grid_view", None) if lib_page is not None else None
+        if lib_virtual is not None and hasattr(lib_virtual, "refresh_thumbnail"):
+            lib_virtual.refresh_thumbnail(media_id, thumb_path)
         # 1. Tìm card trong kho (Dictionary) - Siêu nhanh O(1)
         if hasattr(self, 'card_map') and media_id in self.card_map:
             target_card = self.card_map[media_id]
             try:
-                if target_card: 
+                if target_card and (lib_virtual is None or target_card not in lib_virtual.cards):
                     target_card.update_thumbnail(thumb_path)
             except RuntimeError:
                 pass # Card đã bị xóa
@@ -4535,6 +4553,23 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self.ai_progress_bar.sync_overlay_geometry)
             
     
+    def _sync_playing_card_highlights(self, media_id):
+        """Highlight the currently playing track across Library and Home MediaCards."""
+        self._playing_media_id = media_id
+        lib_page = getattr(self, "library_page", None)
+        if lib_page is not None:
+            lib_page._pending_playing_media_id = media_id
+            lib_virtual = getattr(lib_page, "_library_grid_view", None)
+            if lib_virtual is not None:
+                lib_virtual.set_playing_media_id(media_id)
+        home_page = getattr(self, "home_page", None)
+        if home_page is not None and hasattr(home_page, "grid_container"):
+            for card in home_page.grid_container.findChildren(MediaCard):
+                try:
+                    card.set_active(bool(media_id and card.id == media_id))
+                except RuntimeError:
+                    pass
+
     def sync_to_foryou(self, media_item):
         """Đồng bộ thông tin bài hát sang trang For You"""
         if hasattr(self, 'foryou_page'): 

@@ -1975,10 +1975,12 @@ class _OnlineVideoCard(QFrame):
 
         chars_per_line = max(26, (tw - 54) // 7)
         lbl_title = QLabel(_elide_two_lines(item.title, chars_per_line))
+        lbl_title.setObjectName("ytCardTitle")
+        lbl_title.setProperty("_i18n_skip", True)
         lbl_title.setWordWrap(True)
         lbl_title.setFixedHeight(44)
         lbl_title.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        lbl_title.setStyleSheet("color: #F4F5F7; font-size: 14px; font-weight: 700;")
+        lbl_title.setStyleSheet("QLabel#ytCardTitle { color: #F4F5F7; font-size: 14px; font-weight: 700; background: transparent; border: none; }")
         lbl_title.setToolTip(item.title)
         text_col.addWidget(lbl_title)
 
@@ -2100,10 +2102,12 @@ class _CompactRelatedRow(QFrame):
         col.setSpacing(2)
 
         lbl_t = QLabel(_elide_two_lines(item.title, 24 if index_num is not None else 27))
+        lbl_t.setObjectName("ytRelTitle")
+        lbl_t.setProperty("_i18n_skip", True)
         lbl_t.setWordWrap(True)
         lbl_t.setMaximumHeight(42)
         lbl_t.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        lbl_t.setStyleSheet(f"color: {'#A7F3DC' if is_active else '#F2F4F8'}; font-size: 12.5px; font-weight: 600;")
+        lbl_t.setStyleSheet(f"QLabel#ytRelTitle {{ color: {'#A7F3DC' if is_active else '#F2F4F8'}; font-size: 12.5px; font-weight: 600; background: transparent; border: none; }}")
         lbl_t.setToolTip(item.title)
         col.addWidget(lbl_t)
 

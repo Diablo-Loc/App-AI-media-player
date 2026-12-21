@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -187,6 +188,7 @@ class _HistoryTrackRow(QFrame):
         self.setFixedHeight(78)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setProperty("_i18n_skip_tip", True)
         self.view_item: Optional[HistoryItemView] = None
         self._bound_thumb_key: Optional[str] = None
 
@@ -204,12 +206,14 @@ class _HistoryTrackRow(QFrame):
         info_col.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.lbl_title = ElidedLabel("", max_lines=1)
+        self.lbl_title.setProperty("_i18n_skip", True)
         self.lbl_title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.lbl_title.setStyleSheet("color: #F0F5FB; font-size: 13.5px; font-weight: 600;")
+        self.lbl_title.setStyleSheet("ElidedLabel { color: #F0F5FB; font-size: 13.5px; font-weight: 600; background: transparent; border: none; }")
 
         self.lbl_artist = ElidedLabel("", max_lines=1)
+        self.lbl_artist.setProperty("_i18n_skip", True)
         self.lbl_artist.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.lbl_artist.setStyleSheet("color: #8A9BB0; font-size: 12px;")
+        self.lbl_artist.setStyleSheet("ElidedLabel { color: #8A9BB0; font-size: 12px; background: transparent; border: none; }")
 
         self.lbl_meta = QLabel()
         self.lbl_meta.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -279,8 +283,11 @@ class _HistoryTrackRow(QFrame):
             self.thumb.setStyleSheet("background-color: #131B26; border-radius: 7px; border: none;")
             self._bound_thumb_key = self.thumb.cache_key
 
-        self.lbl_title.setText(media.title)
-        self.lbl_artist.setText(media.artist or "Unknown Artist")
+        title_str = str(getattr(media, "title", "") or "")
+        artist_str = str(getattr(media, "artist", None) or "Unknown Artist")
+        self.lbl_title.setText(title_str)
+        self.lbl_artist.setText(artist_str)
+        self.setToolTip(f"{title_str}\n{artist_str}" if artist_str and artist_str != "Unknown Artist" else title_str)
         self.lbl_time_col.setText(item_view.time_text)
 
         dur_str = format_duration_mmss(media.duration)
@@ -296,10 +303,10 @@ class _HistoryTrackRow(QFrame):
 
         if is_playing:
             self.setStyleSheet(self.STYLE_ACTIVE)
-            self.lbl_title.setStyleSheet("color: #8CF0D0; font-size: 13.5px; font-weight: 700;")
+            self.lbl_title.setStyleSheet("ElidedLabel { color: #8CF0D0; font-size: 13.5px; font-weight: 700; background: transparent; border: none; }")
         else:
             self.setStyleSheet(self.STYLE_NORMAL)
-            self.lbl_title.setStyleSheet("color: #F0F5FB; font-size: 13.5px; font-weight: 600;")
+            self.lbl_title.setStyleSheet("ElidedLabel { color: #F0F5FB; font-size: 13.5px; font-weight: 600; background: transparent; border: none; }")
 
         button_icon(
             self.btn_fav,
@@ -412,6 +419,8 @@ class _HistoryViewport(QObject):
                 row.thumb._current_worker = None
         self.active_headers.clear()
         self.active_rows.clear()
+        if QToolTip.isVisible():
+            QToolTip.hideText()
 
         self.page.list_canvas.setMinimumHeight(self.total_height)
         self.render()
@@ -446,6 +455,7 @@ class _HistoryViewport(QObject):
         playing_id = self.page.current_playing_id
 
         self.page.list_canvas.setUpdatesEnabled(False)
+        rebound = False
         try:
             for idx in range(first, last):
                 kind, payload = self.entries[idx]
@@ -481,6 +491,7 @@ class _HistoryViewport(QObject):
                     if getattr(row, "_row_bind_sig", None) != row_sig:
                         row.bind(item_view, is_playing=(mid == playing_id), is_fav=is_fav)
                         row._row_bind_sig = row_sig
+                        rebound = True
                     row.setGeometry(self.SIDE_PAD, y, vp_w, h)
                     row.show()
                     visible = self.page.isVisible() and (y + h > scroll_y) and (y < scroll_y + vp_h)
@@ -496,6 +507,7 @@ class _HistoryViewport(QObject):
                 hdr.hide()
             for row in free_rows:
                 row.hide()
+                rebound = True
                 row.thumb.setProperty("playlist_visible", False)
                 if row.thumb._current_worker:
                     row.thumb._current_worker.cancel()
@@ -505,6 +517,8 @@ class _HistoryViewport(QObject):
             self.active_rows = next_rows
         finally:
             self.page.list_canvas.setUpdatesEnabled(True)
+        if rebound and QToolTip.isVisible():
+            QToolTip.hideText()
 
     def _create_header(self) -> _HistorySectionHeader:
         hdr = _HistorySectionHeader(self.page.list_canvas)
@@ -636,7 +650,7 @@ class HistoryPage(QWidget):
             "color: #77E0BE; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px;"
         )
         self.lbl_resume_text = ElidedLabel("", max_lines=1)
-        self.lbl_resume_text.setStyleSheet("color: #E4EDF7; font-size: 13px; font-weight: 600;")
+        self.lbl_resume_text.setStyleSheet("ElidedLabel { color: #E4EDF7; font-size: 13px; font-weight: 600; background: transparent; border: none; }")
         resume_info.addWidget(lbl_resume_kicker)
         resume_info.addWidget(self.lbl_resume_text)
         resume_layout.addLayout(resume_info, 1)
@@ -738,12 +752,17 @@ class HistoryPage(QWidget):
         empty_layout.addWidget(self.lbl_empty_desc, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.scroll_area = QScrollArea()
+        self.scroll_area.setObjectName("historyScroll")
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll_area.setStyleSheet("background: transparent; border: none;")
+        self.scroll_area.setStyleSheet(
+            "QScrollArea#historyScroll, QScrollArea#historyScroll > QWidget#qt_scrollarea_viewport { "
+            "background: transparent; border: none; }"
+        )
 
         self.list_canvas = QWidget()
-        self.list_canvas.setStyleSheet("background: transparent;")
+        self.list_canvas.setObjectName("historyListCanvas")
+        self.list_canvas.setStyleSheet("QWidget#historyListCanvas { background: transparent; }")
         self.scroll_area.setWidget(self.list_canvas)
 
         root.addWidget(self.empty_card, 1)

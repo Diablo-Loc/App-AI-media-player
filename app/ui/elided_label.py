@@ -9,8 +9,14 @@ class ElidedLabel(QLabel):
         super().__init__(text, parent)
         self.max_lines = max_lines
         self._line_cache = None
-        self.setToolTip(text)
+        self.setToolTip(str(text or ""))
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def setText(self, text):
+        text_str = str(text or "")
+        super().setText(text_str)
+        self._line_cache = None
+        self.setToolTip(text_str)
 
     def sizeHint(self):
         return QSize(0, self.fontMetrics().lineSpacing() * self.max_lines)

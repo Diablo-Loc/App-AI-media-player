@@ -175,6 +175,9 @@ VI_TO_EN: dict[str, str] = {
     '✕ Hủy': '✕ Cancel',
 
     # --- For You Page ---
+    '▸ Đang phát': '▸ Playing',
+    '▶ Đang phát': '▶ Playing',
+    'Đang phát': 'Playing',
     'Tìm kiếm bài hát...': 'Search in queue...',
     'Đang chờ bài hát...': 'Waiting for track...',
     'Danh sách phát': 'Up Next Queue',
@@ -1500,8 +1503,10 @@ def translate_widget_tree(root: QWidget | None, lang: str | None = None) -> None
     widgets.extend(root.findChildren(QWidget))
 
     for w in widgets:
-        # Never touch live lyric rendering surfaces or hidden legacy SettingsPage owner bin
+        # Never touch live lyric rendering surfaces, dynamic user media metadata, or hidden legacy SettingsPage owner bin
         if type(w).__name__ in ('SubtitleLayer', '_ExportLabel', 'DraggableSubtitle'):
+            continue
+        if bool(w.property('_i18n_skip')):
             continue
         p = w
         in_legacy = False
@@ -1516,7 +1521,7 @@ def translate_widget_tree(root: QWidget | None, lang: str | None = None) -> None
         if w.isWindow():
             _translate_single_property(w, '_i18n_vi_wtitle', w.windowTitle, w.setWindowTitle, target)
 
-        if w.toolTip():
+        if w.toolTip() and not bool(w.property('_i18n_skip_tip')):
             _translate_single_property(w, '_i18n_vi_tip', w.toolTip, w.setToolTip, target)
 
         if isinstance(w, QGroupBox):
