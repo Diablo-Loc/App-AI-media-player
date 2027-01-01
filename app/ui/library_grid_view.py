@@ -138,25 +138,35 @@ class LibraryGridView(QObject):
         job = self.job
         if job is None:
             return
-        end = min(len(job['source']), job['offset'] + 500)
-        for item in job['source'][job['offset']:end]:
-            if job['query'] in item.title.lower():
-                job['results'].append(item)
+        try:
+            end = min(len(job['source']), job['offset'] + 500)
+            query = job['query']
+            for item in job['source'][job['offset']:end]:
+                title_txt = str(getattr(item, 'title', None) or '').lower()
+                if query in title_txt:
+                    job['results'].append(item)
+                else:
+                    job['misses'].append(item)
+            job['offset'] = end
+            if end < len(job['source']):
+                self.filter_timer.start(0)
             else:
-                job['misses'].append(item)
-        job['offset'] = end
-        if end < len(job['source']):
-            self.filter_timer.start(0)
-        else:
-            # QGridLayout re-adds matching cards at the end of its item order.
-            # Preserve that legacy queue effect without allocating every card.
-            if job['results']:
-                self.order = job['misses'] + job['results']
+                # QGridLayout re-adds matching cards at the end of its item order.
+                # Preserve that legacy queue effect without allocating every card.
+                if job['results']:
+                    self.order = job['misses'] + job['results']
+                self.job = None
+                if self.queries:
+                    self._start_filter()
+                else:
+                    self.visible = job['results']
+                    self.render()
+        except Exception:
             self.job = None
             if self.queries:
                 self._start_filter()
             else:
-                self.visible = job['results']
+                self.visible = list(self.order)
                 self.render()
 
     def _publish(self):
@@ -237,7 +247,9 @@ class LibraryGridView(QObject):
                 if spare_cards:
                     ordered_cards[pos] = spare_cards.pop()
                 else:
-                    card = MediaCard(self.visible[index], self.page.grid_container)
+                    it = self.visible[index]
+                    card = MediaCard(it, self.page.grid_container)
+                    card._row_signature = (id(it), it.id, it.title, it.mtime, it.thumbnail)
                     card.clicked.connect(self.window.on_media_clicked)
                     card.clicked.connect(self.window.sync_to_foryou)
                     # Keep the established grid/widget API; geometry is managed here.

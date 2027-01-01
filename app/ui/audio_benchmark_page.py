@@ -6,7 +6,7 @@ import threading
 
 import numpy as np
 from PySide6.QtCore import Qt, QThread, QPointF, QSize, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication,
@@ -159,10 +159,20 @@ class BenchmarkAuditionEngine:
         self._xfade_from: tuple[str, bool] | None = None
         self._xfade_pos = 0
         self._xfade_len = 576
+        try:
+            from core.audio_stream_engine import register_portaudio_user
+            register_portaudio_user(self)
+        except Exception:
+            pass
 
     def is_playing(self) -> bool:
         with self._lock:
             return self._playing
+
+    def has_active_thread(self) -> bool:
+        with self._lock:
+            t = self._thread
+        return bool(t is not None and t.is_alive())
 
     def set_branch(self, branch: str):
         target = 'orig' if branch == 'orig' else 'proc'
@@ -299,10 +309,13 @@ class BenchmarkAuditionEngine:
             else:
                 _close_once()
             _leave_mmcss_pro_audio(mmcss_handle)
+            cur_t = threading.current_thread()
             with self._lock:
                 if self._stream is stream:
                     self._stream = None
                     self._playing = False
+                if self._thread is cur_t:
+                    self._thread = None
 
     def stop(self):
         with self._lock:
@@ -315,7 +328,7 @@ class BenchmarkAuditionEngine:
             self._stream = None
             self._stream_lock = None
             self._stream_closed = None
-            self._thread = None
+            self._pair = None
         ev.set()
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=0.25)
@@ -333,6 +346,10 @@ class BenchmarkAuditionEngine:
                     except Exception:
                         pass
                 thread.join(timeout=0.35)
+            if not thread.is_alive():
+                with self._lock:
+                    if self._thread is thread:
+                        self._thread = None
         elif stream is not None:
             def _close_now():
                 if stream_closed is not None:
@@ -372,25 +389,36 @@ class BenchmarkChartCanvas(QWidget):
         self._show_orig = True
         self._show_proc = True
         self._hover_pos: QPointF | None = None
+        self._static_cache: QPixmap | None = None
+        self._static_cache_key = None
+
+    def _invalidate_cache(self):
+        self._static_cache = None
+        self._static_cache_key = None
 
     def set_result(self, result: dict | None):
         self._data = result
+        self._invalidate_cache()
         self.update()
 
     def set_view_mode(self, mode: str):
         self._mode = mode if mode in ('spectrum', 'transfer', 'peaks', 'thd_fft') else 'spectrum'
+        self._invalidate_cache()
         self.update()
 
     def set_match_level(self, match: bool):
         self._match_level = bool(match)
+        self._invalidate_cache()
         self.update()
 
     def set_show_orig(self, show: bool):
         self._show_orig = bool(show)
+        self._invalidate_cache()
         self.update()
 
     def set_show_proc(self, show: bool):
         self._show_proc = bool(show)
+        self._invalidate_cache()
         self.update()
 
     def mouseMoveEvent(self, event):
@@ -403,33 +431,177 @@ class BenchmarkChartCanvas(QWidget):
         self.update()
         super().leaveEvent(event)
 
+    def _ensure_static_pixmap(self, w_i: int, h_i: int, dpr: float) -> QPixmap:
+        from ui.i18n import get_language
+        key = (
+            w_i,
+            h_i,
+            round(float(dpr), 2),
+            id(self._data),
+            self._mode,
+            self._match_level,
+            self._show_orig,
+            self._show_proc,
+            get_language(),
+        )
+        if self._static_cache is not None and self._static_cache_key == key:
+            return self._static_cache
+        pm = QPixmap(max(1, int(round(w_i * dpr))), max(1, int(round(h_i * dpr))))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        cp = QPainter(pm)
+        try:
+            cp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            cp.fillRect(0, 0, w_i, h_i, QColor('#0B1017'))
+            cp.setPen(QPen(QColor('#1D2938'), 1.0))
+            cp.drawRoundedRect(0, 0, max(0, w_i - 1), max(0, h_i - 1), 10, 10)
+            fnt = self.font()
+            fnt.setPointSizeF(8.0)
+            cp.setFont(fnt)
+            fm = cp.fontMetrics()
+            if not self._data:
+                cp.setPen(QColor('#64778B'))
+                cp.drawText(0, 0, w_i, h_i, Qt.AlignmentFlag.AlignCenter, translate_text('Chọn nguồn âm thanh rồi bấm Đo kiểm.'))
+            else:
+                saved_hover = self._hover_pos
+                self._hover_pos = None
+                try:
+                    w = float(w_i)
+                    h = float(h_i)
+                    if self._mode == 'transfer':
+                        self._paint_transfer(cp, w, h, fm)
+                    elif self._mode == 'peaks':
+                        self._paint_peaks(cp, w, h, fm)
+                    elif self._mode == 'thd_fft':
+                        self._paint_thd_fft(cp, w, h, fm)
+                    else:
+                        self._paint_spectrum(cp, w, h, fm)
+                finally:
+                    self._hover_pos = saved_hover
+        finally:
+            cp.end()
+        self._static_cache = pm
+        self._static_cache_key = key
+        return pm
+
+    def _paint_hover_only(self, p: QPainter, w: float, h: float, fm):
+        if not self._data or self._hover_pos is None:
+            return
+        hx = float(self._hover_pos.x())
+        pad_r = 16.0
+        pad_t = max(26.0, float(fm.height() + 12))
+        pad_b = max(22.0, float(fm.height() + 8))
+        if self._mode == 'spectrum':
+            freqs = self._data.get('freqs_hz') or []
+            orig = self._data.get('orig_spec_db') or []
+            proc = (self._data.get('proc_spec_matched_db') if self._match_level else self._data.get('proc_spec_raw_db')) or []
+            delta = self._data.get('delta_spec_db') or []
+            if not freqs or not orig or not proc:
+                return
+            pad_l = max(44.0, float(fm.horizontalAdvance('-150') + 12))
+            if not (pad_l <= hx <= (w - pad_r)):
+                return
+            gw = max(40.0, w - pad_l - pad_r)
+            top_h = max(60.0, h - pad_t - pad_b - 12.0) * 0.65
+            peak_val = max(max(orig), max(proc), -20.0)
+            y_hi = float(min(15, max(0, int(math.ceil(peak_val / 15.0) * 15))))
+            y_lo = float(y_hi - 75.0)
+            hf = self._x_to_log_freq(hx, pad_l, gw)
+            idx = min(range(len(freqs)), key=lambda i: abs(freqs[i] - hf))
+            f_txt = f'{freqs[idx] / 1000.0:.2f} kHz' if freqs[idx] >= 1000 else f'{freqs[idx]:.0f} Hz'
+            d_val = delta[idx] if idx < len(delta) else 0.0
+            val = proc[idx] if self._show_proc else orig[idx]
+            dot_y = pad_t + (1.0 - (max(y_lo, min(y_hi, float(val))) - y_lo) / (y_hi - y_lo)) * top_h
+            cross_lbl = tr_pair(
+                f'{f_txt}  |  Gốc {orig[idx]:.1f}  ·  Sau {proc[idx]:.1f} dB  (Δ {d_val:+.2f} dB)',
+                f'{f_txt}  |  Raw {orig[idx]:.1f}  ·  Post {proc[idx]:.1f} dB  (Δ {d_val:+.2f} dB)',
+            )
+            self._paint_crosshair(p, hx, pad_t, pad_t + top_h, dot_y, cross_lbl, pad_l, fm)
+        elif self._mode == 'transfer':
+            freqs = self._data.get('freqs_hz') or []
+            mag = self._data.get('lab_transfer_db') or []
+            phase = self._data.get('lab_phase_deg') or []
+            if not freqs or not mag:
+                return
+            pad_l = max(44.0, float(fm.horizontalAdvance('-150') + 12))
+            if not (pad_l <= hx <= (w - pad_r)):
+                return
+            gw = max(40.0, w - pad_l - pad_r)
+            top_h = max(60.0, h - pad_t - pad_b - 12.0) * 0.64
+            max_m = max((abs(float(v)) for v in mag), default=0.0)
+            y_lim = 6.0 if max_m <= 5.0 else 15.0
+            hf = self._x_to_log_freq(hx, pad_l, gw)
+            idx = min(range(len(freqs)), key=lambda i: abs(freqs[i] - hf))
+            f_txt = f'{freqs[idx] / 1000.0:.2f} kHz' if freqs[idx] >= 1000 else f'{freqs[idx]:.0f} Hz'
+            ph_v = phase[idx] if idx < len(phase) else 0.0
+            v = mag[idx] if self._show_proc else 0.0
+            dot_y = pad_t + (1.0 - (max(-y_lim, min(y_lim, float(v))) + y_lim) / (2.0 * y_lim)) * top_h
+            cross_lbl = tr_pair(
+                f'{f_txt}  |  |H| {mag[idx]:+.2f} dB  ·  Pha {ph_v:+.1f}°  (Gốc 0.00 dB)',
+                f'{f_txt}  |  |H| {mag[idx]:+.2f} dB  ·  Phase {ph_v:+.1f}°  (Raw 0.00 dB)',
+            )
+            self._paint_crosshair(p, hx, pad_t, pad_t + top_h, dot_y, cross_lbl, pad_l, fm)
+        elif self._mode == 'peaks':
+            orig_env = self._data.get('orig_env_db') or []
+            proc_env = self._data.get('proc_env_db') or []
+            if not orig_env or not proc_env:
+                return
+            pad_l = max(46.0, float(fm.horizontalAdvance('-150') + 12))
+            if not (pad_l <= hx <= (w - pad_r)):
+                return
+            gw = max(40.0, w - pad_l - pad_r)
+            gh = max(40.0, h - pad_t - pad_b)
+            n_p = len(proc_env)
+            idx = min(n_p - 1, max(0, int(round((hx - pad_l) / max(1.0, gw) * (n_p - 1)))))
+            dur = float(self._data.get('window_dur_sec') or 0.0)
+            t_s = dur * (idx / float(max(1, n_p - 1)))
+            v = proc_env[idx] if self._show_proc else orig_env[idx]
+            dot_y = pad_t + (1.0 - (max(-36.0, min(3.0, float(v))) + 36.0) / 39.0) * gh
+            cross_lbl = tr_pair(
+                f'{t_s:.2f}s  |  Gốc {orig_env[idx]:+.2f} dBTP  ·  Sau {proc_env[idx]:+.2f} dBTP',
+                f'{t_s:.2f}s  |  Raw {orig_env[idx]:+.2f} dBTP  ·  Post {proc_env[idx]:+.2f} dBTP',
+            )
+            cx = pad_l + (idx / float(max(1, n_p - 1))) * gw
+            self._paint_crosshair(p, cx, pad_t, pad_t + gh, dot_y, cross_lbl, pad_l, fm)
+        elif self._mode == 'thd_fft':
+            freqs = self._data.get('thd_fft_freqs') or []
+            proc_vals = self._data.get('thd_fft_db') or []
+            ref_vals = self._data.get('ref_thd_fft_db') or []
+            if not freqs or not proc_vals:
+                return
+            pad_l = max(46.0, float(fm.horizontalAdvance('-150') + 12))
+            if not (pad_l <= hx <= (w - pad_r)):
+                return
+            gw = max(40.0, w - pad_l - pad_r)
+            gh = max(40.0, h - pad_t - pad_b)
+            hf = self._x_to_log_freq(hx, pad_l, gw)
+            idx = min(range(len(freqs)), key=lambda i: abs(freqs[i] - hf))
+            f_txt = f'{freqs[idx] / 1000.0:.2f} kHz' if freqs[idx] >= 1000 else f'{freqs[idx]:.0f} Hz'
+            ref_v = ref_vals[idx] if idx < len(ref_vals) else -144.0
+            v = proc_vals[idx] if self._show_proc else ref_v
+            dot_y = pad_t + (1.0 - (max(-155.0, min(6.0, float(v))) + 155.0) / 161.0) * gh
+            cross_lbl = tr_pair(
+                f'{f_txt}  |  Gốc {ref_v:.1f} dBFS  ·  Sau xử lý {proc_vals[idx]:.1f} dBFS',
+                f'{f_txt}  |  Raw {ref_v:.1f} dBFS  ·  Processed {proc_vals[idx]:.1f} dBFS',
+            )
+            self._paint_crosshair(p, hx, pad_t, pad_t + gh, dot_y, cross_lbl, pad_l, fm)
+
     def paintEvent(self, _event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        w = float(self.width())
-        h = float(self.height())
-        p.fillRect(self.rect(), QColor('#0B1017'))
-        p.setPen(QPen(QColor('#1D2938'), 1.0))
-        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 10, 10)
-
-        fnt = self.font()
-        fnt.setPointSizeF(8.0)
-        p.setFont(fnt)
-        fm = p.fontMetrics()
-
-        if not self._data:
-            p.setPen(QColor('#64778B'))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, translate_text('Chọn nguồn âm thanh rồi bấm Đo kiểm.'))
-            return
-
-        if self._mode == 'transfer':
-            self._paint_transfer(p, w, h, fm)
-        elif self._mode == 'peaks':
-            self._paint_peaks(p, w, h, fm)
-        elif self._mode == 'thd_fft':
-            self._paint_thd_fft(p, w, h, fm)
-        else:
-            self._paint_spectrum(p, w, h, fm)
+        try:
+            w_i = max(1, self.width())
+            h_i = max(1, self.height())
+            dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+            pm = self._ensure_static_pixmap(w_i, h_i, dpr)
+            p.drawPixmap(0, 0, pm)
+            if self._data and self._hover_pos is not None:
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                fnt = self.font()
+                fnt.setPointSizeF(8.0)
+                p.setFont(fnt)
+                self._paint_hover_only(p, float(w_i), float(h_i), p.fontMetrics())
+        finally:
+            p.end()
 
     @staticmethod
     def _log_x(f: float, pad_l: float, gw: float) -> float:
@@ -1705,6 +1877,8 @@ class AudioBenchmarkPage(QWidget):
 
     def hideEvent(self, event):
         self.stop_audition()
+        self._audition_pair = None
+        self._audition_cache_key = None
         super().hideEvent(event)
 
     def shutdown(self):

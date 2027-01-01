@@ -107,7 +107,7 @@ class Sidebar(QListWidget):
             item.setData(Qt.UserRole + 5, visual_label)  # Canonical Vietnamese visual label
             item.setIcon(icon(names.get(icon_text, "music")))
             item.setText("" if self._compact else visual_label)
-            item.setToolTip(visual_label)
+            item.setToolTip("")
             
             self.addItem(item)
 
@@ -122,7 +122,7 @@ class Sidebar(QListWidget):
             vi_label = str(item.data(Qt.UserRole + 5) or item.data(Qt.UserRole + 3) or "")
             new_label = self._EN_LABELS.get(pkey, vi_label) if is_en else vi_label
             item.setData(Qt.UserRole + 3, new_label)
-            item.setToolTip(new_label)
+            item.setToolTip("")
             item.setText("" if self._compact else new_label)
 
     def page_key_at(self, row: int) -> str:

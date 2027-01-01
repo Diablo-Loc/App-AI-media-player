@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 import logging
 from pathlib import Path
+import threading
 import time
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, QUrl, Signal
@@ -140,6 +141,7 @@ class AudioAnalysisWorker(QThread):
 
 class LoudnessMeasurementWorker(QThread):
     """Lightweight pre-measurement worker for the next queued track."""
+    probed = Signal(int, object, object)
     progress = Signal(str)
 
     def __init__(self, source, profile, track, cache, _protected=(), parent=None):
@@ -153,12 +155,26 @@ class LoudnessMeasurementWorker(QThread):
         self.result = None
         self.error = None
         self.prefetch = True
+        self.generation = 0
+        self.probed_info = None
+        self.probed_cached_meas = None
+        self._probe_lock = threading.Lock()
+        self._probed_delivered = False
 
     def run(self):
         try:
             sig = source_signature(self.source)
             cached = self.cache.lookup_full(sig, self.track)
             if cached and cached.get('source_info') and cached.get('measurement'):
+                emit_gen = None
+                with self._probe_lock:
+                    self.probed_info = cached['source_info']
+                    self.probed_cached_meas = cached['measurement']
+                    if not self.prefetch and not self._probed_delivered and not self.isInterruptionRequested():
+                        self._probed_delivered = True
+                        emit_gen = self.generation
+                if emit_gen is not None:
+                    self.probed.emit(emit_gen, self.probed_info, self.probed_cached_meas)
                 self.result = {
                     'measurement': cached['measurement'],
                     'source_info': cached['source_info'],
@@ -170,6 +186,15 @@ class LoudnessMeasurementWorker(QThread):
             )
             if self.isInterruptionRequested():
                 return
+            emit_gen = None
+            with self._probe_lock:
+                self.probed_info = info
+                self.probed_cached_meas = cached['measurement'] if cached else None
+                if not self.prefetch and not self._probed_delivered and not self.isInterruptionRequested():
+                    self._probed_delivered = True
+                    emit_gen = self.generation
+            if emit_gen is not None:
+                self.probed.emit(emit_gen, info, self.probed_cached_meas)
             need_meas = (
                 self.profile.normalize
                 or self.profile.youtube_loudness
@@ -1180,6 +1205,9 @@ class AudioEffectsController(QObject):
     def _start_or_reconfigure_stream(self, start_ms_override: int | None = None):
         if self._closed or not self._use_stream_engine():
             return
+        # Always detach Qt audio output before starting WASAPI so a previous
+        # _fallback_to_qt_native() can never cause simultaneous Qt + WASAPI double audio.
+        self._sync_qt_audio_routing()
         source_path = self._original.toLocalFile()
         gain_db, limited = self._resolve_current_gain()
         self._initial_gain_db = gain_db
@@ -1390,6 +1418,13 @@ class AudioEffectsController(QObject):
                 ext = Path(src).suffix.lower()
                 if ext in _AUDIO_EXTENSIONS:
                     return True
+            status = self.player.mediaStatus()
+            if status in (
+                QMediaPlayer.MediaStatus.LoadedMedia,
+                QMediaPlayer.MediaStatus.BufferedMedia,
+                QMediaPlayer.MediaStatus.EndOfMedia,
+            ) and not self.player.hasVideo():
+                return True
         except Exception:
             pass
         return False
@@ -1431,10 +1466,10 @@ class AudioEffectsController(QObject):
         self._last_pos_sample = (position, now)
         if prev is None or self.window.playback_bar.time_slider.isSliderDown():
             return
-        if now - self._last_sync_at < 1.2:
+        if now - self._last_sync_at < 0.35:
             return
         expected = (now - prev[1]) * float(self.player.playbackRate() or 1.0) * 1000.0
-        if abs((position - prev[0]) - expected) > 1800:
+        if abs((position - prev[0]) - expected) > 750:
             self._seek_timer.start()
 
     def _sync_tick(self):
@@ -1475,16 +1510,25 @@ class AudioEffectsController(QObject):
         self._eof_stall_ticks = 0
         if self.window.playback_bar.time_slider.isSliderDown():
             return
-        if time.monotonic() - self._last_sync_at < 8.0:
+        if time.monotonic() - self._last_sync_at < 2.5:
+            return
+        # On audio-only tracks Qt has audioOutput()==None so its null-sink clock can drift from hardware WASAPI;
+        # WASAPI crystal clock is authoritative and must never be re-seeked back to Qt's software timer.
+        if self._is_current_source_audio_only():
             return
         drift = abs(self.player.position() - self.stream.position_ms())
-        if drift > 2500 and self.player.position() > 2500:
+        if drift > 900:
             self._last_sync_at = time.monotonic()
             self._safe_stream_seek(self.player.position())
 
     def _handle_device_change(self):
         if self._closed:
             return
+        if self._benchmark_page is not None:
+            try:
+                self._benchmark_page.stop_audition()
+            except Exception:
+                pass
         was_active = self.stream.is_active()
         avail = []
         seen = set()

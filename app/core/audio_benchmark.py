@@ -342,34 +342,63 @@ def _run_pipe_tool(command, input_bytes: bytes, processes: OwnedProcesses, cance
         )
     )
 
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
     def _feed():
         try:
             if proc.stdin is not None:
                 proc.stdin.write(input_bytes)
-                proc.stdin.close()
+                proc.stdin.flush()
         except Exception:
             pass
+        finally:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            except Exception:
+                pass
+
+    def _drain(pipe, dest: list[bytes]):
+        try:
+            if pipe is not None:
+                dest.append(pipe.read())
+        except Exception:
+            pass
+        finally:
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except Exception:
+                pass
 
     feeder = threading.Thread(target=_feed, daemon=True)
+    out_reader = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    err_reader = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
     feeder.start()
+    out_reader.start()
+    err_reader.start()
     started = time.monotonic()
     try:
-        while True:
+        while proc.poll() is None:
+            if cancelled() or time.monotonic() - started > timeout:
+                processes.stop()
+                processes.wait()
+                if cancelled():
+                    raise AudioPreparationCancelled()
+                raise RuntimeError('Đo kiểm phòng thu quá thời gian.')
             try:
-                stdout, _stderr = proc.communicate(timeout=0.2)
-                break
+                proc.wait(timeout=0.1)
             except subprocess.TimeoutExpired:
-                if cancelled() or time.monotonic() - started > timeout:
-                    processes.stop()
-                    processes.wait()
-                    if cancelled():
-                        raise AudioPreparationCancelled()
-                    raise RuntimeError('Đo kiểm phòng thu quá thời gian.')
+                continue
+        feeder.join(timeout=1.0)
+        out_reader.join(timeout=2.0)
+        err_reader.join(timeout=1.0)
         if cancelled():
             raise AudioPreparationCancelled()
         if proc.returncode:
             raise RuntimeError('Không chạy được chuỗi thử nghiệm phòng thu.')
-        return stdout
+        return b''.join(out_chunks)
     finally:
         if proc.poll() is None:
             processes.stop()
@@ -454,7 +483,10 @@ def run_lab_suite(
         out_f64 = lab_in
     else:
         ffmpeg = find_tool('ffmpeg')
-        af, _ = build_realtime_filter_graph(profile, source_info, gain_db, out_sr)
+        # Synthetic lab stimulus is always 2-channel stereo; keep channels=2 so mono tracks
+        # never activate pan=mono downmix and poison _LAB_SUITE_CACHE with 0.0 dB crosstalk.
+        lab_source_info = {**(source_info or {}), 'channels': 2}
+        af, _ = build_realtime_filter_graph(profile, lab_source_info, gain_db, out_sr)
         cmd = [
             ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '2',
             '-f', 'f64le', '-ar', str(in_sr), '-ac', '2', '-i', 'pipe:0',

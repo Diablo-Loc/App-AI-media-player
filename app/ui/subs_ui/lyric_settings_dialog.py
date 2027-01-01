@@ -332,3 +332,13 @@ class SubtitleToolsDialog(SubtitleToolsDialogLogic, QDialog):
 
     def _on_lang_changed(self, new_lang: str):
         self.detected_lang = new_lang.lower()
+
+    def done(self, result: int):
+        try:
+            if hasattr(self, "playback_timer") and self.playback_timer is not None:
+                self.playback_timer.stop()
+            if hasattr(self, "_disconnect_player_signals"):
+                self._disconnect_player_signals()
+        except Exception:
+            pass
+        super().done(result)

@@ -235,6 +235,9 @@ class SubtitleToolsDialogLogic:
             pass
 
     def _on_model_data_changed(self, topLeft, bottomRight, roles=None):
+        # Ignore highlight-only BackgroundRole repaints triggered by set_active_row()
+        if roles and all(r == Qt.BackgroundRole for r in roles):
+            return
         # Called after model data changes (cell edits). Create a snapshot undo
         try:
             after = self.table_model.snapshot()
@@ -296,19 +299,69 @@ class SubtitleToolsDialogLogic:
         self._sync_active_sub_for_time(float(curr_time))
 
     def _sync_active_sub_for_time(self, curr_time: float):
-        current_active = -1
-        for row in range(self.table_model.rowCount()):
-            st_text = self.table_model.data(self.table_model.index(row, 0), Qt.DisplayRole) or ""
-            et_text = self.table_model.data(self.table_model.index(row, 1), Qt.DisplayRole) or ""
-            try:
-                st = _parse_time_str(st_text)
-                et = _parse_time_str(et_text)
-            except Exception:
-                continue
+        from bisect import bisect_right
 
-            if st <= curr_time <= et:
-                # Match SubtitleLayer bisect_right semantics: on touching boundaries pick incoming row
-                current_active = row
+        row_count = self.table_model.rowCount()
+        if row_count <= 0:
+            current_active = -1
+        else:
+            # Fast O(log N) lookup with live cache invalidated on any model edit
+            cache = getattr(self, "_active_row_interval_cache", None)
+            if not getattr(self, "_active_row_cache_wired", False):
+                self._active_row_cache_wired = True
+                def _inv(*args):
+                    # dataChanged(topLeft, bottomRight, roles): skip pure highlight-role repaints
+                    if len(args) >= 3 and args[2] and all(r == Qt.BackgroundRole for r in args[2]):
+                        return
+                    self._active_row_interval_cache = None
+                for sig_name in ("dataChanged", "modelReset", "rowsInserted", "rowsRemoved"):
+                    sig = getattr(self.table_model, sig_name, None)
+                    if sig is not None:
+                        try:
+                            sig.connect(_inv)
+                        except Exception:
+                            pass
+            if cache is None or len(cache[0]) != row_count:
+                starts: list[float] = []
+                ends: list[float] = []
+                prefix_max_end: list[float] = []
+                monotonic = True
+                prev_st = -1e18
+                running_max_end = -1e18
+                for row in range(row_count):
+                    st_text = self.table_model.data(self.table_model.index(row, 0), Qt.DisplayRole) or ""
+                    et_text = self.table_model.data(self.table_model.index(row, 1), Qt.DisplayRole) or ""
+                    try:
+                        st = _parse_time_str(st_text)
+                        et = _parse_time_str(et_text)
+                    except Exception:
+                        st, et = -1.0, -1.0
+                    if st < prev_st:
+                        monotonic = False
+                    prev_st = st
+                    if et > running_max_end:
+                        running_max_end = et
+                    starts.append(st)
+                    ends.append(et)
+                    prefix_max_end.append(running_max_end)
+                cache = (starts, ends, prefix_max_end, monotonic)
+                self._active_row_interval_cache = cache
+
+            starts, ends, prefix_max_end, monotonic = cache
+            current_active = -1
+            if monotonic:
+                idx = bisect_right(starts, curr_time) - 1
+                while idx >= 0:
+                    if starts[idx] <= curr_time <= ends[idx]:
+                        current_active = idx
+                        break
+                    if prefix_max_end[idx] < curr_time:
+                        break
+                    idx -= 1
+            else:
+                for row in range(row_count):
+                    if starts[row] <= curr_time <= ends[row]:
+                        current_active = row
 
         if current_active != self.active_row_index:
             self.table_model.set_active_row(current_active)
@@ -1089,9 +1142,13 @@ class SubtitleToolsDialogLogic:
             x = geo.x() + (geo.width() - self.width()) // 2
             y = geo.y() + (geo.height() - self.height()) // 2
         else:
-            screen = QApplication.primaryScreen().geometry()
-            x = (screen.width() - self.width()) // 2
-            y = (screen.height() - self.height()) // 2
+            scr = QApplication.primaryScreen()
+            if scr is not None:
+                screen = scr.geometry()
+                x = screen.x() + (screen.width() - self.width()) // 2
+                y = screen.y() + (screen.height() - self.height()) // 2
+            else:
+                x, y = 120, 120
         self.move(x, y)
         self.exec()
 

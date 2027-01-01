@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from typing import Callable
 import urllib.error
 import urllib.parse
@@ -38,6 +39,7 @@ _RE_SHA256_LINE = re.compile(r"^\s*([0-9a-fA-F]{64})\s+[* ]?(.+?)\s*$")
 _RE_VER_NUMS = re.compile(r"\d+")
 _MIN_REAL_EXE_BYTES = 1024 * 1024  # Official yt-dlp.exe is ~15-22 MB
 _MAX_EXE_BYTES = 128 * 1024 * 1024  # Hard safety ceiling against runaway responses
+_YTDLP_INSTALL_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -263,31 +265,33 @@ def install_verified_ytdlp(
             raise RuntimeError("Staged yt-dlp.exe failed --version smoke verification.")
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    same_dir_tmp = target.parent / f".{target.name}.new.{os.getpid()}"
-    backup_path = target.parent / f".{target.name}.bak.{os.getpid()}"
-    had_existing = target.is_file()
-    try:
-        shutil.copy2(staged, same_dir_tmp)
-        if had_existing:
-            try:
-                if backup_path.exists():
-                    backup_path.unlink(missing_ok=True)
-                shutil.copy2(target, backup_path)
-            except OSError:
-                pass
-        os.replace(same_dir_tmp, target)
-    except Exception:
-        same_dir_tmp.unlink(missing_ok=True)
-        if had_existing and not target.is_file() and backup_path.is_file():
-            try:
-                os.replace(backup_path, target)
-            except OSError:
-                pass
-        raise
-    finally:
-        same_dir_tmp.unlink(missing_ok=True)
-        if target.is_file() and backup_path.is_file():
-            backup_path.unlink(missing_ok=True)
+    tid = threading.get_ident()
+    same_dir_tmp = target.parent / f".{target.name}.new.{os.getpid()}.{tid}"
+    backup_path = target.parent / f".{target.name}.bak.{os.getpid()}.{tid}"
+    with _YTDLP_INSTALL_LOCK:
+        had_existing = target.is_file()
+        try:
+            shutil.copy2(staged, same_dir_tmp)
+            if had_existing:
+                try:
+                    if backup_path.exists():
+                        backup_path.unlink(missing_ok=True)
+                    shutil.copy2(target, backup_path)
+                except OSError:
+                    pass
+            os.replace(same_dir_tmp, target)
+        except Exception:
+            same_dir_tmp.unlink(missing_ok=True)
+            if had_existing and not target.is_file() and backup_path.is_file():
+                try:
+                    os.replace(backup_path, target)
+                except OSError:
+                    pass
+            raise
+        finally:
+            same_dir_tmp.unlink(missing_ok=True)
+            if target.is_file() and backup_path.is_file():
+                backup_path.unlink(missing_ok=True)
     return verified_ver
 
 
@@ -298,6 +302,7 @@ def _download_to_file(
     timeout: float = 45.0,
     expected_total: int = 0,
     progress_cb: Callable[[str, str], None] | None = None,
+    cancel_cb: Callable[[], bool] | None = None,
 ) -> int:
     total_written = 0
     last_reported_mb = -1
@@ -306,6 +311,8 @@ def _download_to_file(
         total_bytes = int(hdr_len) if (hdr_len and hdr_len.isdigit()) else int(expected_total or 0)
         with Path(dest).open("wb") as fh:
             while True:
+                if cancel_cb is not None and cancel_cb():
+                    raise InterruptedError("yt-dlp update cancelled.")
                 chunk = resp.read(65536)
                 if not chunk:
                     break
@@ -334,12 +341,27 @@ def _download_to_file(
 def update_ytdlp_one_click(
     target_exe: Path | None = None,
     *,
+    active_exe: Path | None = None,
     progress_cb: Callable[[str, str], None] | None = None,
+    cancel_cb: Callable[[], bool] | None = None,
 ) -> YtdlpUpdateResult:
     """Check, download, SHA-256 verify, and atomically update BoTube's portable yt-dlp.exe."""
-    active_exe = Path(target_exe) if target_exe is not None else resolve_target_ytdlp_path()
+    resolved_active = (
+        Path(active_exe)
+        if active_exe is not None
+        else (Path(target_exe) if target_exe is not None else resolve_target_ytdlp_path())
+    )
     target = Path(target_exe) if target_exe is not None else resolve_writable_ytdlp_path()
-    old_ver = get_local_ytdlp_version(active_exe)
+    old_ver = get_local_ytdlp_version(resolved_active)
+
+    if cancel_cb is not None and cancel_cb():
+        return YtdlpUpdateResult(
+            status="cancelled",
+            old_version=old_ver,
+            target_path=str(target),
+            vi_message="Đã hủy cập nhật yt-dlp.",
+            en_message="yt-dlp update cancelled.",
+        )
 
     if progress_cb is not None:
         progress_cb(
@@ -355,6 +377,15 @@ def update_ytdlp_one_click(
             target_path=str(target),
             vi_message=f"Không thể kiểm tra bản yt-dlp mới: {err}",
             en_message=f"Could not check latest yt-dlp release: {err}",
+        )
+
+    if cancel_cb is not None and cancel_cb():
+        return YtdlpUpdateResult(
+            status="cancelled",
+            old_version=old_ver,
+            target_path=str(target),
+            vi_message="Đã hủy cập nhật yt-dlp.",
+            en_message="yt-dlp update cancelled.",
         )
 
     if old_ver and compare_ytdlp_versions(old_ver, release.version) >= 0:
@@ -388,7 +419,10 @@ def update_ytdlp_one_click(
             timeout=90.0,
             expected_total=release.exe_size,
             progress_cb=progress_cb,
+            cancel_cb=cancel_cb,
         )
+        if cancel_cb is not None and cancel_cb():
+            raise InterruptedError("yt-dlp update cancelled.")
 
         if progress_cb is not None:
             progress_cb(
@@ -411,6 +445,15 @@ def update_ytdlp_one_click(
             target_path=str(target),
             vi_message=f"Đã cập nhật yt-dlp thành công ({old_tag}{final_ver} · SHA-256 hợp lệ).",
             en_message=f"Updated yt-dlp successfully ({old_tag}{final_ver} · SHA-256 verified).",
+        )
+    except InterruptedError:
+        return YtdlpUpdateResult(
+            status="cancelled",
+            old_version=old_ver,
+            new_version=release.version,
+            target_path=str(target),
+            vi_message="Đã hủy cập nhật yt-dlp.",
+            en_message="yt-dlp update cancelled.",
         )
     except PermissionError:
         return YtdlpUpdateResult(

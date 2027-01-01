@@ -351,9 +351,12 @@ class SubtitleManager:
     def _get_langs_from_mode(self, mode: SubtitleMode):
         if mode == SubtitleMode.OFF: return None, None
         if mode == SubtitleMode.JP: return "jp", None
+        if mode == SubtitleMode.EN: return "en", None
+        if mode == SubtitleMode.VI: return "vi", None
         if mode == SubtitleMode.JP_VI: return "jp", "vi"
         if mode == SubtitleMode.JP_EN: return "jp", "en"
         if mode == SubtitleMode.EN_VI: return "en", "vi"
+        if mode == SubtitleMode.JP_EN_VI: return "jp", "vi"
         return "jp", "vi"
 
     # ==================================================
@@ -392,8 +395,8 @@ class SubtitleManager:
         for s in segments:
             # UI cần milliseconds
             item = s.copy()
-            item["start"] = int(float(s["start"]) * 1000)
-            item["end"] = int(float(s["end"]) * 1000)
+            item["start"] = int(round(float(s["start"]) * 1000.0))
+            item["end"] = int(round(float(s["end"]) * 1000.0))
             ui_segments.append(item)
             
         return ui_segments

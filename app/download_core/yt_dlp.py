@@ -59,6 +59,8 @@ def ensure_ytdlp_exists(exe_path, status_signal=None, log_signal=None, progress_
             raise InterruptedError('yt-dlp download cancelled')
         if downloaded < 1024 * 1024 or first_two != b"MZ":
             raise RuntimeError(f"Tệp yt-dlp.exe tải về không hợp lệ ({downloaded} bytes).")
+        if total_size > 0 and downloaded != total_size:
+            raise RuntimeError(f"Tải yt-dlp.exe chưa hoàn tất ({downloaded}/{total_size} bytes).")
         os.replace(tmp_path, exe_path)
 
         if log_signal: log_signal.emit("✅ Tải hoàn tất!")

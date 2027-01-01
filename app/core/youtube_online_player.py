@@ -350,6 +350,7 @@ class YouTubeOnlinePlaybackController(QObject):
         self._sub_phonetic_enabled = False
         self._cues: list[OnlineSubtitleCue] = []
         self._cue_starts: list[int] = []
+        self._cue_prefix_max_end: list[int] = []
         self._last_sub_text = ""
 
         # Adaptive sync clock: 80ms smooth normal glide (50ms live AI subs), 220ms Ultra-Lite Old-PC Mode!
@@ -1158,6 +1159,8 @@ class YouTubeOnlinePlaybackController(QObject):
         if self._duration_ms > 0:
             target = min(self._duration_ms, target)
         self._last_pos_ms = target
+        self._video_start_pending_ms = None
+        self._direct_audio_start_pending_ms = None
         self._eof_emitted = False
         now_m = time.monotonic()
         self._last_video_seek_mono = now_m
@@ -1318,8 +1321,15 @@ class YouTubeOnlinePlaybackController(QObject):
 
     # --- Subtitle / CC & Rich Bilingual AI Subtitle Control ---
     def set_subtitles(self, cues: list[OnlineSubtitleCue], enabled: bool, *, display_mode: str = "bilingual") -> None:
-        self._cues = list(cues or [])
+        self._cues = sorted(list(cues or []), key=lambda c: c.start_ms)
         self._cue_starts = [c.start_ms for c in self._cues]
+        prefix_max: list[int] = []
+        run_max = -1
+        for c in self._cues:
+            if c.end_ms > run_max:
+                run_max = c.end_ms
+            prefix_max.append(run_max)
+        self._cue_prefix_max_end = prefix_max
         self._sub_enabled = bool(enabled)
         self._sub_display_mode = str(display_mode or "bilingual")
         self._last_sub_text = ""
@@ -1407,9 +1417,19 @@ class YouTubeOnlinePlaybackController(QObject):
         idx = bisect.bisect_right(self._cue_starts, pos_ms) - 1
         text = ""
         if 0 <= idx < len(self._cues):
-            cue = self._cues[idx]
-            if cue.start_ms <= pos_ms <= cue.end_ms:
-                text = self._format_cue_html(cue)
+            prefix_max = getattr(self, "_cue_prefix_max_end", None)
+            has_valid_prefix = prefix_max is not None and len(prefix_max) == len(self._cues)
+            k = idx
+            while k >= 0:
+                cue = self._cues[k]
+                if cue.start_ms <= pos_ms <= cue.end_ms:
+                    text = self._format_cue_html(cue)
+                    break
+                if has_valid_prefix and prefix_max[k] < pos_ms:
+                    break
+                if not has_valid_prefix and (idx - k) >= 4:
+                    break
+                k -= 1
         if text != self._last_sub_text:
             self._last_sub_text = text
             self.subtitle_text_changed.emit(text)
@@ -1645,7 +1665,7 @@ class YouTubeOnlinePlaybackController(QObject):
                         if self._hifi_startup_align_pending:
                             if now_m > self._hifi_startup_deadline:
                                 self._hifi_startup_align_pending = False
-                            elif v_pos > (self._hifi_startup_origin_ms + 15):
+                            elif (self._hifi_startup_origin_ms + 15) < v_pos < (self._hifi_startup_origin_ms + 2500):
                                 self._hifi_startup_align_pending = False
                                 if pos_ms > 200 and abs(pos_ms - v_pos) > 220:
                                     self._last_video_seek_mono = now_m
@@ -1697,7 +1717,7 @@ class YouTubeOnlinePlaybackController(QObject):
             if self._direct_sync_hold_until > 0.0 and not self._audio_only and self._qt_player.source().isValid():
                 da_pos_now = int(da_pl.position())
                 v_pos_now = int(self._qt_player.position())
-                v_started = v_pos_now > (self._direct_sync_origin_ms + 15)
+                v_started = (self._direct_sync_origin_ms + 15) < v_pos_now < (self._direct_sync_origin_ms + 2500)
                 if v_started or now_m >= self._direct_sync_hold_until:
                     self._direct_sync_hold_until = 0.0
                     if self._direct_sync_paused_audio:
@@ -1915,7 +1935,15 @@ class YouTubeOnlinePlaybackController(QObject):
                 self._emit_buffering_state(True)
             elif status in (QMediaPlayer.MediaStatus.BufferedMedia, QMediaPlayer.MediaStatus.LoadedMedia):
                 self._qt_buffering = False
-                if self._qt_player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                hifi_waiting = bool(
+                    self._using_hifi
+                    and self._hifi_engine is not None
+                    and (
+                        (self._hifi_op_in_flight_gen and self._hifi_op_in_flight_gen == self._op_gen)
+                        or self._hifi_engine.is_buffering()
+                    )
+                )
+                if not hifi_waiting and self._qt_player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
                     self._qt_player.play()
         if status == QMediaPlayer.MediaStatus.EndOfMedia and self._is_playing and not self._eof_emitted:
             cur_ms = max(self.position_ms(), self._last_pos_ms)

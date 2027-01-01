@@ -332,6 +332,20 @@ class AppController(QObject):
         sub.show()
         sub.raise_()
         sub.center_at_bottom()
+        # Re-arm the 25ms subtitle clock & immediately paint the active cue (fixes paused,
+        # mid-song async AI completion, and audio-only Hi-Fi tracks where Qt position ticks stall).
+        sync_clock = getattr(self.window, "_sync_subtitle_clock_state", None)
+        if callable(sync_clock):
+            try:
+                sync_clock(self.player.playbackState())
+            except Exception:
+                pass
+        auth_pos = getattr(self.window, "authoritative_subtitle_position_ms", None)
+        if callable(auth_pos):
+            try:
+                sub.update_position(auth_pos())
+            except Exception:
+                pass
         return True
 
     # =========================================================

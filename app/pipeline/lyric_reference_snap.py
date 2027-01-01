@@ -146,7 +146,7 @@ def extract_reference_lines(lyrics: str) -> list[str]:
             continue
         if _SECTION_HEADER_RE.fullmatch(line) or _INSTRUMENTAL_RE.fullmatch(line) or _SYMBOL_ONLY_RE.fullmatch(line):
             continue
-        if credit_text(line, timed_words=False):
+        if credit_text(line, timed_words=True):
             continue
         if len(normalize_lyric_key(line)) < 1:
             continue

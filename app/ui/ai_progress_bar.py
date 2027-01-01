@@ -701,6 +701,8 @@ class AIProgressBar(QFrame):
         """Fade & float smoothly upward above PlaybackBar (zero layout shift, works over D3D11 video)."""
         self._hiding_anim = False
         self._hidden_by_controls = False
+        if self._state == "running" and not self._elapsed_timer.isActive():
+            self._elapsed_timer.start()
         host = self._overlay_host
         if host is None:
             self._slide_progress = 1.0
@@ -803,10 +805,15 @@ class AIProgressBar(QFrame):
             elif etype == QEvent.Type.WindowStateChange:
                 top = self._overlay_window
                 if top is not None and top.isMinimized():
+                    if self._elapsed_timer.isActive():
+                        self._elapsed_timer.stop()
                     if self.isVisible():
                         self.hide()
-                elif self._state != "idle" and not self._hidden_by_controls and self._host_window_ready():
-                    self._geo_sync_timer.start(0)
+                else:
+                    if self._state == "running" and not self._elapsed_timer.isActive():
+                        self._elapsed_timer.start()
+                    if self._state != "idle" and not self._hidden_by_controls and self._host_window_ready():
+                        self._geo_sync_timer.start(0)
             elif etype == QEvent.Type.Hide:
                 if self.isVisible():
                     self.hide()
@@ -815,6 +822,8 @@ class AIProgressBar(QFrame):
                     self.hide()
             elif etype in (QEvent.Type.Show, QEvent.Type.WindowActivate):
                 self._app_deactivated = False
+                if self._state == "running" and not self._elapsed_timer.isActive():
+                    self._elapsed_timer.start()
                 if self._state != "idle" and not self._hidden_by_controls and self._host_window_ready():
                     self._geo_sync_timer.start(0)
         elif watched is self._overlay_anchor and etype == QEvent.Type.Show:

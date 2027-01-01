@@ -2,9 +2,11 @@ import ctypes
 import multiprocessing
 import os
 import io
+from pathlib import Path
 import sys
 import logging
 import shutil
+import time
 
 if os.name == "nt":
     os.environ["PYTHONIOENCODING"] = "utf-8"
@@ -143,7 +145,14 @@ def main():
     instance_bridge = SingleInstanceBridge(parent=app)
     if instance_bridge.try_handoff(cli_media_paths):
         sys.exit(0)
-    instance_bridge.start_listening()
+    if not instance_bridge.start_listening():
+        # Another BoTube instance is mid-startup; wait briefly and hand off instead of spawning a duplicate
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            if instance_bridge.try_handoff(cli_media_paths, timeout_ms=1000):
+                break
+            time.sleep(0.15)
+        sys.exit(0)
     app.aboutToQuit.connect(instance_bridge.close)
 
     # Chỉ dọn temp_cache sau khi xác nhận đây là instance chính (không xóa file AI của cửa sổ đang chạy!)
@@ -207,8 +216,11 @@ def main():
     # ==================================================
     # CORE
     # ==================================================
-    media_library = MediaLibrary()
     subtitle_manager = SubtitleManager(storage_root=output_folder)
+    media_library = MediaLibrary(
+        db_path=str(storage_root / "library_cache.json"),
+        subtitle_mgr=subtitle_manager,
+    )
     
     # AI Controller nhận output_dir để truyền xuống worker
     ai_controller = AIController(output_dir=output_folder)

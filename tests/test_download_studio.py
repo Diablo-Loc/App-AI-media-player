@@ -406,6 +406,326 @@ class DownloadStudioUiTests(unittest.TestCase):
             cur.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
             self.assertEqual(cur.charFormat().foreground().color().name().lower(), "#f28b94")
 
+    def test_sanitize_max_path_smart_retries_youtube_handoff_and_deleted_worker_crash_guard(self):
+        from download_core.studio_download_engine import format_download_error
+        from download_core.utils import clamp_filename_for_dir, sanitize_folder_name
+
+        # 1. Sanitize edge cases: leading forbidden/dash, tabs/newlines, invisible chars, reserved names, deep MAX_PATH
+        self.assertEqual(sanitize_folder_name(": Official MV / Test?"), "Official MV - Test-")
+        self.assertEqual(sanitize_folder_name("Song\twith\nnewline\u200b\ufe0f"), "Song with newline")
+        self.assertEqual(sanitize_folder_name("CON.mp4"), "video_CON.mp4")
+        self.assertEqual(sanitize_folder_name("   ...---   "), "Video_Untitled")
+        deep_dir = os.path.join("C:\\", "A" * 80, "B" * 80)
+        clamped = clamp_filename_for_dir(deep_dir, "水" * 90 + " Very Long Anime Song Title")
+        self.assertLessEqual(len(os.path.join(deep_dir, clamped)) + 52, 250)
+        self.assertLessEqual(len(clamped.encode("utf-8")), 200)
+
+        # 2. Smart retries in StudioDownloadWorker:
+        #    (a) Browser cookie DPAPI lock -> retry without browser cookies
+        #    (b) EmbedThumbnail postprocess failure -> retry without --embed-thumbnail
+        #    (c) YouTube transient HTTP 403 -> retry with fallback player_client
+        #    (d) Private video -> fail fast without retry, emitting actionable error
+        class FakeDlProc:
+            def __init__(self, rc, out):
+                self.stdout = io.StringIO(out)
+                self.returncode = rc
+            def wait(self, **kw):
+                return self.returncode
+            def poll(self):
+                return self.returncode
+            def terminate(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_exe = Path(td) / "yt-dlp.exe"
+            fake_exe.write_bytes(b"Z" * (1024 * 1024 + 5))
+
+            # (a) Cookie DPAPI lock retry
+            calls_a = []
+            def spawn_cookie_fail(cmd, **kw):
+                calls_a.append(list(cmd))
+                if "--cookies-from-browser" in cmd:
+                    return FakeDlProc(1, "ERROR: Failed to decrypt with DPAPI\n")
+                return FakeDlProc(0, "[download] 100% of 2.0MiB\n")
+
+            w_a = StudioDownloadWorker(
+                ["https://www.youtube.com/watch?v=abc12345678"],
+                ["Safe Song"],
+                td,
+                {"download": {"format": "Video MP4", "quality": ORIGINAL, "resolution": "1080p"}},
+                cookies_browser="edge",
+            )
+            w_a.ytdlp_exe = fake_exe
+            res_a = []
+            w_a.finished_signal.connect(res_a.append)
+            with patch("download_core.studio_download_engine.should_check_ytdlp_update", return_value=False), \
+                 patch("download_core.studio_download_engine._has_botube_cookie_vault", return_value=False), \
+                 patch("download_core.studio_download_engine.subprocess.Popen", side_effect=spawn_cookie_fail):
+                w_a.run()
+            self.assertEqual(res_a, [1])
+            self.assertEqual(len(calls_a), 2)
+            self.assertIn("--cookies-from-browser", calls_a[0])
+            self.assertNotIn("--cookies-from-browser", calls_a[1])
+
+            # (b) Thumbnail embed failure retry
+            calls_b = []
+            def spawn_thumb_fail(cmd, **kw):
+                calls_b.append(list(cmd))
+                if "--embed-thumbnail" in cmd:
+                    return FakeDlProc(1, "ERROR: Postprocessing: EmbedThumbnail failed\n")
+                return FakeDlProc(0, "[download] 100% of 2.0MiB\n")
+
+            w_b = StudioDownloadWorker(
+                ["https://www.youtube.com/watch?v=abc12345678"],
+                ["Thumb Song"],
+                td,
+                {"download": {"format": "Video MP4", "quality": ORIGINAL, "resolution": "1080p"}},
+            )
+            w_b.ytdlp_exe = fake_exe
+            res_b = []
+            w_b.finished_signal.connect(res_b.append)
+            with patch("download_core.studio_download_engine.should_check_ytdlp_update", return_value=False), \
+                 patch("download_core.studio_download_engine.subprocess.Popen", side_effect=spawn_thumb_fail):
+                w_b.run()
+            self.assertEqual(res_b, [1])
+            self.assertEqual(len(calls_b), 2)
+            self.assertIn("--embed-thumbnail", calls_b[0])
+            self.assertNotIn("--embed-thumbnail", calls_b[1])
+
+            # (c) YouTube transient HTTP 403 -> client fallback retry
+            calls_c = []
+            def spawn_403_fail(cmd, **kw):
+                calls_c.append(list(cmd))
+                if "--extractor-args" not in cmd:
+                    return FakeDlProc(1, "ERROR: unable to download video data: HTTP Error 403: Forbidden\n")
+                return FakeDlProc(0, "[download] 100% of 2.0MiB\n")
+
+            w_c = StudioDownloadWorker(
+                ["https://www.youtube.com/watch?v=abc12345678"],
+                ["403 Song"],
+                td,
+                {"download": {"format": "Video MP4", "quality": ORIGINAL, "resolution": "1080p"}},
+            )
+            w_c.ytdlp_exe = fake_exe
+            res_c = []
+            w_c.finished_signal.connect(res_c.append)
+            with patch("download_core.studio_download_engine.should_check_ytdlp_update", return_value=False), \
+                 patch("download_core.studio_download_engine.subprocess.Popen", side_effect=spawn_403_fail):
+                w_c.run()
+            self.assertEqual(res_c, [1])
+            self.assertEqual(len(calls_c), 2)
+            self.assertIn("--extractor-args", calls_c[1])
+
+            # (d) Private video -> fails fast (1 attempt only) and emits raw error
+            calls_d, errs_d = [], []
+            def spawn_private_fail(cmd, **kw):
+                calls_d.append(list(cmd))
+                return FakeDlProc(1, "ERROR: [youtube] xyz: Private video. Sign in if you've been granted access\n")
+
+            w_d = StudioDownloadWorker(
+                ["https://www.youtube.com/watch?v=xyz12345678"],
+                ["Private Song"],
+                td,
+                {"download": {"format": "Video MP4", "quality": ORIGINAL, "resolution": "1080p"}},
+            )
+            w_d.ytdlp_exe = fake_exe
+            w_d.row_error_signal.connect(lambda idx, msg: errs_d.append((idx, msg)))
+            with patch("download_core.studio_download_engine.should_check_ytdlp_update", return_value=False), \
+                 patch("download_core.studio_download_engine.subprocess.Popen", side_effect=spawn_private_fail):
+                w_d.run()
+            self.assertEqual(len(calls_d), 1)
+            self.assertEqual(len(errs_d), 1)
+            self.assertIn("riêng tư", format_download_error(errs_d[0][1], "vi").lower())
+
+        # 3. UI handoff sanitization + alignment + trailing blank lines + NO crash after QThread deleteLater!
+        with isolated_window() as (window, root):
+            page = window.download_page
+            view = page.studio_view
+            save_dir = root / "dl-safe"
+            save_dir.mkdir()
+            page.btn_toggle_path.setChecked(True)
+            page.combo_path.setCurrentText(str(save_dir))
+            pump(20)
+
+            # Seed an existing auto-title link (empty txt_names), then hand off a dirty YouTube title
+            page.txt_links.setPlainText("https://www.youtube.com/watch?v=11111111111")
+            page.txt_names.clear()
+            window._queue_download_from_youtube_online(
+                "https://www.youtube.com/watch?v=22222222222",
+                '【MV】Artist: "Song / Live?" | 100%* <HD>',
+            )
+            pump(30)
+            links_now = page.txt_links.toPlainText().splitlines()
+            names_now = page.txt_names.toPlainText().splitlines()
+            self.assertEqual(len(links_now), 2)
+            self.assertEqual(len(names_now), 2)
+            self.assertEqual(names_now[0], "")
+            # Must be sanitized immediately — zero Windows-illegal chars (: / ? * " < > |)
+            for illegal in '\\/:*?"<>|':
+                self.assertNotIn(illegal, names_now[1])
+
+            # Duplicate handoff of same URL does not append duplicate row
+            window._queue_download_from_youtube_online(
+                "https://www.youtube.com/watch?v=22222222222",
+                '【MV】Artist: "Song / Live?" | 100%* <HD>',
+            )
+            self.assertEqual(len(page.txt_links.toPlainText().splitlines()), 2)
+
+            # Trailing blank lines in txt_names MUST NOT trigger false link/title mismatch error!
+            page.txt_names.setPlainText(names_now[0] + "\n" + names_now[1] + "\n\n")
+            captured_names = []
+            def fake_start_real_finish(self_w):
+                captured_names.append(list(self_w.names))
+                self_w.row_error_signal.emit(0, "ERROR: Failed to decrypt with DPAPI")
+                self_w.finished_signal.emit(0)
+                self_w.finished.emit()
+
+            with patch.object(StudioDownloadWorker, "start", fake_start_real_finish):
+                page.btn_start.click()
+                pump(80)  # Let WorkerOwner deleteLater() destroy the C++ QThread object!
+
+            self.assertEqual(captured_names, [["", names_now[1]]])
+            self.assertIn("DPAPI", page.lbl_status.toolTip())
+            self.assertIn("Két Cookie", page.lbl_status.text())
+
+            # CRITICAL CRASH REGRESSION: toggling path, changing folder, retranslating, stopping AFTER worker deleteLater
+            # previously raised RuntimeError('Internal C++ object already deleted') -> sys.exit(1)!
+            page.btn_toggle_path.click()
+            pump(20)
+            page.btn_toggle_path.click()
+            pump(20)
+            page.combo_path.setCurrentText(str(save_dir))
+            pump(20)
+            view.retranslate_ui("en")
+            view.retranslate_ui("vi")
+            view.stop_download()
+            page.stop_download()
+            pump(20)
+
+            # Active download buffering: YouTube handoff while busy queues cleanly instead of clobbering editors
+            with patch("ui.download_studio_view._is_worker_running", return_value=True):
+                window._queue_download_from_youtube_online(
+                    "https://www.youtube.com/watch?v=33333333333",
+                    "Deferred: Track | 4K",
+                )
+            self.assertEqual(len(page.txt_links.toPlainText().splitlines()), 2)
+            self.assertEqual(len(view._pending_external_queue), 1)
+            view._flush_pending_external_queue()
+            self.assertEqual(page.txt_links.toPlainText().splitlines(), ["https://www.youtube.com/watch?v=33333333333"])
+            self.assertEqual(page.txt_names.toPlainText().splitlines(), ["Deferred- Track - 4K"])
+
+            # Verify left-side app tooltips are removed across main sidebar, menu pin button, and YouTube left rail
+            self.assertEqual(window.btn_menu.toolTip(), "")
+            window._nav_pinned = True
+            window._update_nav_pin_visual("en")
+            self.assertEqual(window.btn_menu.toolTip(), "")
+            for i in range(window.sidebar.count()):
+                self.assertEqual(window.sidebar.item(i).toolTip(), "")
+            window.sidebar.retranslate("en")
+            for i in range(window.sidebar.count()):
+                self.assertEqual(window.sidebar.item(i).toolTip(), "")
+            yt = window.youtube_online_page
+            yt.retranslate("en")
+            yt.retranslate("vi")
+            self.assertEqual(yt.btn_back_botube.toolTip(), "")
+            self.assertEqual(yt.btn_account.toolTip(), "")
+            self.assertEqual(yt._lbl_hifi_pill.toolTip(), "")
+            for btn in yt.nav_buttons.values():
+                self.assertEqual(btn.toolTip(), "")
+
+    def test_download_updater_timeout_and_cookie_privacy_fixes(self):
+        """Regression tests for audit findings:
+        1. _run_ytdlp_update_step imports and calls update_ytdlp_one_click cleanly.
+        2. Single-link timeout in StudioTitleWorker does not poison subsequent links.
+        3. cookies_browser="" (Off) does NOT decrypt the DPAPI cookie vault.
+        """
+        from core.ytdlp_updater import YtdlpUpdateResult
+        from download_core.studio_download_engine import (
+            StudioDownloadWorker,
+            StudioTitleWorker,
+            _run_ytdlp_update_step,
+        )
+        from control.worker_lifecycle import OwnedProcesses
+
+        # 1. _run_ytdlp_update_step calls update_ytdlp_one_click cleanly
+        with tempfile.TemporaryDirectory() as td:
+            fake_exe = Path(td) / "yt-dlp.exe"
+            fake_exe.write_bytes(b"MZ" + b"\x00" * 64)
+            logs: list[str] = []
+            statuses: list[str] = []
+
+            class _Sig:
+                def __init__(self, out):
+                    self.out = out
+                def emit(self, msg):
+                    self.out.append(msg)
+
+            called_kwargs = {}
+            def fake_one_click(target_exe=None, *, progress_cb=None, cancel_cb=None):
+                called_kwargs["target_exe"] = target_exe
+                called_kwargs["has_cancel"] = callable(cancel_cb)
+                if progress_cb:
+                    progress_cb("ok vi", "ok en")
+                return YtdlpUpdateResult(status="up_to_date", old_version="2026.03.17", new_version="2026.03.17", vi_message="Up to date")
+
+            with (
+                patch("core.ytdlp_updater.update_ytdlp_one_click", side_effect=fake_one_click),
+                patch("download_core.studio_download_engine.mark_ytdlp_updated") as m_mark,
+            ):
+                ok = _run_ytdlp_update_step(
+                    fake_exe,
+                    OwnedProcesses(),
+                    _Sig(statuses),
+                    _Sig(logs),
+                    force=True,
+                )
+            self.assertTrue(ok)
+            self.assertEqual(called_kwargs.get("target_exe"), fake_exe)
+            self.assertTrue(called_kwargs.get("has_cancel"))
+            self.assertTrue(m_mark.called)
+
+        # 2. Single-link timeout in StudioTitleWorker must not set _processes.stopped for link #2
+        class _FakeTimeoutProc:
+            def __init__(self, should_timeout: bool):
+                self.should_timeout = should_timeout
+                self.returncode = 0
+                self.killed = False
+            def poll(self):
+                return None if self.should_timeout else 0
+            def terminate(self):
+                self.killed = True
+            def kill(self):
+                self.killed = True
+            def communicate(self, timeout=None):
+                if self.should_timeout:
+                    self.should_timeout = False
+                    raise subprocess.TimeoutExpired(cmd=["yt-dlp"], timeout=timeout or 25)
+                return ("Clean Second Video\n", "")
+            def wait(self, timeout=None):
+                return 0
+
+        title_worker = StudioTitleWorker(
+            [
+                "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+                "https://www.youtube.com/watch?v=bbbbbbbbbbb",
+            ],
+            cookies_browser="",
+        )
+        rows = []
+        title_worker.row_title_signal.connect(lambda idx, t, ok: rows.append((idx, t, ok)))
+        procs_iter = iter([_FakeTimeoutProc(True), _FakeTimeoutProc(False)])
+        with (
+            patch("download_core.studio_download_engine.ensure_ytdlp_exists", return_value=True),
+            patch("download_core.studio_download_engine._run_ytdlp_update_step", return_value=True),
+            patch("download_core.studio_download_engine._popen_with_lock_retry", side_effect=lambda *a, **kw: next(procs_iter)),
+            patch("core.youtube_online_client.read_cookie_vault_bytes") as m_read_vault,
+        ):
+            title_worker._run_titles()
+        self.assertFalse(title_worker._processes.stopped)
+        self.assertEqual(rows, [(0, "", False), (1, "Clean Second Video", True)])
+        # 3. cookies_browser="" must NEVER decrypt DPAPI vault
+        self.assertFalse(m_read_vault.called)
+
 
 if __name__ == "__main__":
     unittest.main()

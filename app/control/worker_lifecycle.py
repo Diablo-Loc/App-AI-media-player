@@ -40,6 +40,11 @@ class OwnedProcesses:
         with self.lock:
             self.processes.discard(process)
 
+    def terminate_process(self, process):
+        """Stop a single tracked process (e.g., per-item timeout) without poisoning the whole batch."""
+        _stop_process(process)
+        self.release(process)
+
     def stop(self):
         with self.lock:
             self.stopped = True
@@ -76,19 +81,48 @@ class WorkerOwner(QObject):
 
     @Slot()
     def _finished(self):
-        self.workers.discard(self.sender())
+        try:
+            self.workers.discard(self.sender())
+        except RuntimeError:
+            pass
 
     def shutdown(self):
         self.closed = True
         workers = tuple(self.workers)
         for worker in workers:
-            if hasattr(worker, 'stop'):
-                worker.stop()
-            else:
-                worker.requestInterruption()
+            try:
+                if hasattr(worker, 'stop'):
+                    worker.stop()
+                else:
+                    worker.requestInterruption()
+            except RuntimeError:
+                pass
         for worker in workers:
-            if worker.isRunning():
-                worker.wait()
+            try:
+                if worker.isRunning():
+                    worker.wait(5000)
+                if worker.isRunning():
+                    from PySide6.QtWidgets import QApplication
+                    app = QApplication.instance()
+                    # Detach parent (None, not app!) so ~QApplication never aborts on live QThread child
+                    worker.setParent(None)
+                    if app is not None:
+                        bag = getattr(app, '_orphan_owned_workers', None)
+                        if bag is None:
+                            bag = set()
+                            app._orphan_owned_workers = bag
+                        bag.add(worker)
+                        worker.finished.connect(lambda w=worker, b=bag: (b.discard(w), w.deleteLater()))
+                        if not worker.isRunning():
+                            bag.discard(worker)
+                            worker.deleteLater()
+                    else:
+                        worker.finished.connect(worker.deleteLater)
+                        if not worker.isRunning():
+                            worker.deleteLater()
+            except RuntimeError:
+                pass
+        self.workers.clear()
 
 
 def editor_worker_owner():

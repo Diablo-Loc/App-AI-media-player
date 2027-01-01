@@ -14,12 +14,15 @@ class ThumbnailCacheBatch:
             self.dirty += 1
         now = self.clock()
         if now >= self.next_attempt and (self.dirty >= self.count or now-self.last_flush >= self.seconds):
-            self.flush()
+            self.flush(sync=False)
 
-    def flush(self):
+    def flush(self, *, sync: bool = False):
         if not self.dirty:
             return
-        self.library.save()
+        try:
+            self.library.save(sync=sync)
+        except TypeError:
+            self.library.save()
         now = self.clock()
         if getattr(self.library, '_last_save_succeeded', True):
             self.dirty = 0

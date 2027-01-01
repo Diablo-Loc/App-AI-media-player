@@ -13,7 +13,7 @@ from pathlib import Path
 import time
 from typing import Iterable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 DEFAULT_SERVER_NAME = "BoTube.MediaPlayer.1.SingleInstance"
@@ -70,6 +70,9 @@ class SingleInstanceBridge(QObject):
         super().__init__(parent)
         self.server_name = str(server_name or DEFAULT_SERVER_NAME).strip() or DEFAULT_SERVER_NAME
         self._server: QLocalServer | None = None
+        self._win_mutex_handle: int | None = None
+        self._pending_clients: set[QLocalSocket] = set()
+        self._closing: bool = False
 
     @property
     def is_listening(self) -> bool:
@@ -120,10 +123,54 @@ class SingleInstanceBridge(QObject):
                 pass
             sock.deleteLater()
 
+    def _acquire_win_mutex(self) -> bool:
+        if os.name != "nt":
+            return True
+        if self._win_mutex_handle is not None:
+            return True
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+            kernel32.CreateMutexW.restype = wintypes.HANDLE
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            mutex_name = f"Local\\{self.server_name}.Mutex"
+            handle = kernel32.CreateMutexW(None, False, mutex_name)
+            if not handle:
+                return True
+            err = ctypes.get_last_error()
+            if err == 183:  # ERROR_ALREADY_EXISTS
+                kernel32.CloseHandle(handle)
+                return False
+            self._win_mutex_handle = int(handle)
+            return True
+        except Exception:
+            return True
+
+    def _release_win_mutex(self) -> None:
+        handle = self._win_mutex_handle
+        self._win_mutex_handle = None
+        if handle is not None and os.name == "nt":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+                kernel32.CloseHandle.restype = wintypes.BOOL
+                kernel32.CloseHandle(wintypes.HANDLE(handle))
+            except Exception:
+                pass
+
     def start_listening(self) -> bool:
-        """Bind the single-instance local IPC server, clearing any crashed stale socket."""
+        """Bind the single-instance local IPC server, guarded by a Windows Named Mutex."""
         if self.is_listening:
             return True
+        if not self._acquire_win_mutex():
+            return False
         try:
             QLocalServer.removeServer(self.server_name)
         except Exception:
@@ -135,6 +182,7 @@ class SingleInstanceBridge(QObject):
             pass
         if not server.listen(self.server_name):
             server.deleteLater()
+            self._release_win_mutex()
             return False
         server.newConnection.connect(self._handle_new_connection)
         self._server = server
@@ -147,55 +195,104 @@ class SingleInstanceBridge(QObject):
             client = self._server.nextPendingConnection()
             if client is None:
                 continue
-            try:
-                if client.bytesAvailable() <= 0:
-                    client.waitForReadyRead(500)
-                raw = bytes(client.read(_MAX_IPC_PAYLOAD_BYTES))
+            self._pending_clients.add(client)
+            buf = bytearray()
+            done = [False]
+            timer = QTimer(client)
+            timer.setSingleShot(True)
+            timer.setInterval(500)
+
+            def _finalize(c=client, b=buf, flag=done, t=timer) -> None:
+                if flag[0]:
+                    return
+                flag[0] = True
                 try:
-                    client.write(b"OK\n")
-                    client.waitForBytesWritten(300)
-                    # Let the peer read ACK and disconnect cleanly before closing Windows named pipe.
-                    client.waitForDisconnected(150)
+                    t.stop()
+                except RuntimeError:
+                    pass
+                self._pending_clients.discard(c)
+                try:
+                    if c.bytesAvailable() > 0 and len(b) < _MAX_IPC_PAYLOAD_BYTES:
+                        b.extend(bytes(c.read(_MAX_IPC_PAYLOAD_BYTES - len(b))))
                 except Exception:
                     pass
-                paths = self._parse_payload(raw)
-                self.activation_requested.emit(paths)
-            except Exception:
-                pass
-            finally:
+                if self._closing:
+                    try:
+                        c.abort()
+                    except Exception:
+                        pass
+                    c.deleteLater()
+                    return
+                parsed = self._parse_payload(bytes(b))
+                if parsed is not None:
+                    try:
+                        c.write(b"OK\n")
+                        c.flush()
+                    except Exception:
+                        pass
+                    self.activation_requested.emit(parsed)
                 try:
-                    client.disconnectFromServer()
+                    c.disconnectFromServer()
                 except Exception:
                     pass
-                client.deleteLater()
+                c.deleteLater()
+
+            def _on_ready(c=client, b=buf, flag=done, fin=_finalize) -> None:
+                if flag[0]:
+                    return
+                try:
+                    rem = _MAX_IPC_PAYLOAD_BYTES - len(b)
+                    if rem > 0:
+                        b.extend(bytes(c.read(rem)))
+                    if b"\n" in b or len(b) >= _MAX_IPC_PAYLOAD_BYTES:
+                        fin()
+                except Exception:
+                    fin()
+
+            timer.timeout.connect(_finalize)
+            client.readyRead.connect(_on_ready)
+            client.disconnected.connect(_finalize)
+            if client.bytesAvailable() > 0:
+                _on_ready()
+            if not done[0]:
+                timer.start()
 
     @staticmethod
-    def _parse_payload(raw: bytes) -> list[str]:
-        if not raw:
-            return []
+    def _parse_payload(raw: bytes) -> list[str] | None:
+        if not raw or not raw.strip():
+            return None
         line = raw.splitlines()[0] if raw.splitlines() else raw
         try:
             data = json.loads(line.decode("utf-8", errors="replace"))
         except (ValueError, TypeError):
-            return []
+            return None
         if not isinstance(data, dict):
-            return []
+            return None
         items = data.get("paths")
         if not isinstance(items, list):
-            return []
+            return [] if data.get("activate") else None
         return [str(p) for p in items if isinstance(p, str) and p.strip()]
 
     def close(self) -> None:
+        self._closing = True
+        for c in list(self._pending_clients):
+            try:
+                c.blockSignals(True)
+                c.abort()
+                c.deleteLater()
+            except Exception:
+                pass
+        self._pending_clients.clear()
         server = self._server
         self._server = None
-        if server is None:
-            return
-        try:
-            server.close()
-        except Exception:
-            pass
-        try:
-            QLocalServer.removeServer(self.server_name)
-        except Exception:
-            pass
-        server.deleteLater()
+        if server is not None:
+            try:
+                server.close()
+            except Exception:
+                pass
+            try:
+                QLocalServer.removeServer(self.server_name)
+            except Exception:
+                pass
+            server.deleteLater()
+        self._release_win_mutex()

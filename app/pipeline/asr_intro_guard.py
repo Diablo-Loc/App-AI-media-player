@@ -1148,6 +1148,8 @@ def _prune_pathological_repeat_loops(segments):
     spans = []
     comps = []
     nsps = []
+    logps = []
+    has_words = []
     intra_loops = []
     for seg in source:
         norm = _normalized_text(getattr(seg, "text", ""))
@@ -1155,6 +1157,8 @@ def _prune_pathological_repeat_loops(segments):
         spans.append(_segment_span(seg))
         comps.append(_finite(getattr(seg, "compression_ratio", None), 0.0) or 0.0)
         nsps.append(_finite(getattr(seg, "no_speech_prob", None), 0.0) or 0.0)
+        logps.append(_finite(getattr(seg, "avg_logprob", None), -0.5) if getattr(seg, "avg_logprob", None) is not None else -0.5)
+        has_words.append(bool(getattr(seg, "words", None)))
         intra_loops.append(_is_intra_segment_loop(norm))
 
     drop_indices = set()
@@ -1176,12 +1180,21 @@ def _prune_pathological_repeat_loops(segments):
             run_dur = max(spans[k][1] for k in range(i, j)) - spans[i][0]
             max_comp = max(comps[i:j])
             mean_nsp = sum(nsps[i:j]) / float(count)
-            # Single-char runaway syllable (>=14x like "啦"*28) OR multi-segment/high-comp intra-loop
-            single_char_runaway = len(set(key)) <= 2 and len(key) >= 14
+            mean_lp = sum(logps[i:j]) / float(count)
+            # True single-glyph runaway (e.g. "啦"*28) OR 2-char runaway only with acoustic collapse
+            # (preserves genuine sung "Na na na na na na na" / "La la la la la la la" refrains!).
+            uniq_chars = len(set(key))
+            single_char_runaway = (
+                (uniq_chars == 1 and len(key) >= 12)
+                or (uniq_chars <= 2 and len(key) >= 24 and (mean_nsp >= 0.45 or max_comp >= 2.80 or mean_lp < -0.85))
+            )
+            weak_multi_loop = count >= 2 and run_dur >= 5.0 and (
+                mean_nsp >= 0.35 or max_comp >= 2.40 or mean_lp < -0.75 or not any(has_words[i:j])
+            )
             if (
                 single_char_runaway
-                or (count >= 2 and run_dur >= 5.0)
-                or max_comp >= 2.80
+                or weak_multi_loop
+                or max_comp >= 3.10
                 or mean_nsp >= 0.50
             ):
                 for k in range(i, j):
@@ -1200,6 +1213,8 @@ def _prune_pathological_repeat_loops(segments):
             run_dur = run_end - run_start
             max_comp = max(comps[i:j])
             mean_nsp = sum(nsps[i:j]) / float(count)
+            mean_lp = sum(logps[i:j]) / float(count)
+            any_timed = any(has_words[i:j])
             is_extreme_loop = (
                 run_dur >= 6.0 and max_comp >= 3.50 and mean_nsp >= 0.45
             )
@@ -1207,7 +1222,11 @@ def _prune_pathological_repeat_loops(segments):
                 count >= 6
                 and len(key) <= 64
                 and run_dur >= 9.0
-                and (max_comp >= 2.30 or mean_nsp >= 0.35 or count >= 7)
+                and (
+                    max_comp >= 2.30
+                    or mean_nsp >= 0.35
+                    or (count >= 7 and (mean_nsp >= 0.28 or max_comp >= 2.10 or mean_lp < -0.75 or not any_timed))
+                )
             )
             if is_extreme_loop or is_runaway_loop:
                 for k in range(i, j):
@@ -1586,8 +1605,20 @@ def audit_primary_intro(model, audio_path, segments, language, language_probabil
             for segment in generator:
                 _check_cancel(cancel_cb)
                 rerun.append(segment)
+            def _covered_sec(segs):
+                tot = 0.0
+                for s in segs or ():
+                    sp = _segment_span(s)
+                    if sp is not None and sp[1] > sp[0]:
+                        tot += (sp[1] - sp[0])
+                return tot
+
+            orig_cov = _covered_sec(original)
+            rerun_cov = _covered_sec(rerun)
             if original and not rerun:
                 report["language_rerun_rejected"] = "empty_result"
+            elif len(original) >= 8 and orig_cov >= 25.0 and rerun_cov < orig_cov * 0.45:
+                report["language_rerun_rejected"] = f"coverage_collapse({rerun_cov:.1f}s/{orig_cov:.1f}s)"
             else:
                 if report.get("language_probe_mode") == "later_consensus":
                     working, preserved_count = _preserve_vad_backed_consensus_intro(

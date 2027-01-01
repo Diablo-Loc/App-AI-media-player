@@ -168,17 +168,18 @@ def align_lyric_onsets(model, audio_path, language, cues, cancel_cb=None, budget
     return output, report
 
 
-def _lrc_align_windows(cues, tokenizer, duration):
+def _lrc_align_windows(cues, tokenizer, duration, *, pad_s: float = 1.4):
     """Build <=29.0s / <=400-token windows for start-only LRC cues without crossing >3.5s breaks."""
     batch, tokens, ranges = [], [], []
     left = right = 0.0
     padding = tokenizer.encode(" ...")
     total = len(cues)
+    pad = max(0.45, float(pad_s))
     for index, cue in enumerate(cues):
         c_start = float(cue["start"])
         next_start = float(cues[index + 1]["start"]) if index + 1 < total else float(duration)
-        win_s = max(0.0, c_start - 0.45)
-        win_e = min(float(duration), min(next_start + 0.30, c_start + 12.0))
+        win_s = max(0.0, c_start - pad)
+        win_e = min(float(duration), min(next_start + pad, c_start + 12.0 + pad))
         if win_e <= win_s + 0.15:
             continue
         encoded = tokenizer.encode(" " + cue["text"])
@@ -409,7 +410,8 @@ def align_lrc_ends(
                 raise ValueError("Unexpected intermediate audio format")
             wav_dur = audio.getnframes() / rate
             eff_dur = float(duration) if (duration is not None and math.isfinite(duration) and duration > 0) else wav_dur
-            planned = list(_lrc_align_windows(cues, tokenizer, wav_dur))
+            win_pad = 2.4 if strict_mv else 1.4
+            planned = list(_lrc_align_windows(cues, tokenizer, wav_dur, pad_s=win_pad))
             total_windows = max(1, len(planned))
             for idx_w, (left, right, indices, tokens, ranges) in enumerate(planned, start=1):
                 check_cancel()
@@ -425,9 +427,11 @@ def align_lrc_ends(
                     if len(words) != len(indices):
                         raise ValueError("LRC alignment cue coverage changed")
                     candidates.update(zip(indices, words))
-                except Exception:
+                except Exception as win_err:
                     report["errors"] += 1
-                    break
+                    if "cuda" in str(win_err).lower() or "out of memory" in str(win_err).lower():
+                        break
+                    continue
         check_cancel()
         output, changed, diag = _apply_lrc_alignment(
             cues,

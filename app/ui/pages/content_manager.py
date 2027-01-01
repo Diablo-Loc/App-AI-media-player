@@ -77,16 +77,18 @@ class ContentController:
         def safe_switch():
             if self.main.content_stack.currentIndex() != PAGE_FORYOU:
                 return
-            self._set_video_mode("normal")
+            if getattr(self.main, 'video_mode', None) != "normal":
+                self._set_video_mode("normal")
             if hasattr(self.main, 'foryou_page'):
                 QTimer.singleShot(
                     150,
+                    self.main,
                     lambda: self.main.foryou_page.video_container.update_layout()
                     if self.main.content_stack.currentIndex() == PAGE_FORYOU
                     else None,
                 )
 
-        QTimer.singleShot(50, safe_switch)
+        QTimer.singleShot(50, self.main, safe_switch)
 
         # 3. Logic Playlist (Giữ nguyên)
         foryou = self.main.foryou_page
@@ -95,8 +97,9 @@ class ContentController:
             # Highlight bài hát đang phát (nếu có)
             if hasattr(self.main, 'current_media_item') and self.main.current_media_item:
                 def highlight_current():
-                    foryou.mark_playing_item(self.main.current_media_item.id)
-                QTimer.singleShot(200, highlight_current)
+                    if getattr(self.main, 'current_media_item', None) is not None:
+                        foryou.mark_playing_item(self.main.current_media_item.id)
+                QTimer.singleShot(200, self.main, highlight_current)
             return
 
         sorted_items = sorted(
@@ -110,8 +113,9 @@ class ContentController:
         # Highlight bài hát đang phát (nếu có)
         if hasattr(self.main, 'current_media_item') and self.main.current_media_item:
             def highlight_current():
-                foryou.mark_playing_item(self.main.current_media_item.id)
-            QTimer.singleShot(200, highlight_current)
+                if getattr(self.main, 'current_media_item', None) is not None:
+                    foryou.mark_playing_item(self.main.current_media_item.id)
+            QTimer.singleShot(200, self.main, highlight_current)
 
     def switch_to_download(self):
         """Chuyển tới trang Download - Hiện thanh playback bar ở chế độ mini"""

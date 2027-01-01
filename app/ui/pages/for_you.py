@@ -82,7 +82,13 @@ class LazyThumb(QLabel):
             if self.property('playlist_visible') is False: return
             if isinstance(pixmap, QImage):
                 if not isclose(pixmap.devicePixelRatioF(), self.devicePixelRatioF()): return
-                pixmap = QPixmap.fromImage(pixmap)
+                already_rounded = pixmap.text("botube_rounded") == "1"
+                final_pm = QPixmap.fromImage(pixmap)
+                if already_rounded:
+                    self._apply_image(final_pm)
+                    QPixmapCache.insert(self.cache_key, final_pm)
+                    return
+                pixmap = final_pm
             w = self.width()
             h = self.height()
             dpr = self.devicePixelRatioF()

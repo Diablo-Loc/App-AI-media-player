@@ -946,6 +946,7 @@ class _OnlineThumbnailLoader(QObject):
                 self._pending.pop(u, None)
                 continue
             req = QNetworkRequest(QUrl(u))
+            req.setTransferTimeout(10_000)
             req.setRawHeader(b"User-Agent", b"Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
             reply = self._nam.get(req)
             self._active_replies.add(reply)

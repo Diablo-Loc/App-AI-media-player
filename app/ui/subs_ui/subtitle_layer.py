@@ -101,6 +101,8 @@ class DraggableSubtitle(QLabel):
         return (36, 6)
 
     def set_locked(self, locked: bool):
+        locked = bool(locked)
+        was_locked = bool(self.is_locked)
         self.is_locked = locked
         if locked:
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -108,10 +110,11 @@ class DraggableSubtitle(QLabel):
         else:
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
             self.setCursor(Qt.CursorShape.OpenHandCursor)
-            self._user_moved = False
-            self.recalc_position()
+            if was_locked:
+                self.recalc_position()
 
-        self.update_style()
+        if was_locked != locked:
+            self.update_style()
 
     def _anchor_geometry(self):
         if self._anchor_rect_global is not None:
@@ -428,6 +431,8 @@ class SubtitleLayer(DraggableSubtitle):
         self.enable_render = True
         self.subtitles = []
         self._start_times = []
+        self._prefix_max_end = []
+        self._has_any_vi = False
         self.mode = initial_mode
         self.phonetic_enabled = False
         self.word_karaoke_enabled = False
@@ -550,6 +555,15 @@ class SubtitleLayer(DraggableSubtitle):
 
         self.subtitles.sort(key=lambda x: x['start'])
         self._start_times = [s['start'] for s in self.subtitles]
+        self._has_any_vi = any(bool(s.get('vi', '').strip()) for s in self.subtitles)
+        prefix_max = []
+        running_max = -1
+        for s in self.subtitles:
+            end_v = s.get('end', 0)
+            if end_v > running_max:
+                running_max = end_v
+            prefix_max.append(running_max)
+        self._prefix_max_end = prefix_max
         from subtitle.phonetics import detect_song_phonetic_script
         from pipeline.word_karaoke import match_words_to_loaded_cues
         self._song_phonetic_script = detect_song_phonetic_script(self.subtitles)
@@ -578,8 +592,12 @@ class SubtitleLayer(DraggableSubtitle):
             else None
         )
         self._render_cache.clear()
+        cur_ms = self._current_ms_cache
         self._current_ms_cache = -1  # Ép refresh
-        self.update_position(self._current_ms_cache)
+        if cur_ms >= 0:
+            self.update_position(cur_ms)
+        else:
+            self.update_position(-1)
 
     def _mode_language_keys(self):
         """Return display language keys without imposing a fixed language count."""
@@ -657,6 +675,14 @@ class SubtitleLayer(DraggableSubtitle):
             next_group += 1
             if cue_key == 'orig':
                 emitted_orig = True
+
+        if not rows and raw_orig and not getattr(self, '_has_any_vi', False):
+            # Fallback to original text only on untranslated/single-language tracks with no VI column at all,
+            # preserving intentional per-cue blank translations on bilingual tracks.
+            wrapped_rows = smart_wrap(raw_orig).split('\n')
+            rows.extend(wrapped_rows)
+            row_groups.extend([next_group] * len(wrapped_rows))
+            group_roles[next_group] = 'orig'
 
         if not rows:
             return "", (), None, {}
@@ -885,14 +911,25 @@ class SubtitleLayer(DraggableSubtitle):
             self._smart_hide(instant=True)
             return
 
-        # Tìm câu sub active bằng Nhị Phân
+        # Tìm câu sub active bằng Nhị Phân (hỗ trợ cả câu chồng lấn qua _prefix_max_end)
         idx = bisect_right(self._start_times, pts_ms) - 1
         active_sub = None
+        prefix_max = getattr(self, '_prefix_max_end', None)
+        has_valid_prefix = prefix_max is not None and len(prefix_max) == len(self.subtitles)
 
         if idx >= 0:
-            sub = self.subtitles[idx]
-            if sub['start'] <= pts_ms <= sub['end']:
-                active_sub = sub
+            k = idx
+            while k >= 0:
+                sub = self.subtitles[k]
+                if sub['start'] <= pts_ms <= sub['end']:
+                    active_sub = sub
+                    idx = k
+                    break
+                if has_valid_prefix and prefix_max[k] < pts_ms:
+                    break
+                if not has_valid_prefix and (idx - k) >= 4:
+                    break
+                k -= 1
 
         # Trường hợp không có sub: GIỮ NGUYÊN row_groups & effect sprite để fade-out mượt không chập!
         if not active_sub:
@@ -1039,51 +1076,56 @@ class SubtitleLayer(DraggableSubtitle):
 
     def apply_style(self, font_size=None, color=None, bg_color=None, bg_opacity=None, **kwargs):
         changed = False
+        layout_changed = False
 
         if 'fade_enabled' in kwargs:
             self.set_fade_enabled(kwargs['fade_enabled'])
 
-        if 'outline_enabled' in kwargs:
+        if 'outline_enabled' in kwargs and self.use_outline != kwargs['outline_enabled']:
             self.use_outline = kwargs['outline_enabled']
             changed = True
-        if 'outline_width' in kwargs:
+        if 'outline_width' in kwargs and self.outline_width != kwargs['outline_width']:
             self.outline_width = kwargs['outline_width']
             changed = True
-        if 'outline_color' in kwargs:
+        if 'outline_color' in kwargs and self.outline_color != kwargs['outline_color']:
             self.outline_color = kwargs['outline_color']
             changed = True
-        if 'shadow_enabled' in kwargs:
+        if 'shadow_enabled' in kwargs and self.use_shadow != kwargs['shadow_enabled']:
             self.use_shadow = kwargs['shadow_enabled']
             changed = True
-        if 'shadow_alpha' in kwargs:
+        if 'shadow_alpha' in kwargs and self.shadow_alpha != kwargs['shadow_alpha']:
             self.shadow_alpha = kwargs['shadow_alpha']
             changed = True
 
-        if font_size is not None:
+        bg_only_change = False
+        if font_size is not None and self.current_font_size != font_size:
             self.current_font_size = font_size
             changed = True
-        if color is not None:
+            layout_changed = True
+        if color is not None and self.current_color != color:
             self.current_color = color
             changed = True
-        if bg_color is not None:
+        if bg_color is not None and self.current_bg_color != bg_color:
             self.current_bg_color = bg_color
-            changed = True
-        if bg_opacity is not None:
+            bg_only_change = True
+        if bg_opacity is not None and self.current_bg_opacity != bg_opacity:
             self.current_bg_opacity = bg_opacity
-            changed = True
+            bg_only_change = True
 
-        if changed:
-            self._prewarmed_idx = -1
-            self.update_style()
-            self._song_stage_size = (
-                self._compute_song_stage_size()
-                if (self._presentation_guard is not None and self.subtitles and self.mode != SubtitleMode.OFF)
-                else None
-            )
-            if not self.isHidden() and self.text():
-                self._apply_text_and_geometry_atomic(self.text())
-            elif not self.isHidden():
-                self.recalc_position()
+        if changed or bg_only_change:
+            if changed:
+                self._prewarmed_idx = -1
+                self.update_style()
+            if layout_changed:
+                self._song_stage_size = (
+                    self._compute_song_stage_size()
+                    if (self._presentation_guard is not None and self.subtitles and self.mode != SubtitleMode.OFF)
+                    else None
+                )
+                if not self.isHidden() and self.text():
+                    self._apply_text_and_geometry_atomic(self.text())
+                elif not self.isHidden():
+                    self.recalc_position()
             self.update()
 
     def set_bottom_margin(self, margin):

@@ -2048,6 +2048,8 @@ class YouTubeOnlineClient:
     def __init__(self, profile_store: YouTubeOnlineProfileStore | None = None):
         self.profile = profile_store
         self._session_pool: queue.LifoQueue[Any] = queue.LifoQueue(maxsize=self._SESSION_POOL_MAX)
+        self._checked_out_lock = threading.Lock()
+        self._checked_out_sessions: set[Any] = set()
         self._closed = False
         self._visitor_lock = threading.Lock()
         self._visitor_data = ""
@@ -2117,10 +2119,15 @@ class YouTubeOnlineClient:
         """Thread-safe exclusive checkout/return of a pooled requests.Session with Keep-Alive reuse."""
         patched = "_get_session" in getattr(self, "__dict__", {})
         sess = self._get_session()
+        if not patched and sess is not None:
+            with self._checked_out_lock:
+                self._checked_out_sessions.add(sess)
         try:
             yield sess
         finally:
-            if not patched:
+            if not patched and sess is not None:
+                with self._checked_out_lock:
+                    self._checked_out_sessions.discard(sess)
                 self._release_session(sess)
 
     def clear_home_cache(self) -> None:
@@ -2145,6 +2152,14 @@ class YouTubeOnlineClient:
 
     def close(self) -> None:
         self._closed = True
+        with self._checked_out_lock:
+            active_sessions = list(self._checked_out_sessions)
+            self._checked_out_sessions.clear()
+        for sess in active_sessions:
+            try:
+                sess.close()
+            except Exception:
+                pass
         while True:
             try:
                 sess = self._session_pool.get_nowait()
@@ -2762,7 +2777,7 @@ class YouTubeOnlineClient:
         out: dict[str, str] = {}
         for r in _parse_netscape_rows(raw_text):
             dom = r["domain"].lower()
-            if not dom.endswith("youtube.com"):
+            if dom not in ("youtube.com", ".youtube.com", "www.youtube.com", ".www.youtube.com"):
                 continue
             exp_s = r["expires"]
             if exp_s and exp_s.isdigit() and int(exp_s) > 0 and int(exp_s) < (now_ts - 60):
@@ -4078,9 +4093,6 @@ def create_youtube_ai_worker(
                 while not self.isInterruptionRequested():
                     if self._cancelled:
                         break
-                    if not self._process.is_alive() and q.empty():
-                        self.failed.emit(self.media_id, "AI Process stopped unexpectedly.")
-                        break
                     try:
                         msg = q.get(timeout=0.1)
                         if not isinstance(msg, tuple) or not msg:
@@ -4097,7 +4109,26 @@ def create_youtube_ai_worker(
                             self.failed.emit(self.media_id, str(msg[1]))
                             break
                     except _queue_mod.Empty:
-                        continue
+                        if not self._process.is_alive():
+                            # Grace drain once in case child posted 'finished' right before exiting
+                            try:
+                                msg = q.get(timeout=0.05)
+                                if isinstance(msg, tuple) and msg:
+                                    if msg[0] == "finished":
+                                        res = msg[1]
+                                        segs = res.get("segments", []) if isinstance(res, dict) else []
+                                        self.data_ready.emit(self.media_id, segs)
+                                        break
+                                    if msg[0] == "failed":
+                                        self.failed.emit(self.media_id, str(msg[1]))
+                                        break
+                                    if msg[0] == "progress":
+                                        self.progress.emit(int(msg[1]), str(msg[2]))
+                                        continue
+                            except _queue_mod.Empty:
+                                pass
+                            self.failed.emit(self.media_id, "AI Process stopped unexpectedly.")
+                            break
                     except Exception:
                         if self._cancelled or not self._process.is_alive():
                             break
