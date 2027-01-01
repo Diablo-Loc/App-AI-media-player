@@ -294,7 +294,9 @@ class CoverageOrchestrationTests(unittest.TestCase):
         self.assertIsNone(model.transcribe.call_args_list[0].kwargs["no_speech_threshold"])
         self.assertEqual(model.transcribe.call_args_list[1].kwargs["no_speech_threshold"], 0.60)
         self.assertEqual(model.transcribe.call_args_list[1].kwargs["log_prob_threshold"], -1.0)
-        self.assertEqual(model.transcribe.call_args_list[1].kwargs["hallucination_silence_threshold"], 1.0)
+        # Disabled (None) because faster_whisper's word_anomaly_score flags normal CJK syllables (<0.133s)
+        # and sustained singing notes (>2.0s) and drops real recovered lyrics.
+        self.assertIsNone(model.transcribe.call_args_list[1].kwargs["hallucination_silence_threshold"])
 
     def test_unstable_gap_decode_is_not_injected_into_subtitles(self):
         cues = [dict(start=30, end=45, text="existing verse")]
@@ -320,7 +322,7 @@ class CoverageOrchestrationTests(unittest.TestCase):
         self.assertEqual(kwargs["beam_size"], 3)
         self.assertEqual(kwargs["no_speech_threshold"], 0.60)
         self.assertEqual(kwargs["log_prob_threshold"], -1.0)
-        self.assertEqual(kwargs["hallucination_silence_threshold"], 1.0)
+        self.assertIsNone(kwargs["hallucination_silence_threshold"])
         self.assertIsNone(kwargs["initial_prompt"])
 
     def test_opening_recovery_verifier_keeps_primary_recovery_beam_quality(self):

@@ -791,7 +791,8 @@ class _YouTubeAccountDialog(QDialog):
         self.lbl_verify_status.show()
 
         if self._verify_worker is not None:
-            self._verify_worker.cancel()
+            self._retire_verify_worker(self._verify_worker)
+            self._verify_worker = None
         gen = int(getattr(self, "_verify_gen", 0)) + 1
         self._verify_gen = gen
         w = _TaskWorker(
@@ -807,6 +808,42 @@ class _YouTubeAccountDialog(QDialog):
         w.finished.connect(w.deleteLater)
         self._verify_worker = w
         w.start()
+
+    @staticmethod
+    def _retire_verify_worker(worker) -> None:
+        if worker is None:
+            return
+        try:
+            for sig_name in ("finished_ok", "failed"):
+                sig = getattr(worker, sig_name, None)
+                if sig is not None:
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):
+                        pass
+            worker.cancel()
+            if worker.isRunning():
+                worker.wait(500)
+            if worker.isRunning():
+                from PySide6.QtWidgets import QApplication
+                app = QApplication.instance()
+                worker.setParent(None)
+                if app is not None:
+                    bag = getattr(app, "_orphan_yt_verify_workers", None)
+                    if bag is None:
+                        bag = set()
+                        app._orphan_yt_verify_workers = bag
+                    bag.add(worker)
+                    worker.finished.connect(lambda w=worker, b=bag: (b.discard(w), w.deleteLater()))
+                    if not worker.isRunning():
+                        bag.discard(worker)
+                        worker.deleteLater()
+                else:
+                    worker.finished.connect(worker.deleteLater)
+                    if not worker.isRunning():
+                        worker.deleteLater()
+        except RuntimeError:
+            pass
 
     def _on_verify_done(self, gen: int, payload: tuple[bool, str, int]) -> None:
         if gen != getattr(self, "_verify_gen", gen):
@@ -875,8 +912,7 @@ class _YouTubeAccountDialog(QDialog):
         if tmr is not None and tmr.isActive():
             tmr.stop()
         if self._verify_worker is not None:
-            self._verify_worker.cancel()
-            self._verify_worker.wait(500)
+            self._retire_verify_worker(self._verify_worker)
             self._verify_worker = None
 
     def done(self, result: int) -> None:

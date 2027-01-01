@@ -12,14 +12,14 @@ WINDOW_OVERLAP = 2.0
 MIN_GAP_SECONDS = 4.0
 AUDIT_MIN_GAP_SECONDS = 0.22
 MIN_VOICED_GAP_SECONDS = 0.20
-SHORT_GAP_WORD_PROB = 0.58
-SHORT_GAP_LOGPROB = -0.72
-SHORT_GAP_MAX_NO_SPEECH = 0.35
+SHORT_GAP_WORD_PROB = 0.52
+SHORT_GAP_LOGPROB = -0.78
+SHORT_GAP_MAX_NO_SPEECH = 0.45
 MIN_RECOVERY_WORD_PROBABILITY = 0.12
 MIN_RECOVERY_SPEECH_FRACTION = 0.30
 RECOVERY_VERIFY_NO_SPEECH_THRESHOLD = 0.60
 RECOVERY_VERIFY_LOG_PROB_THRESHOLD = -1.0
-RECOVERY_VERIFY_HALLUCINATION_SILENCE = 1.0
+RECOVERY_VERIFY_HALLUCINATION_SILENCE = None
 RETRY_CONTEXT_SECONDS = 1.35
 LOW_PRIMARY_LOGPROB = -0.85
 LOW_PRIMARY_WORD_PROB = 0.48
@@ -31,8 +31,16 @@ MIN_LOGPROB_GAIN = 0.22
 NEIGHBOR_TIMING_JITTER = 0.18
 
 
+_ORPHAN_RECOVERY_CJK_PARTICLES = frozenset(
+    "にをはがのでてもへやねよなわ的了着过呢吗吧啊"
+)
+
+
 def _uncertain_filler(text):
-    tokens = re.findall(r"[\w]+", text.lower())
+    stripped = str(text or "").strip()
+    if len(stripped) == 1 and stripped in _ORPHAN_RECOVERY_CJK_PARTICLES:
+        return True
+    tokens = re.findall(r"[\w]+", stripped.lower())
     normalized = " ".join(tokens)
     if re.search(r"\b(?:thanks|thank you|you) for watching\b", normalized):
         return True
@@ -150,8 +158,29 @@ def _primary_coverage_cues(primary_segments, duration):
                 or credit_text(text, timed_words=bool(words))):
             continue
         if words:
-            start = min(item[0] for item in words)
-            end = max(item[1] for item in words)
+            ordered_w = sorted(words, key=lambda item: item[0])
+            start = ordered_w[0][0]
+            end = max(item[1] for item in ordered_w)
+            seg_dur = end - start
+            # Split anomalously stretched sparse segments (e.g. 1 short phrase stretched over 15-25s)
+            # at internal word gaps >5s so coverage recovery can actually detect the missing verse inside.
+            if seg_dur > 10.0 and (len(text) / seg_dur) < 1.0 and len(ordered_w) >= 2:
+                sub_start = ordered_w[0][0]
+                sub_end = ordered_w[0][1]
+                for ws, we in ordered_w[1:]:
+                    if ws - sub_end > 5.0:
+                        s_clamped = min(duration, max(0.0, sub_start))
+                        e_clamped = min(duration, max(s_clamped, sub_end))
+                        if e_clamped > s_clamped:
+                            coverage.append({"start": s_clamped, "end": e_clamped, "text": text})
+                        sub_start, sub_end = ws, we
+                    else:
+                        sub_end = max(sub_end, we)
+                s_clamped = min(duration, max(0.0, sub_start))
+                e_clamped = min(duration, max(s_clamped, sub_end))
+                if e_clamped > s_clamped:
+                    coverage.append({"start": s_clamped, "end": e_clamped, "text": text})
+                continue
         else:
             start = _finite(getattr(segment, "start", None))
             end = _finite(getattr(segment, "end", None))
@@ -197,15 +226,12 @@ def _supported_by_prior_decode(cue, evidence):
 def _verified_recovery_evidence(model, clip, offset, language, cancel_cb=None):
     """Re-decode one recovery clip conservatively before any new cue is accepted."""
     _check_cancel(cancel_cb)
-    generator, _ = model.transcribe(
-        clip,
+    opts = dict(
         language=language,
         word_timestamps=True,
         condition_on_previous_text=False,
-        # Keep the verifier's strict silence/hallucination guards, but do not
-        # reduce lyric search quality versus the recovery decode itself.  A
-        # greedy/single-beam pass can miss quiet sung words that beam=3 already
-        # decoded correctly, which turns a safety check into a false deletion.
+        # Keep the verifier's strict silence/logprob guards without hallucination_silence_threshold=1.0,
+        # which flags normal CJK short syllables (<0.133s) and sustained vocal notes (>2.0s) as anomalies.
         beam_size=3,
         temperature=0.0,
         vad_filter=False,
@@ -214,6 +240,7 @@ def _verified_recovery_evidence(model, clip, offset, language, cancel_cb=None):
         log_prob_threshold=RECOVERY_VERIFY_LOG_PROB_THRESHOLD,
         hallucination_silence_threshold=RECOVERY_VERIFY_HALLUCINATION_SILENCE,
     )
+    generator, _ = model.transcribe(clip, **opts)
     verified = []
     for segment in generator:
         _check_cancel(cancel_cb)
@@ -536,7 +563,7 @@ def _strip_unvoiced_courtesy_hallucinations(cues, speech, duration):
 
 
 def _prioritize_windows(windows, voiced_gaps, suspects):
-    """Spend retry budget on substantial missing vocal spans (>=2.0s) before tiny breath pauses."""
+    """Spend retry budget on substantial missing vocal spans (>=2.0s) BEFORE small gaps and suspect tweaks."""
     def _priority(win):
         left, right = win
         max_gap = 0.0
@@ -544,9 +571,12 @@ def _prioritize_windows(windows, voiced_gaps, suspects):
             ov = min(right, ge) - max(left, gs)
             if ov > 0:
                 max_gap = max(max_gap, ge - gs)
+        if max_gap >= 2.0:
+            return (0, -max_gap, left)
+        if max_gap > 0.0:
+            return (1, -max_gap, left)
         has_suspect = any(_meaningful_overlap(left, right, s["start"], s["end"]) for s in suspects)
-        tier = 0 if (max_gap >= 2.0 or has_suspect) else 1
-        return (tier, left)
+        return (2 if has_suspect else 3, 0.0, left)
 
     return sorted(windows, key=_priority)
 
@@ -581,17 +611,19 @@ def _candidate_cues(segments, offset, clip_end, gaps, speech, refine_options, du
                     continue
                 margin = boundary_gap if gap_end < duration else 0.0
                 tolerance = boundary_tolerance if gap_end < duration else 0.0
-                # Slight boundary jitter must not remove a whole final word.
-                # Its display tail is clipped below, never put over the next cue.
-                if start < gap_start or start >= gap_end or end + margin > gap_end + tolerance:
+                # Slight boundary jitter must not remove a whole opening or final word.
+                # Its display lead/tail is clipped below, never put over adjacent cues.
+                if start < gap_start - 0.05 or start >= gap_end or end + margin > gap_end + tolerance:
                     continue
                 if word.word and word.word.strip():
                     words.append(word)
             if not words:
                 continue
             word_probabilities = [getattr(word, "probability", math.nan) for word in words]
-            if any(not math.isfinite(value) or value < MIN_RECOVERY_WORD_PROBABILITY
-                   for value in word_probabilities):
+            if any(not math.isfinite(value) for value in word_probabilities):
+                continue
+            low_prob_count = sum(1 for value in word_probabilities if value < MIN_RECOVERY_WORD_PROBABILITY)
+            if low_prob_count and (len(words) <= 2 or (low_prob_count / float(len(words))) > 0.25):
                 continue
             probability = sum(word_probabilities) / len(word_probabilities)
             if not math.isfinite(probability) or probability < 0.35:
@@ -617,10 +649,10 @@ def _candidate_cues(segments, offset, clip_end, gaps, speech, refine_options, du
                                    "word": word.word} for word in words]})
     result = []
     for cue in refine_fn(raw, **refine_options):
-        # The new profile has a slight display lead. Keep that lead inside the
-        # uncovered interval so it cannot suppress an otherwise valid candidate.
+        # The new profile has a slight display lead (-0.05s) + opening word jitter (up to -0.05s) + rounding.
+        # Keep that lead inside the uncovered interval so valid opening-word jitter never drops a recovered cue.
         for left, right in gaps:
-            if cue["start"] >= left - 0.05 and cue["start"] < right:
+            if cue["start"] >= left - 0.11 and cue["start"] < right:
                 cue["start"] = max(left, cue["start"])
                 break
         cue["end"] = min(cue["end"], duration)
@@ -636,21 +668,48 @@ def _candidate_cues(segments, offset, clip_end, gaps, speech, refine_options, du
             0.25, (cue["end"] - cue["start"]) * MIN_RECOVERY_SPEECH_FRACTION
         ):
             continue
-        if any(cue["start"] >= left and cue["end"] <= right for left, right in gaps):
+        if any(cue["start"] >= left - 1e-6 and cue["end"] <= right + 1e-6 for left, right in gaps):
             result.append(cue)
     return result
 
 
 def merge_recovered(existing, candidates, safe_gap=0.12, overlap_tolerance=0.0):
     """Never rewrite the text/timing of an existing cue, including repeated lyrics."""
+    eps = 1e-6
+    base_count = len(existing)
     result = list(existing)
     # Prefer a complete phrase from an overlapping clip over a truncated edge.
     # Only recovery candidates compete; original cues always win.
-    for cue in sorted(candidates, key=lambda cue: (-(cue["end"] - cue["start"]),
-                                                  -len(cue["text"]), cue["start"])):
-        if any(cue["start"] < old["end"] + safe_gap - overlap_tolerance
-               and cue["end"] > old["start"] - safe_gap + overlap_tolerance
-               for old in result):
+    for raw_cue in sorted(candidates, key=lambda cue: (-(cue["end"] - cue["start"]),
+                                                      -len(cue["text"]), cue["start"])):
+        cue = dict(raw_cue)
+        # Never overlap authoritative existing primary cues
+        if any(cue["start"] < old["end"] + safe_gap - overlap_tolerance - eps
+               and cue["end"] > old["start"] - safe_gap + overlap_tolerance + eps
+               for old in result[:base_count]):
+            continue
+        # Against other recovery candidates: trim small padding seams (<=0.16s, including
+        # slightly separated cues within safe_gap where ov < 0) instead of discarding a chorus line!
+        conflict = False
+        for old in result[base_count:]:
+            if (cue["start"] < old["end"] + safe_gap - overlap_tolerance - eps
+                    and cue["end"] > old["start"] - safe_gap + overlap_tolerance + eps):
+                ov = min(cue["end"], old["end"]) - max(cue["start"], old["start"])
+                if ov <= 0.16:
+                    if cue["start"] < old["start"] and cue["end"] <= old["end"]:
+                        cue["end"] = round(old["start"] - max(0.0, safe_gap), 3)
+                    elif cue["start"] >= old["start"] and cue["end"] > old["end"]:
+                        cue["start"] = round(old["end"] + max(0.0, safe_gap), 3)
+                    else:
+                        conflict = True
+                        break
+                    if cue["end"] - cue["start"] < 0.25:
+                        conflict = True
+                        break
+                else:
+                    conflict = True
+                    break
+        if conflict:
             continue
         result.append(cue)
     return sorted(result, key=lambda cue: cue["start"])
@@ -681,7 +740,8 @@ def _load_pcm16_fast(audio_path):
 def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
                              cancel_cb=None, progress_cb=None, refine_fn=refine_segments,
                              boundary_gap=0.12, boundary_tolerance=0.0,
-                             primary_segments=None, prefetched_speech=None):
+                             primary_segments=None, prefetched_speech=None,
+                             enable_music_vad=False):
     """Retry missing speech in bounded clips using the already loaded model.
 
     VAD only selects retries; it never removes audio from the primary pass.
@@ -717,32 +777,75 @@ def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
     _check_cancel(cancel_cb)
     waveform = _load_pcm16_fast(audio_path)
     _check_cancel(cancel_cb)
-    # Local bundled Silero model. Reuse intro-guard 0..60s default VAD and only scan tail >60s.
-    if prefetched_speech is not None and duration <= 60.0:
-        speech = list(prefetched_speech)
-    elif prefetched_speech is not None and duration > 60.0 and len(waveform) > int(58.0 * SAMPLE_RATE):
-        from faster_whisper.vad import get_speech_timestamps
-        tail_offset = 58.0
-        tail_wave = waveform[int(tail_offset * SAMPLE_RATE):]
-        tail_spans = [
-            (tail_offset + span["start"] / SAMPLE_RATE, tail_offset + span["end"] / SAMPLE_RATE)
-            for span in get_speech_timestamps(tail_wave)
-            if tail_offset + span["end"] / SAMPLE_RATE > 60.0
-        ]
-        # Splice cleanly at 60s without duplicating or splitting overlapping spans
-        head_spans = [(s, min(e, 60.0)) for s, e in prefetched_speech if s < 60.0]
-        merged_spans = sorted(head_spans + [(max(60.0, s), e) for s, e in tail_spans], key=lambda x: x[0])
-        speech = []
-        for s, e in merged_spans:
-            if speech and s <= speech[-1][1] + 0.05:
-                speech[-1] = (speech[-1][0], max(speech[-1][1], e))
-            elif e > s:
-                speech.append((s, e))
-    else:
-        from faster_whisper.vad import get_speech_timestamps
-        speech = [(span["start"] / SAMPLE_RATE, span["end"] / SAMPLE_RATE)
-                  for span in get_speech_timestamps(waveform)]
+    # Local bundled Silero model. When production music VAD is enabled, compute BOTH default (0.50)
+    # and music-aware (0.35) VAD in ONE single ONNX pass (~2x faster than running Silero twice!).
+    music_speech = None
+    speech = None
+    if enable_music_vad and len(waveform) > 0:
+        try:
+            from faster_whisper.vad import VadOptions, get_speech_timestamps as _gst
+            if getattr(_gst, "__module__", "") == "faster_whisper.vad":
+                from pipeline.vad_utils import multi_threshold_speech_spans
+                dual = multi_threshold_speech_spans(
+                    waveform,
+                    {
+                        "speech": VadOptions(),
+                        "music": VadOptions(
+                            threshold=0.35,
+                            min_speech_duration_ms=250,
+                            min_silence_duration_ms=350,
+                        ),
+                    },
+                    cancel_cb=cancel_cb,
+                )
+                if dual is not None:
+                    speech = dual["speech"]
+                    sens_spans = dual["music"]
+                    if sens_spans:
+                        merged_ms = sorted(list(speech) + sens_spans, key=lambda x: x[0])
+                        music_speech = []
+                        for s, e in merged_ms:
+                            if music_speech and s <= music_speech[-1][1] + 0.05:
+                                music_speech[-1] = (music_speech[-1][0], max(music_speech[-1][1], e))
+                            elif e > s:
+                                music_speech.append((s, e))
+                    else:
+                        music_speech = speech
+        except RuntimeError:
+            raise
+        except Exception:
+            speech = None
+            music_speech = None
+
+    if speech is None:
+        if prefetched_speech is not None and duration <= 60.0:
+            speech = list(prefetched_speech)
+        elif prefetched_speech is not None and duration > 60.0 and len(waveform) > int(58.0 * SAMPLE_RATE):
+            from faster_whisper.vad import get_speech_timestamps
+            tail_offset = 58.0
+            tail_wave = waveform[int(tail_offset * SAMPLE_RATE):]
+            tail_spans = [
+                (tail_offset + span["start"] / SAMPLE_RATE, tail_offset + span["end"] / SAMPLE_RATE)
+                for span in get_speech_timestamps(tail_wave)
+                if tail_offset + span["end"] / SAMPLE_RATE > 60.0
+            ]
+            # Splice cleanly at 60s without duplicating or splitting overlapping spans
+            head_spans = [(s, min(e, 60.0)) for s, e in prefetched_speech if s < 60.0]
+            merged_spans = sorted(head_spans + [(max(60.0, s), e) for s, e in tail_spans], key=lambda x: x[0])
+            speech = []
+            for s, e in merged_spans:
+                if speech and s <= speech[-1][1] + 0.05:
+                    speech[-1] = (speech[-1][0], max(speech[-1][1], e))
+                elif e > s:
+                    speech.append((s, e))
+        else:
+            from faster_whisper.vad import get_speech_timestamps
+            speech = [(span["start"] / SAMPLE_RATE, span["end"] / SAMPLE_RATE)
+                      for span in get_speech_timestamps(waveform)]
+        music_speech = speech
     report["speech"] = speech
+    # Keep default speech VAD (0.50) for unvoiced outro courtesy stripping so faint reverb/applause
+    # cannot shield "Thank you for watching" / "ご視聴ありがとうございました" from cleanup.
     accepted_base, stripped_courtesy = _strip_unvoiced_courtesy_hallucinations(cues, speech, duration)
     if stripped_courtesy:
         report["stripped_unvoiced_courtesy"] = stripped_courtesy
@@ -755,17 +858,26 @@ def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
     combined = list(accepted_base)
     recovered = []
     attempted = set()
+    empty_round1_windows = []
     first_round_evidence = []
-    initial_voiced_gaps = _voiced_gaps(audit_gaps, speech)
-    # On full-length songs (>60s), skip sub-1.1s inter-line breath gaps in retry window
-    # planning so GPU time goes to genuine missing vocal lines instead of reverb pauses.
+    initial_voiced_gaps = _voiced_gaps(audit_gaps, music_speech)
+    # On full-length songs (>60s):
+    # - Real missing-line gaps (>=2.0s) use music_speech (0.35) so soft/backed singing is never missed.
+    # - Short gaps (1.10s..2.0s) require strict default speech VAD (0.50) so electric-guitar/reverb
+    #   pauses between complete lines do not trigger 10+ wasted Whisper passes.
     plan_gaps = (
-        [g for g in initial_voiced_gaps if (g[1] - g[0]) >= 1.10 and overlap(g[0], g[1], speech) >= 0.65]
+        [
+            g for g in initial_voiced_gaps
+            if (
+                ((g[1] - g[0]) >= 2.0 and overlap(g[0], g[1], music_speech) >= 0.65)
+                or (1.10 <= (g[1] - g[0]) < 2.0 and overlap(g[0], g[1], speech) >= 0.65)
+            )
+        ]
         if duration > 60.0
         else initial_voiced_gaps
     )
     windows = _merge_windows(
-        _plan_gap_windows(plan_gaps, speech, duration)
+        _plan_gap_windows(plan_gaps, music_speech, duration)
         + _suspect_windows(suspects, duration),
         duration,
     )
@@ -786,7 +898,7 @@ def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
             current_gaps = missing_ranges(
                 coverage_cues, duration, min_gap=AUDIT_MIN_GAP_SECONDS
             )
-            current_voiced_gaps = _voiced_gaps(current_gaps, speech)
+            current_voiced_gaps = _voiced_gaps(current_gaps, music_speech)
             pending_suspects = [
                 item for item in suspects
                 if item["id"] not in checked_suspects
@@ -816,7 +928,7 @@ def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
                 break
             if round_index == 0:
                 first_round_evidence.extend(_decoded_evidence(decoded, left))
-            candidates = _candidate_cues(decoded, left, right, recovery_bounds, speech,
+            candidates = _candidate_cues(decoded, left, right, recovery_bounds, music_speech,
                                           refine_options, duration, refine_fn=refine_fn,
                                           boundary_gap=boundary_gap, boundary_tolerance=boundary_tolerance)
             proposed = len(candidates)
@@ -875,7 +987,7 @@ def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
                                 _check_cancel(cancel_cb)
                                 d1.append(seg)
                             cand1 = _candidate_cues(
-                                d1, c1_l, c1_r, recovery_bounds, speech,
+                                d1, c1_l, c1_r, recovery_bounds, music_speech,
                                 refine_options, duration, refine_fn=refine_fn,
                                 boundary_gap=boundary_gap, boundary_tolerance=boundary_tolerance,
                             )
@@ -948,7 +1060,7 @@ def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
                 if replacement is None:
                     continue
                 accepted_base, changed = _apply_text_replacement(
-                    accepted_base, primary, replacement, speech=speech
+                    accepted_base, primary, replacement, speech=music_speech
                 )
                 if changed:
                     _expand_verified_primary_coverage(primary_coverage, primary, replacement)
@@ -969,6 +1081,8 @@ def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
                 {"start": item["start"], "end": item["end"], "text": item["text"]}
                 for item in recovered_accepted
             )
+            if round_index == 0 and not decoded and replacements == 0:
+                empty_round1_windows.append((left, right))
             report["attempts"].append({"start": left, "end": right, "round": round_index + 1,
                                        "proposed": proposed, "confirmed": len(candidates),
                                        "added": len(combined) - before,
@@ -978,21 +1092,40 @@ def repair_missing_subtitles(model, audio_path, language, cues, refine_options,
         current_gaps = missing_ranges(
             coverage_cues, duration, min_gap=AUDIT_MIN_GAP_SECONDS
         )
-        remaining_voiced = _voiced_gaps(current_gaps, speech)
-        # On full-length songs (>60s), only spend a second pass when round 1 actually
-        # changed coverage or a substantial >=3.0s voiced gap remains unresolved.
+        remaining_voiced = _voiced_gaps(current_gaps, music_speech)
+        # On full-length songs (>60s), only spend a second pass on substantial >=2.2s gaps or
+        # boundary edges adjacent to Round-1 recovered cues, and skip windows >=75% covered by
+        # empty Round-1 passes (prevents decoding the same empty break 2-3x).
         if duration > 60.0 and round_index == 0:
-            has_big_remaining = any((ge - gs) >= 3.0 and overlap(gs, ge, speech) >= 1.5 for gs, ge in remaining_voiced)
+            has_big_remaining = any((ge - gs) >= 3.0 and overlap(gs, ge, music_speech) >= 1.5 for gs, ge in remaining_voiced)
             if not recovered and report["replaced_cues"] == 0 and not has_big_remaining:
                 break
-            remaining_voiced = [g for g in remaining_voiced if (g[1] - g[0]) >= 1.50 and overlap(g[0], g[1], speech) >= 0.90]
+            remaining_voiced = [
+                g for g in remaining_voiced
+                if (
+                    ((g[1] - g[0]) >= 2.20 and overlap(g[0], g[1], music_speech) >= 1.20)
+                    or (
+                        (g[1] - g[0]) >= 1.50
+                        and overlap(g[0], g[1], speech) >= 0.90
+                        and any(abs(g[0] - float(rc["end"])) <= 4.0 or abs(g[1] - float(rc["start"])) <= 4.0 for rc in recovered)
+                    )
+                )
+            ]
         windows = _merge_windows(
-            _plan_gap_windows(remaining_voiced, speech, duration),
+            _plan_gap_windows(remaining_voiced, music_speech, duration),
             duration,
         )
         windows = [
             window for window in windows
             if (round(window[0], 3), round(window[1], 3)) not in attempted
+            and not (
+                duration > 60.0
+                and round_index == 0
+                and any(
+                    (min(window[1], er) - max(window[0], el)) >= 0.75 * max(0.1, window[1] - window[0])
+                    for el, er in empty_round1_windows
+                )
+            )
         ]
         windows = windows[:max(0, budget - len(attempted))]
         if not windows:

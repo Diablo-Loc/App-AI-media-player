@@ -214,6 +214,15 @@ class PipDownloadWorker(QThread):
         if proc is not None:
             try:
                 if proc.poll() is None:
+                    try:
+                        import psutil
+                        for child in reversed(psutil.Process(proc.pid).children(recursive=True)):
+                            try:
+                                child.terminate()
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
                     proc.terminate()
             except Exception:
                 pass
@@ -347,7 +356,17 @@ class PipDownloadWorker(QThread):
                         process.stdout.close()
                 except Exception:
                     pass
-                return_code = process.wait()
+                try:
+                    return_code = process.wait(timeout=3.0 if (self._cancelled or self.isInterruptionRequested()) else None)
+                except subprocess.TimeoutExpired:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    try:
+                        return_code = process.wait(timeout=2.0)
+                    except Exception:
+                        return_code = -1
                 self._proc = None
 
                 if self._cancelled or self.isInterruptionRequested():
@@ -453,6 +472,9 @@ class PipDownloadWorker(QThread):
             except Exception:
                 pass
             self.finished_signal.emit(False, f"[System Exception]:\n{tb_str[:500]}")
+        finally:
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 
 # =====================================================================
@@ -481,11 +503,11 @@ class ResourceDownloadDialog(QDialog):
             worker.cancel()
             worker.wait(2500)
         if worker.isRunning():
-            # Retain still-running download thread until exit to prevent QThread C++ abort
+            # Retain still-running download thread detached (parent=None) to prevent QThread C++ abort
             from PySide6.QtWidgets import QApplication
             app = QApplication.instance()
+            worker.setParent(None)
             if app is not None:
-                worker.setParent(app)
                 bag = getattr(app, "_orphan_resource_workers", None)
                 if bag is None:
                     bag = set()
@@ -656,7 +678,13 @@ class ResourceDownloadDialog(QDialog):
         specific_model_path = os.path.join(MODEL_BASE_DIR, model_name)
         skip_pip_step = self.is_pip_installed_correctly()
         
-        if not force_clean and os.path.exists(specific_model_path) and len(os.listdir(specific_model_path)) > 2:
+        if (
+            not force_clean
+            and skip_pip_step
+            and not download_trans
+            and os.path.exists(specific_model_path)
+            and len(os.listdir(specific_model_path)) > 2
+        ):
             reply = QMessageBox.question(
                 self, "Xác nhận tải lại", 
                 f"Hệ thống phát hiện Model [{model_name.upper()}] đã được tải hoàn chỉnh trước đó.\n\nBạn có muốn tải lại không?",

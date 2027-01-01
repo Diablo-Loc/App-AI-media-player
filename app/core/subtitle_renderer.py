@@ -33,18 +33,25 @@ class ASSRenderer:
                 start = ASSRenderer.format_time(s.get('start', 0))
                 end = ASSRenderer.format_time(s.get('end', 0))
                 
-                # Lấy nội dung text
-                main_text = s.get(primary_lang) or s.get('text') or ""
-                sub_text = s.get(secondary_lang) or ""
+                # Lấy nội dung text (fallback an toàn khi bài tiếng Việt hoặc chế độ 1 ngôn ngữ chưa có cột chính)
+                sub_text = (s.get(secondary_lang) or "") if secondary_lang else ""
+                main_text = (
+                    s.get(primary_lang)
+                    or s.get('jp')
+                    or s.get('orig')
+                    or s.get('text')
+                    or sub_text
+                    or ""
+                )
 
                 if not main_text:
                     continue
 
-                # Tạo dòng Dialogue cho tiếng Nhật
+                # Tạo dòng Dialogue chính
                 lines.append(f"Dialogue: 0,{start},{end},Main,,0,0,0,,{main_text.strip()}")
                 
-                # Nếu có tiếng Việt, chèn thêm một dòng Dialogue đè lên nhưng dùng Style khác (Sub)
-                if sub_text:
+                # Nếu có dòng phụ khác dòng chính, chèn thêm Dialogue Style Sub
+                if sub_text and sub_text.strip() != main_text.strip():
                     lines.append(f"Dialogue: 1,{start},{end},Sub,,0,0,0,,{sub_text.strip()}")
                     
             except Exception as e:

@@ -902,7 +902,10 @@ class SettingsPanel(QWidget):
             self.combo_mode.setCurrentIndex(idx)
 
     def showEvent(self, event):
-        screen = self.screen().availableGeometry()
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QApplication
+        scr = self.screen() or QApplication.primaryScreen()
+        screen = scr.availableGeometry() if scr is not None else QRect(0, 0, 1280, 720)
         parent = self.parentWidget()
         if parent is not None and hasattr(parent, '_position_subsettings_panel'):
             parent._position_subsettings_panel()

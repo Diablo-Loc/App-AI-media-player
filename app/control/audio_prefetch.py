@@ -72,6 +72,15 @@ class NextAudioPrefetch(QObject):
         self._attempted = None
         worker = self.controller.worker
         if stop and worker is not None and getattr(worker, 'prefetch', False):
+            # Preserve a matching next-track prefetch while transitioning into play_source()
+            if self._selecting is not None:
+                try:
+                    sel = self._selecting.toLocalFile() if isinstance(self._selecting, QUrl) else self._selecting
+                    wsrc = worker.source.toLocalFile() if isinstance(worker.source, QUrl) else worker.source
+                    if sel and wsrc and Path(wsrc) == Path(sel):
+                        return
+                except Exception:
+                    pass
             worker.stop()
 
     def refresh(self):
@@ -163,10 +172,44 @@ class NextAudioPrefetch(QObject):
             and QUrl.fromLocalFile(worker.source) == c._original
             and worker.track == c._track
         ):
-            worker.prefetch = False
-            worker.requested_profile = c.profile
-            worker.generation = c._generation
             self.budget.stop()
+            probe_lock = getattr(worker, '_probe_lock', None)
+            if probe_lock is not None:
+                with probe_lock:
+                    worker.requested_profile = c.profile
+                    worker.generation = c._generation
+                    try:
+                        if hasattr(worker, 'probed'):
+                            worker.probed.connect(c._on_probed)
+                        if hasattr(worker, 'progress'):
+                            worker.progress.connect(c._progress)
+                    except Exception:
+                        pass
+                    worker.prefetch = False
+                    should_deliver = (
+                        getattr(worker, 'probed_info', None) is not None
+                        and not getattr(worker, '_probed_delivered', False)
+                    )
+                    if should_deliver:
+                        worker._probed_delivered = True
+                        probed_info = worker.probed_info
+                        probed_meas = getattr(worker, 'probed_cached_meas', None)
+            else:
+                worker.requested_profile = c.profile
+                worker.generation = c._generation
+                try:
+                    if hasattr(worker, 'probed'):
+                        worker.probed.connect(c._on_probed)
+                    if hasattr(worker, 'progress'):
+                        worker.progress.connect(c._progress)
+                except Exception:
+                    pass
+                worker.prefetch = False
+                should_deliver = getattr(worker, 'probed_info', None) is not None
+                probed_info = getattr(worker, 'probed_info', None)
+                probed_meas = getattr(worker, 'probed_cached_meas', None)
+            if should_deliver:
+                c._on_probed(c._generation, probed_info, probed_meas)
             return True
         return False
 

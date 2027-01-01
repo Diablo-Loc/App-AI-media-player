@@ -343,6 +343,7 @@ class CollectionsAndHistoryUiTests(unittest.TestCase):
         cls.context.__exit__(None, None, None)
 
     def test_sidebar_seven_tabs_navigation_and_compact_mode(self):
+        from PySide6.QtCore import Qt
         w = self.window
         sidebar = w.sidebar
         expected = [
@@ -357,9 +358,10 @@ class CollectionsAndHistoryUiTests(unittest.TestCase):
         ]
         self.assertEqual(sidebar.count(), 8)
         for row, (label, key, stack_idx) in enumerate(expected):
-            # Sidebar starts in slim auto-collapse icon rail (70px): text hidden, tooltip holds full label
+            # Sidebar starts in slim auto-collapse icon rail (70px): text hidden, no hover tooltip clutter
             self.assertEqual(sidebar.item(row).text(), "")
-            self.assertEqual(sidebar.item(row).toolTip(), label)
+            self.assertEqual(sidebar.item(row).toolTip(), "")
+            self.assertEqual(sidebar.item(row).data(Qt.UserRole + 3), label)
             self.assertEqual(sidebar.page_key_at(row), key)
             self.assertEqual(sidebar.row_for_page(key), row)
             self.assertFalse(sidebar.item(row).icon().isNull())

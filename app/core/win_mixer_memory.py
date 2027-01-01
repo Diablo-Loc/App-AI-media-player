@@ -253,8 +253,8 @@ class _WinCoreAudioBackend:
             pending.sort(key=lambda item: item[0])
             try:
                 while pending:
-                    _, vp = pending.pop(0)
-                    yield vp
+                    prio, vp = pending.pop(0)
+                    yield (prio == 0), vp
             finally:
                 for _, leftover in pending:
                     _com_release(leftover)
@@ -272,7 +272,9 @@ class _WinCoreAudioBackend:
         try:
             for dev_id, dev_ptr in self._iter_active_render_devices(ole32):
                 try:
-                    for vol_ptr in self._iter_pid_simple_volumes(dev_ptr, pid):
+                    active_readings: list[tuple[float, bool]] = []
+                    inactive_readings: list[tuple[float, bool]] = []
+                    for is_active, vol_ptr in self._iter_pid_simple_volumes(dev_ptr, pid):
                         try:
                             level = c_float(1.0)
                             muted = c_int(0)
@@ -282,10 +284,14 @@ class _WinCoreAudioBackend:
                             if hr_v >= 0 and math.isfinite(level.value):
                                 vol = max(0.0, min(1.0, float(level.value)))
                                 is_muted = bool(muted.value) if hr_m >= 0 else False
-                                found[dev_id] = (vol, is_muted)
-                                break
+                                (active_readings if is_active else inactive_readings).append((vol, is_muted))
                         finally:
                             _com_release(vol_ptr)
+                    # Ignore stale Inactive sessions whenever any Active session exists on this device
+                    pool = active_readings if active_readings else inactive_readings
+                    if pool:
+                        chosen = next((r for r in pool if r[0] < 0.995 or r[1]), pool[0])
+                        found[dev_id] = chosen
                 finally:
                     _com_release(dev_ptr)
         except Exception as err:
@@ -311,7 +317,7 @@ class _WinCoreAudioBackend:
                     if dev_id != device_id:
                         continue
                     clamped = max(0.0, min(1.0, float(volume)))
-                    for vol_ptr in self._iter_pid_simple_volumes(dev_ptr, pid):
+                    for _is_active, vol_ptr in self._iter_pid_simple_volumes(dev_ptr, pid):
                         try:
                             # ISimpleAudioVolume::SetMasterVolume (slot 3) & SetMute (slot 5)
                             hr_v = _com_vcall(vol_ptr, 3, ctypes.c_long, c_float, c_void_p)(vol_ptr, clamped, None)
@@ -415,19 +421,24 @@ class WindowsMixerMemory:
                 if dev_id in self._restored_devices:
                     continue
                 saved = self._saved_devices.get(dev_id)
-                # Mark handled as soon as this device session is seen so we never override manual edits later
-                self._restored_devices.add(dev_id)
                 if not saved:
+                    self._restored_devices.add(dev_id)
                     continue
                 saved_vol = float(saved.get("volume", 1.0))
                 saved_muted = bool(saved.get("muted", False))
                 needs_restore = (saved_vol < 0.99 or saved_muted)
                 windows_was_reset = (cur_vol >= 0.995 and not cur_muted)
                 if needs_restore and windows_was_reset:
+                    # Only mark restored AFTER write_process_session() succeeds so transient COM errors retry cleanly
                     to_write.append((dev_id, saved_vol, saved_muted))
+                else:
+                    # Session already has user-adjusted level or no restore needed; mark handled once
+                    self._restored_devices.add(dev_id)
         restored = 0
         for dev_id, saved_vol, saved_muted in to_write:
             if self._backend.write_process_session(dev_id, saved_vol, saved_muted, self._pid):
+                with self._lock:
+                    self._restored_devices.add(dev_id)
                 restored += 1
         return restored
 

@@ -20,6 +20,7 @@ class OfflineSeekSlider(QSlider):
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._bubble: QLabel | None = None
+        self._key_moved_slider: bool = False
 
     @staticmethod
     def _fmt_ms(ms: int) -> str:
@@ -124,12 +125,20 @@ class OfflineSeekSlider(QSlider):
     def wheelEvent(self, event) -> None:
         event.ignore()
 
+    _SEEK_KEYS = (
+        Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+        Qt.Key.Key_Home, Qt.Key.Key_End,
+    )
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in self._SEEK_KEYS and self.maximum() > self.minimum():
+            self._key_moved_slider = True
+        super().keyPressEvent(event)
+
     def keyReleaseEvent(self, event) -> None:
         super().keyReleaseEvent(event)
-        if event.key() in (
-            Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
-            Qt.Key.Key_Home, Qt.Key.Key_End,
-        ) and self.maximum() > self.minimum():
+        if event.key() in self._SEEK_KEYS and self._key_moved_slider and self.maximum() > self.minimum():
+            self._key_moved_slider = False
             self.sliderReleased.emit()
             self.clicked_seek.emit(self.value())
 
@@ -523,7 +532,9 @@ class PlaybackBar(QFrame):
             </div>
         """
         self.lbl_song_info.setText(formatted_text)
-        self.lbl_song_info.setToolTip(f"{raw_title}\n{tr_pair('Nghệ sĩ', 'Artist')}: {raw_artist}")
+        song_tip = f"{raw_title}\n{tr_pair('Nghệ sĩ', 'Artist')}: {raw_artist}"
+        self.lbl_song_info.setToolTip(song_tip)
+        self.info_area.setToolTip(song_tip)
         
         # 🔥 KHI CÓ VIDEO -> BẬT NÚT RELOAD, YÊU THÍCH, PLAYLIST & INFO
         self.btn_info.setEnabled(item_data is not None)
@@ -610,6 +621,21 @@ class PlaybackBar(QFrame):
                 f"<span style='font-size: 14px; font-weight: bold; color: white;'>{html.escape(t_idle)}</span><br>"
                 f"<span style='font-size: 11px; color: #b3b3b3;'>{html.escape(s_idle)}</span></div>"
             )
+            self.lbl_song_info.setToolTip("")
+            if hasattr(self, "info_area"):
+                self.info_area.setToolTip("")
+        elif self._current_item_data is not None and hasattr(self, "lbl_song_info"):
+            item = self._current_item_data
+            if isinstance(item, dict):
+                t_cur = str(item.get("title", "") or "")
+                a_cur = str(item.get("artist", "") or "")
+            else:
+                t_cur = str(getattr(item, "title", "") or "")
+                a_cur = str(getattr(item, "artist", "") or "")
+            tip_cur = f"{t_cur}\n{a_cur}" if a_cur else t_cur
+            self.lbl_song_info.setToolTip(tip_cur)
+            if hasattr(self, "info_area"):
+                self.info_area.setToolTip(tip_cur)
 
     def cleanup(self):
         if hasattr(self, "time_slider") and hasattr(self.time_slider, "cleanup"):

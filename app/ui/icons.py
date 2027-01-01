@@ -245,21 +245,44 @@ class _VectorEngine(QIconEngine):
     def clone(self):
         return _VectorEngine(self.name, self.color)
 
+    _PIXMAP_CACHE = {}
+    _PIXMAP_CACHE_MAX = 512
+
+    def _cached_pixmap(self, width: int, height: int, mode, dpr: float) -> QPixmap:
+        w = max(1, int(round(width * dpr)))
+        h = max(1, int(round(height * dpr)))
+        mode_key = getattr(mode, "value", str(mode))
+        key = (self.name, self.color, w, h, mode_key)
+        pm = self._PIXMAP_CACHE.get(key)
+        if pm is not None:
+            return pm
+        pm = QPixmap(w, h)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            side = min(w, h)
+            target = QRectF((w - side) / 2.0, (h - side) / 2.0, float(side), float(side))
+            self._renderer_for(mode).render(p, target)
+        finally:
+            p.end()
+        if len(self._PIXMAP_CACHE) >= self._PIXMAP_CACHE_MAX:
+            self._PIXMAP_CACHE.clear()
+        self._PIXMAP_CACHE[key] = pm
+        return pm
+
     def paint(self, painter, rect, mode, state):
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        side = min(rect.width(), rect.height())
-        target = QRectF(rect.x() + (rect.width() - side) / 2, rect.y() + (rect.height() - side) / 2, side, side)
-        self._renderer_for(mode).render(painter, target)
-        painter.restore()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        dev = painter.device()
+        dpr = max(1.0, float(dev.devicePixelRatioF())) if dev is not None and hasattr(dev, "devicePixelRatioF") else 1.0
+        pm = self._cached_pixmap(rect.width(), rect.height(), mode, dpr)
+        painter.drawPixmap(rect, pm)
 
     def pixmap(self, size, mode, state):
-        result = QPixmap(size)
-        result.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(result)
-        self.paint(painter, result.rect(), mode, state)
-        painter.end()
-        return result
+        if size.width() <= 0 or size.height() <= 0:
+            return QPixmap()
+        return QPixmap(self._cached_pixmap(size.width(), size.height(), mode, 1.0))
 
 
 @lru_cache(maxsize=128)
@@ -267,11 +290,11 @@ def icon(name, color=TEXT):
     return QIcon(_VectorEngine(name, color))
 
 
-def button_icon(button, name, label=None, *, color=TEXT, size=20, icon_only=True):
+def button_icon(button, name, label=None, *, color=TEXT, size=20, icon_only=True, set_tooltip=True):
     """Set presentation only; keep enabled/checkable/signal semantics untouched."""
     if label is not None:
         button.setAccessibleName(label)
-        if not button.toolTip():
+        if set_tooltip and not button.toolTip():
             button.setToolTip(label)
     button.setIcon(icon(name, color))
     button.setIconSize(QSize(size, size))

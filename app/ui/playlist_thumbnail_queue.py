@@ -21,6 +21,11 @@ class ThumbnailQueue(QObject):
         self.pending[thumb] = worker
         self.drain()
 
+    def cancel(self, thumb):
+        previous = self.pending.pop(thumb, None)
+        if previous:
+            previous.cancel()
+
     def drain(self):
         while not self.closed and len(self.active) < 2 and self.pending:
             thumb, worker = self.pending.popitem(last=False)

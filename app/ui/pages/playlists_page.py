@@ -380,13 +380,15 @@ class _CollectionTrackRow(QFrame):
             self.setStyleSheet(self.STYLE_NORMAL)
             self.lbl_title.setStyleSheet("ElidedLabel { color: #F0F5FB; font-size: 13.5px; font-weight: 600; background: transparent; border: none; }")
 
+        fav_tip = translate_text("Bỏ Yêu thích" if is_fav else "Yêu thích")
         button_icon(
             self.btn_fav,
             "heart-filled" if is_fav else "heart",
-            translate_text("Bỏ Yêu thích" if is_fav else "Yêu thích"),
+            fav_tip,
             color=HEART_COLOR if is_fav else "#7C8FA4",
             size=16,
         )
+        self.btn_fav.setToolTip(fav_tip)
         self.btn_add.setToolTip(translate_text("Thêm vào Playlist khác"))
         self.btn_remove.setVisible(not in_favorites_view)
         self.btn_remove.setToolTip(

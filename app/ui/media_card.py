@@ -44,16 +44,12 @@ class ImageLoader(QRunnable):
             reader = QImageReader(self.path)
             reader.setAutoTransform(True)
             orig_size = reader.size()
-            
-            # Tính toán kích thước scale để LẤP ĐẦY khung (không bị méo)
-            # Qt.KeepAspectRatioByExpanding: Giữ tỉ lệ, phóng to để lấp đầy
-            scaled_size = orig_size.scaled(
-                self.target_w, self.target_h, 
-                Qt.KeepAspectRatioByExpanding
-            )
-            
-            # Chỉ đọc kích thước cần thiết (Tiết kiệm RAM cực lớn)
-            reader.setScaledSize(scaled_size)
+            if orig_size.isValid() and orig_size.width() > 0 and orig_size.height() > 0:
+                scaled_size = orig_size.scaled(
+                    self.target_w, self.target_h,
+                    Qt.KeepAspectRatioByExpanding
+                )
+                reader.setScaledSize(scaled_size)
             
             # ✅ Kiểm tra 2: Ngay trước khi đọc ảnh (IO nặng)
             if self._is_cancelled: return

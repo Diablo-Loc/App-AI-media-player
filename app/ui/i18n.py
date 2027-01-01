@@ -1584,9 +1584,22 @@ class AppLanguageManager(QObject):
 
     def __init__(self, window: QWidget, settings: QSettings | None = None):
         super().__init__(window)
+        import weakref
         self.window = window
         self._settings = settings
-        self._callback = self._on_global_language_changed
+        self_ref = weakref.ref(self)
+
+        def _weak_cb(lang_code: str) -> None:
+            mgr = self_ref()
+            if mgr is None:
+                unregister_language_listener(_weak_cb)
+                return
+            try:
+                mgr._on_global_language_changed(lang_code)
+            except RuntimeError:
+                unregister_language_listener(_weak_cb)
+
+        self._callback = _weak_cb
         self._app_filter_installed = False
         register_language_listener(self._callback)
         self.destroyed.connect(self._cleanup_on_destroy)
@@ -1598,7 +1611,7 @@ class AppLanguageManager(QObject):
             lang = reload_language_from_settings()
         self._sync_app_event_filter(lang)
         if lang == 'en':
-            QTimer.singleShot(0, lambda: self.apply_language('en'))
+            QTimer.singleShot(0, self, lambda: self.apply_language('en'))
 
     def _sync_app_event_filter(self, lang: str) -> None:
         """Only hook QApplication events when English translation is active (zero overhead in VI)."""
@@ -1623,12 +1636,21 @@ class AppLanguageManager(QObject):
         unregister_language_listener(self._callback)
         self._sync_app_event_filter('vi')
 
+    _SKIP_POPUP_CLASSES = frozenset(('QTipLabel', 'AIProgressBar', 'SubtitleLayer', 'DraggableSubtitle'))
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if _CURRENT_LANG == 'en' and event.type() == QEvent.Type.Show:
-            if isinstance(watched, (QDialog, QMenu)) or (
-                isinstance(watched, QWidget) and watched.isWindow() and watched is not self.window
-            ):
-                QTimer.singleShot(0, lambda w=watched: self._translate_popup_safe(w))
+            if isinstance(watched, QWidget) and watched is not self.window:
+                cls_name = type(watched).__name__
+                meta_name = watched.metaObject().className() if hasattr(watched, 'metaObject') else ''
+                if (
+                    cls_name in self._SKIP_POPUP_CLASSES
+                    or meta_name in self._SKIP_POPUP_CLASSES
+                    or bool(watched.property('_i18n_skip_popup'))
+                ):
+                    return False
+                if isinstance(watched, (QDialog, QMenu)) or watched.isWindow():
+                    QTimer.singleShot(0, self, lambda w=watched: self._translate_popup_safe(w))
         return False
 
     @staticmethod

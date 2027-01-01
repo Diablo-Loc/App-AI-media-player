@@ -57,28 +57,43 @@ _COVER_FILENAMES = (
 )
 
 
+_COVER_PATH_CACHE: dict[tuple, str | None] = {}
+_COVER_PATH_CACHE_MAX = 256
+
+
 def resolve_audio_cover_path(media_item) -> str | None:
     """Resolve the best available local artwork path for an audio item without spawning subprocesses."""
     if media_item is None:
         return None
 
-    for attr in ("thumbnail", "thumbnail_path"):
-        cand = getattr(media_item, attr, None)
-        if cand and os.path.isfile(cand):
-            return str(cand)
-
+    t1 = getattr(media_item, "thumbnail", None)
+    t2 = getattr(media_item, "thumbnail_path", None)
     media_id = getattr(media_item, "id", None)
-    if media_id:
+    media_path = getattr(media_item, "path", None)
+    mtime = getattr(media_item, "mtime", None)
+    cache_key = (media_id, t1, t2, media_path, mtime)
+    if cache_key in _COVER_PATH_CACHE:
+        cached_val = _COVER_PATH_CACHE[cache_key]
+        if cached_val is None or os.path.isfile(cached_val):
+            return cached_val
+        _COVER_PATH_CACHE.pop(cache_key, None)
+
+    result: str | None = None
+    for cand in (t1, t2):
+        if cand and os.path.isfile(cand):
+            result = str(cand)
+            break
+
+    if result is None and media_id:
         try:
             from paths import storage_dir
             cached = storage_dir() / "thumbnails" / f"{media_id}.jpg"
             if cached.is_file() and cached.stat().st_size > 256:
-                return str(cached)
+                result = str(cached)
         except Exception:
             pass
 
-    media_path = getattr(media_item, "path", None)
-    if media_path:
+    if result is None and media_path:
         try:
             p = Path(media_path)
             parent = p.parent
@@ -86,14 +101,21 @@ def resolve_audio_cover_path(media_item) -> str | None:
                 for ext in (".jpg", ".jpeg", ".png", ".webp"):
                     same_stem = parent / f"{p.stem}{ext}"
                     if same_stem.is_file():
-                        return str(same_stem)
-                for fname in _COVER_FILENAMES:
-                    cand = parent / fname
-                    if cand.is_file():
-                        return str(cand)
+                        result = str(same_stem)
+                        break
+                if result is None:
+                    for fname in _COVER_FILENAMES:
+                        cand = parent / fname
+                        if cand.is_file():
+                            result = str(cand)
+                            break
         except OSError:
             pass
-    return None
+
+    if len(_COVER_PATH_CACHE) >= _COVER_PATH_CACHE_MAX:
+        _COVER_PATH_CACHE.clear()
+    _COVER_PATH_CACHE[cache_key] = result
+    return result
 
 
 class _HiFiCoverWidget(QWidget):
@@ -603,6 +625,8 @@ class MiniAudioCoverWidget(QWidget):
         self._cover_path: str | None = None
         self._pixmap: QPixmap | None = None
         self._ambient: QPixmap | None = None
+        self._scaled_cache: QPixmap | None = None
+        self._scaled_cache_key = None
         self._format_tag: str = "HI-FI"
 
     def set_track(self, *, cover_path: str | None = None, file_path: str = "") -> None:
@@ -617,6 +641,8 @@ class MiniAudioCoverWidget(QWidget):
         if clean != self._cover_path:
             self._cover_path = clean
             self._ambient = None
+            self._scaled_cache = None
+            self._scaled_cache_key = None
             if clean:
                 reader = QImageReader(clean)
                 reader.setAutoTransform(True)
@@ -676,11 +702,17 @@ class MiniAudioCoverWidget(QWidget):
             p.setClipPath(art_clip)
             dpr = max(1.0, float(self.devicePixelRatioF()))
             tw = max(1, int(round(side * dpr)))
-            scaled = self._pixmap.scaled(
-                tw, tw,
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            skey = (id(self._pixmap), tw)
+            if self._scaled_cache is not None and self._scaled_cache_key == skey:
+                scaled = self._scaled_cache
+            else:
+                scaled = self._pixmap.scaled(
+                    tw, tw,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self._scaled_cache = scaled
+                self._scaled_cache_key = skey
             sx = max(0, (scaled.width() - tw) // 2)
             sy = max(0, (scaled.height() - tw) // 2)
             p.drawPixmap(art_rect, scaled, QRectF(sx, sy, tw, tw))

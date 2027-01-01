@@ -308,13 +308,15 @@ class _HistoryTrackRow(QFrame):
             self.setStyleSheet(self.STYLE_NORMAL)
             self.lbl_title.setStyleSheet("ElidedLabel { color: #F0F5FB; font-size: 13.5px; font-weight: 600; background: transparent; border: none; }")
 
+        fav_tip = translate_text("Bỏ Yêu thích" if is_fav else "Yêu thích")
         button_icon(
             self.btn_fav,
             "heart-filled" if is_fav else "heart",
-            translate_text("Bỏ Yêu thích" if is_fav else "Yêu thích"),
+            fav_tip,
             color=HEART_COLOR if is_fav else "#7C8FA4",
             size=16,
         )
+        self.btn_fav.setToolTip(fav_tip)
         self.btn_add.setToolTip(translate_text("Thêm vào Playlist"))
         self.btn_remove.setToolTip(translate_text("Xóa khỏi lịch sử"))
 
@@ -875,6 +877,12 @@ class HistoryPage(QWidget):
         self.resume_thumb.item_data = media
         self.resume_thumb._build_cache_key()
         if self._resume_thumb_key != self.resume_thumb.cache_key:
+            if getattr(self.resume_thumb, "_current_worker", None) is not None:
+                try:
+                    self.resume_thumb._current_worker.cancel()
+                except Exception:
+                    pass
+                self.resume_thumb._current_worker = None
             self.resume_thumb._is_loaded = False
             self.resume_thumb.clear()
             label_icon(self.resume_thumb, "music", size=16)

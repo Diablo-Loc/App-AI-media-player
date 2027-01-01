@@ -185,6 +185,7 @@ class _YtdlpUpdateWorker(QThread):
                 progress_cb=lambda vi_m, en_m: (
                     self.progress.emit(vi_m, en_m) if not self.isInterruptionRequested() else None
                 ),
+                cancel_cb=self.isInterruptionRequested,
             )
             if not self.isInterruptionRequested():
                 self.done.emit(res)
@@ -760,6 +761,28 @@ class SettingsStudioView(QObject):
             tools_ctrl,
         )
 
+        # Row 4.5: Opt-in floating subtitles on audio-only files (MP3/FLAC/WAV...) while preserving Hi-Fi Stage
+        self.chk_audio_only_subtitles = _StudioCheckBox(
+            tr_pair(
+                'Hiện phụ đề khi phát file nhạc (MP3, FLAC...)',
+                'Show subtitles on audio-only files (MP3, FLAC...)',
+            )
+        )
+        self.chk_audio_only_subtitles.setObjectName('studioAudioSubCheck')
+        self.chk_audio_only_subtitles.setFixedWidth(340)
+        self.chk_audio_only_subtitles.setFixedHeight(36)
+        self.chk_audio_only_subtitles.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_audio_only_subtitles.toggled.connect(self._on_audio_only_subtitles_toggled)
+        self._add_card_row(
+            lay,
+            'Phụ đề trên file nhạc',
+            'Audio-Only Subtitles',
+            'Tắt (mặc định): giữ Phòng nghe Hi-Fi sạch cho MP3/FLAC/WAV. Bật: chèn phụ đề nổi lên For You, Phóng to & Toàn màn hình giống như video.',
+            'Off (default): keep the Hi-Fi Audio Stage clean for MP3/FLAC/WAV. On: overlay subtitles on For You, Theater & Fullscreen just like video.',
+            self.chk_audio_only_subtitles,
+        )
+        self._sync_audio_only_subtitles()
+
         # Row 5: Dedicated YouTube Direct Audio (Bypass App Filter / Lite mode for weak PCs)
         self.yt_audio_mode_combo = self._make_proxy_combo(_YT_AUDIO_MODE_ITEMS)
         self.yt_audio_mode_combo.currentIndexChanged.connect(self._on_yt_audio_mode_changed)
@@ -1289,8 +1312,12 @@ class SettingsStudioView(QObject):
         self._sync_scroll_geometry()
 
     def _on_update_ytdlp_clicked(self) -> None:
-        if self._ytdlp_worker is not None and self._ytdlp_worker.isRunning():
-            return
+        if self._ytdlp_worker is not None:
+            try:
+                if self._ytdlp_worker.isRunning():
+                    return
+            except RuntimeError:
+                self._ytdlp_worker = None
         self._set_ytdlp_status(
             'updating',
             'Đang kiểm tra phiên bản yt-dlp chính thức trên GitHub…',
@@ -1313,14 +1340,39 @@ class SettingsStudioView(QObject):
             self._show_save_pill('✓ Đã cập nhật yt-dlp.exe', '✓ yt-dlp.exe updated')
 
     def shutdown(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
         for attr in ('_ytdlp_worker', '_cache_worker'):
             worker = getattr(self, attr, None)
             setattr(self, attr, None)
             if worker is not None:
                 try:
-                    worker.blockSignals(True)
+                    for sig_name in ('progress', 'done', 'report_ready', 'finished'):
+                        sig = getattr(worker, sig_name, None)
+                        if sig is not None:
+                            try:
+                                sig.disconnect()
+                            except (RuntimeError, TypeError):
+                                pass
                     worker.requestInterruption()
-                    worker.wait(1500)
+                    if worker.isRunning():
+                        worker.wait(1500)
+                    if worker.isRunning():
+                        worker.setParent(None)
+                        if app is not None:
+                            bag = getattr(app, '_orphan_settings_workers', None)
+                            if bag is None:
+                                bag = set()
+                                app._orphan_settings_workers = bag
+                            bag.add(worker)
+                            worker.finished.connect(lambda w=worker, b=bag: (b.discard(w), w.deleteLater()))
+                            if not worker.isRunning():
+                                bag.discard(worker)
+                                worker.deleteLater()
+                        else:
+                            worker.finished.connect(worker.deleteLater)
+                            if not worker.isRunning():
+                                worker.deleteLater()
                 except RuntimeError:
                     pass
 
@@ -1446,6 +1498,8 @@ class SettingsStudioView(QObject):
             return
         val = str(self.online_ai_combo.currentData() or 'Local Default')
         self.page.combo_online_ai.setCurrentText(val)
+        if get_language() == 'en' and self.page.combo_translation_model.count() == 1 and not self.page.combo_translation_model.isEnabled():
+            self.page.combo_translation_model.setItemText(0, 'Local NLLB · Automatic')
         self._refresh_provider_link()
         self._auto_save_ai_settings()
 
@@ -1677,6 +1731,32 @@ class SettingsStudioView(QObject):
             '✓ Ultra-Lite Mode enabled (Low-End PC)' if flag else '✓ YouTube Ultra-Lite Mode disabled',
         )
 
+    def _sync_audio_only_subtitles(self):
+        if not hasattr(self, 'chk_audio_only_subtitles'):
+            return
+        win = getattr(self.controller, 'window', None)
+        enabled = False
+        if win is not None and hasattr(win, 'is_audio_only_subtitles_enabled'):
+            try:
+                enabled = bool(win.is_audio_only_subtitles_enabled())
+            except Exception:
+                enabled = False
+        self.chk_audio_only_subtitles.blockSignals(True)
+        try:
+            self.chk_audio_only_subtitles.setChecked(enabled)
+        finally:
+            self.chk_audio_only_subtitles.blockSignals(False)
+
+    def _on_audio_only_subtitles_toggled(self, checked: bool) -> None:
+        flag = bool(checked)
+        win = getattr(self.controller, 'window', None)
+        if win is not None and hasattr(win, 'set_audio_only_subtitles_enabled'):
+            win.set_audio_only_subtitles_enabled(flag, persist=True)
+        self._show_save_pill(
+            '✓ Đã bật phụ đề trên file nhạc (MP3/FLAC)' if flag else '✓ Đã tắt phụ đề trên file nhạc',
+            '✓ Audio-only subtitles enabled (MP3/FLAC)' if flag else '✓ Audio-only subtitles disabled',
+        )
+
     def _on_device_changed(self, *_):
         dev = str(self.device_combo.currentData() or '')
         self.controller.set_output_device(dev)
@@ -1703,6 +1783,12 @@ class SettingsStudioView(QObject):
         if hasattr(self, 'chk_yt_ultra_lite'):
             self.chk_yt_ultra_lite.setText(
                 'Enable Ultra-Lite Mode (1-Click)' if is_en else 'Bật Chế độ Siêu nhẹ (1 tích)'
+            )
+        if hasattr(self, 'chk_audio_only_subtitles'):
+            self.chk_audio_only_subtitles.setText(
+                'Show subtitles on audio-only files (MP3, FLAC...)'
+                if is_en
+                else 'Hiện phụ đề khi phát file nhạc (MP3, FLAC...)'
             )
         self._retranslate_proxy_combo(self.content_mode_combo, _CONTENT_MODE_ITEMS, target)
         self._retranslate_proxy_combo(self.fast_lyrics_combo, _FAST_LYRICS_ITEMS, target)
@@ -1871,6 +1957,7 @@ class SettingsStudioView(QObject):
             self._on_volume_spin_changed(spin.value())
         self._sync_yt_audio_mode()
         self._sync_yt_ultra_lite()
+        self._sync_audio_only_subtitles()
         translate_widget_tree(self.page.combo_model, get_language())
         if getattr(self, '_volume_hint_label', None) is not None:
             translate_widget_tree(self._volume_hint_label, get_language())

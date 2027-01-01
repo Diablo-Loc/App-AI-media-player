@@ -8,7 +8,7 @@ psutil = None  # Lazy-loaded on shutdown; kept as module attribute for isolated 
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                              QComboBox, QFrame, QPushButton, QGridLayout, 
                              QFileDialog, QStackedWidget, QMessageBox, QSizePolicy,QApplication,QLineEdit,QLabel)
-from PySide6.QtCore import Qt, QTimer, QEvent, QPoint,QUrl,QObject, QFileSystemWatcher, QPropertyAnimation,QEasingCurve,QParallelAnimationGroup
+from PySide6.QtCore import Qt, QTimer, QEvent, QPoint, QRect, QUrl, QObject, QFileSystemWatcher, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup
 from PySide6.QtMultimedia import QMediaDevices, QMediaPlayer, QAudioOutput
 from PySide6.QtGui import QShortcut, QKeySequence, QIcon, QCursor
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -295,6 +295,7 @@ class MainWindow(QMainWindow):
         self._offline_playback_rate = 1.0
         self._offline_user_muted = False
         self._repeat_mode = "off"
+        self._audio_only_subtitles_enabled = self.load_saved_audio_only_subtitles()
         self.init_ui() 
         self.setWindowTitle("BoTube")
         self.resize(1100, 750)
@@ -803,6 +804,62 @@ class MainWindow(QMainWindow):
             pass
         return m
 
+    @staticmethod
+    def _audio_only_subtitles_file():
+        from pathlib import Path as _Path
+        return _Path(storage_dir()) / "audio-subtitles-pref.json"
+
+    @classmethod
+    def load_saved_audio_only_subtitles(cls) -> bool:
+        """Load portable preference for displaying floating subtitles on audio-only files (default: False)."""
+        p = cls._audio_only_subtitles_file()
+        if p.is_file():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                val = raw.get("enabled", False) if isinstance(raw, dict) else raw
+                if isinstance(val, bool):
+                    return val
+                if isinstance(val, (int, float)):
+                    return bool(val)
+                return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+            except Exception:
+                pass
+        return False
+
+    def is_audio_only_subtitles_enabled(self) -> bool:
+        return bool(getattr(self, "_audio_only_subtitles_enabled", False))
+
+    def set_audio_only_subtitles_enabled(self, enabled: bool, *, persist: bool = True) -> bool:
+        flag = bool(enabled)
+        self._audio_only_subtitles_enabled = flag
+        if persist:
+            p = self._audio_only_subtitles_file()
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                from core.subtitle_persistence import atomic_bytes
+                atomic_bytes(p, json.dumps({"enabled": flag}, ensure_ascii=False, indent=2).encode("utf-8"))
+            except Exception:
+                pass
+        self._sync_audio_hifi_stage()
+        sub = getattr(self, "sub_layer", None)
+        if sub is not None:
+            guard = getattr(sub, "_presentation_guard", None)
+            if flag:
+                if guard is not None:
+                    guard.schedule_refresh()
+                sub.update_position(self.authoritative_subtitle_position_ms())
+            else:
+                item = getattr(self, "current_media_item", None)
+                from ui.library_grid_view import _is_audio_media
+                if item is not None and _is_audio_media(item):
+                    sub._smart_hide(instant=True)
+                if guard is not None:
+                    guard.schedule_refresh()
+            player = getattr(getattr(self, "media_player", None), "player", None)
+            if player is not None:
+                self._sync_subtitle_clock_state(player.playbackState())
+        return flag
+
     def apply_workspace_mode(self, mode: str | None = None, *, navigate: bool = False) -> str:
         """Apply BoTube workspace mode: 'both' (default), 'offline' (classic BoTube), or 'online' (YouTube + Download + Settings)."""
         if mode is None:
@@ -810,7 +867,9 @@ class MainWindow(QMainWindow):
         m = str(mode or "both").strip().lower()
         if m not in ("both", "offline", "online"):
             m = "both"
+        prev_mode = getattr(self, "_workspace_mode", "both")
         self._workspace_mode = m
+        self._pending_offline_home_reveal = False
 
         online_allowed = {"youtube_online", "download", "settings"}
         if hasattr(self, "sidebar"):
@@ -868,6 +927,8 @@ class MainWindow(QMainWindow):
                     self.sidebar.setCurrentRow(home_row)
                     self.handle_sidebar_click(self.sidebar.item(home_row))
             else:
+                if prev_mode == "online" and cur_idx == 4:
+                    self._pending_offline_home_reveal = True
                 if hasattr(self, "sidebar_container"):
                     self.sidebar_container.show()
                 if hasattr(self, "playback_bar") and not self.isFullScreen():
@@ -925,22 +986,53 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(60, self._restore_clean_window_cursor)
 
     def _queue_download_from_youtube_online(self, url: str, title: str):
-        """1-click handoff from YouTube Online -> existing BoTube Studio Download page (0 edits to DownloadPage)."""
+        """1-click handoff from YouTube Online -> BoTube Studio Download page with sanitized Windows-safe filename."""
+        from download_core.utils import sanitize_folder_name
+        from ui.i18n import tr_pair
+
         clean_url = str(url or "").strip()
         if not clean_url or not hasattr(self, "download_page"):
             return
-        clean_title = " ".join(str(title or clean_url).splitlines()).strip() or clean_url
+        raw_title = " ".join(str(title or "").splitlines()).strip()
+        safe_title = sanitize_folder_name(raw_title) if raw_title else ""
         dp = self.download_page
-        cur_links = dp.txt_links.toPlainText().strip()
-        cur_names = dp.txt_names.toPlainText().strip()
-        dp.txt_links.setPlainText((cur_links + "\n" + clean_url) if cur_links else clean_url)
-        dp.txt_names.setPlainText((cur_names + "\n" + clean_title) if cur_names else clean_title)
+        studio_view = getattr(dp, "studio_view", None)
+        deferred = False
+        if studio_view is not None and hasattr(studio_view, "enqueue_external_item"):
+            _added, display_title, deferred = studio_view.enqueue_external_item(clean_url, raw_title)
+        else:
+            display_title = safe_title or clean_url
+            cur_links = [l.strip() for l in dp.txt_links.toPlainText().splitlines() if l.strip()]
+            cur_names = [n.strip() for n in dp.txt_names.toPlainText().splitlines()]
+            while cur_names and not cur_names[-1]:
+                cur_names.pop()
+            if cur_links and len(cur_names) < len(cur_links):
+                cur_names.extend([""] * (len(cur_links) - len(cur_names)))
+            if not cur_links or cur_links[-1] != clean_url:
+                cur_links.append(clean_url)
+                if display_title or cur_names:
+                    cur_names.append(display_title)
+                dp.txt_links.setPlainText("\n".join(cur_links))
+                dp.txt_names.setPlainText("\n".join(cur_names))
         dl_row = self.sidebar.row_for_page("download") if hasattr(self, "sidebar") else -1
         if dl_row >= 0:
             self.sidebar.setCurrentRow(dl_row)
             self.handle_sidebar_click(self.sidebar.item(dl_row))
         if hasattr(self, "_show_status"):
-            self._show_status(f"⬇ Đã chuyển sang Tải về: {clean_title}")
+            if deferred:
+                self._show_status(
+                    tr_pair(
+                        f"⏳ Đang có lượt tải chạy — đã xếp hàng chờ: {display_title}",
+                        f"⏳ Download active — queued for next batch: {display_title}",
+                    )
+                )
+            else:
+                self._show_status(
+                    tr_pair(
+                        f"⬇ Đã chuyển sang Tải về: {display_title}",
+                        f"⬇ Queued for Download: {display_title}",
+                    )
+                )
 
     def _hardware_toggle_play_pause(self):
         """Debounced Toggle-Play/Pause handler for direct HID/Bluetooth media toggle keys."""
@@ -1026,6 +1118,11 @@ class MainWindow(QMainWindow):
         self._save_setting("lock_position", value)
 
     def _escape_shortcut(self):
+        dl_page = getattr(self, "download_page", None)
+        dl_menu = getattr(dl_page, "setting_menu", None) if dl_page is not None else None
+        if dl_menu is not None and dl_menu.isVisible():
+            dl_menu.hide()
+            return
         yt = getattr(self, "youtube_online_page", None)
         if yt is not None and getattr(yt, "_is_fullscreen_stage", False):
             yt.exit_fullscreen_stage()
@@ -1167,10 +1264,12 @@ class MainWindow(QMainWindow):
                 "update_timer",
                 "_pending_history_timer",
                 "_resume_fallback_timer",
+                "_seek_scrub_timer",
             ):
                 tmr = getattr(self, tmr_name, None)
                 if tmr is not None and hasattr(tmr, "stop"):
                     tmr.stop()
+            self._pending_scrub_ms = None
             if hasattr(self, "mini_player") and self.mini_player is not None:
                 try:
                     self.mini_player.hide()
@@ -1283,10 +1382,15 @@ class MainWindow(QMainWindow):
         # PHẦN 1: XỬ LÝ VIDEO & SUBTITLE (CHẠY NGAY LẬP TỨC)
         # ==============================================================
         video = getattr(self, "video_display", None)
+        audio_stage = getattr(self, "audio_hifi_stage", None)
         sub = getattr(self, "sub_layer", None)
+        stage_visible = bool(
+            (video and video.isVisible())
+            or (getattr(self, "_audio_only_subtitles_enabled", False) and audio_stage and audio_stage.isVisible())
+        )
 
-        if video and video.isVisible():
-            # 1. Giữ SubtitleLayer gọn nhẹ đúng kích thước chữ/stage, căn vị trí nổi trên video
+        if stage_visible:
+            # 1. Giữ SubtitleLayer gọn nhẹ đúng kích thước chữ/stage, căn vị trí nổi trên video/audio stage
             if sub:
                 if getattr(sub, '_song_stage_size', None) is None:
                     sub.adjustSize()
@@ -1304,7 +1408,7 @@ class MainWindow(QMainWindow):
             self.sync_subtitle_margin()
 
         else:
-            # Nếu không hiện video thì ẩn sub đi
+            # Nếu không hiện video hay audio stage thì ẩn sub đi
             if sub:
                 sub.hide()
 
@@ -1313,9 +1417,7 @@ class MainWindow(QMainWindow):
             self.subsettings_panel.raise_()
 
         if hasattr(self, 'foryou_page') and self.content_stack.currentWidget() == self.foryou_page:
-            video = getattr(self, "video_display", None)
-            sub = getattr(self, "sub_layer", None)
-            if video and sub and video.isVisible():
+            if stage_visible and sub:
                 if getattr(sub, '_song_stage_size', None) is None:
                     sub.adjustSize()
                 sub.recalc_position()
@@ -1421,9 +1523,9 @@ class MainWindow(QMainWindow):
         self.btn_menu.setFixedSize(36, 36)
         self.btn_menu.setCursor(Qt.PointingHandCursor)
         self.btn_menu.setProperty("pinned", False)
-        self.btn_menu.setToolTip("Ghim mở cố định thanh bên")
+        self.btn_menu.setToolTip("")
         self.btn_menu.setStyleSheet(ICON_BUTTON_STYLE)
-        button_icon(self.btn_menu, "menu", "Ghim mở cố định thanh bên")
+        button_icon(self.btn_menu, "menu", "Ghim mở cố định thanh bên", set_tooltip=False)
         # KẾT NỐI ANIMATION TẠI ĐÂY
         self.btn_menu.clicked.connect(self.toggle_nav_animation)
 
@@ -1676,11 +1778,14 @@ class MainWindow(QMainWindow):
             self.playback_bar.dynamic_island_clicked.connect(self.switch_to_mini_mode)
             
     # --- CÁC HÀM PLAYER LOGIC ---
-    # Bù trễ thị giác mắt người + nhịp mở fade/VFX (~85 ms chuẩn phụ đề truyền hình/streaming)
-    SUBTITLE_PERCEPTUAL_LEAD_MS = 85
+    # Bù trễ thị giác mắt người + nhịp mở fade/VFX chuẩn app nhạc thương mại:
+    # - Đọc câu bình thường: +120ms (cân bằng giữa 85ms và 165ms; cộng 50ms lead ASR = ~170ms vừa khít nhịp hát)
+    # - Word Karaoke từng chữ: +85ms (bám sát miệng ca sĩ theo từng âm tiết)
+    SUBTITLE_PERCEPTUAL_LEAD_MS = 120
+    SUBTITLE_KARAOKE_LEAD_MS = 85
 
     def authoritative_subtitle_position_ms(self) -> int:
-        """Return the real audible playback clock (+85ms perceptual visual lead while actively playing)."""
+        """Return the real audible playback clock (+120ms normal / +85ms word-karaoke visual lead while playing)."""
         pb = getattr(self, 'playback_bar', None)
         slider = getattr(pb, 'time_slider', None) if pb is not None else None
         if slider is not None and slider.isSliderDown():
@@ -1709,7 +1814,13 @@ class MainWindow(QMainWindow):
 
         qt_playing = bool(player is not None and player.playbackState() == QMediaPlayer.PlaybackState.PlayingState)
         if stream_playing or qt_playing:
-            lead = int(getattr(self, '_subtitle_perceptual_lead_ms', self.SUBTITLE_PERCEPTUAL_LEAD_MS))
+            custom_lead = getattr(self, '_subtitle_perceptual_lead_ms', None)
+            if custom_lead is not None:
+                lead = int(custom_lead)
+            else:
+                sub_layer = getattr(self, 'sub_layer', None)
+                karaoke_on = bool(sub_layer is not None and getattr(sub_layer, 'word_karaoke_enabled', False))
+                lead = self.SUBTITLE_KARAOKE_LEAD_MS if karaoke_on else self.SUBTITLE_PERCEPTUAL_LEAD_MS
             if lead > 0:
                 rate = 1.0
                 if player is not None:
@@ -1728,11 +1839,15 @@ class MainWindow(QMainWindow):
             return
         player = getattr(getattr(self, 'media_player', None), 'player', None)
         if player is not None and player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            if sub.mode != SubtitleMode.OFF and sub.subtitles:
-                timer = getattr(self, '_sub_clock_timer', None)
+            timer = getattr(self, '_sub_clock_timer', None)
+            if sub.enable_render and sub.mode != SubtitleMode.OFF and sub.subtitles:
                 if timer is not None and not timer.isActive():
                     timer.start()
-            sub.update_position(self.authoritative_subtitle_position_ms())
+                sub.update_position(self.authoritative_subtitle_position_ms())
+            else:
+                if timer is not None and timer.isActive():
+                    timer.stop()
+                sub._current_ms_cache = int(pos_ms)
         else:
             sub.update_position(int(pos_ms))
 
@@ -1742,7 +1857,7 @@ class MainWindow(QMainWindow):
             return
         sub = getattr(self, 'sub_layer', None)
         has_active_subs = bool(
-            sub is not None and sub.mode != SubtitleMode.OFF and sub.subtitles
+            sub is not None and sub.enable_render and sub.mode != SubtitleMode.OFF and sub.subtitles
         )
         if state == QMediaPlayer.PlaybackState.PlayingState and has_active_subs:
             if not timer.isActive():
@@ -1751,14 +1866,17 @@ class MainWindow(QMainWindow):
             if timer.isActive():
                 timer.stop()
 
+    def _rearm_subtitle_clock(self):
+        player = getattr(getattr(self, 'media_player', None), 'player', None)
+        if player is not None:
+            self._sync_subtitle_clock_state(player.playbackState())
+
     def _tick_subtitle_clock(self):
         sub = getattr(self, 'sub_layer', None)
-        if sub is None or sub.mode == SubtitleMode.OFF or not sub.subtitles:
+        if sub is None or not sub.enable_render or sub.mode == SubtitleMode.OFF or not sub.subtitles:
             timer = getattr(self, '_sub_clock_timer', None)
             if timer is not None and timer.isActive():
                 timer.stop()
-            return
-        if not sub.enable_render:
             return
         player = getattr(getattr(self, 'media_player', None), 'player', None)
         if player is None or player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
@@ -1775,7 +1893,7 @@ class MainWindow(QMainWindow):
 
     def _on_ai_bar_visibility_changed(self, _visible: bool):
         if hasattr(self, 'sync_subtitle_margin'):
-            QTimer.singleShot(0, self.sync_subtitle_margin)
+            QTimer.singleShot(0, self, self.sync_subtitle_margin)
 
     def handle_media_status(self, status):
         if status in (
@@ -2219,7 +2337,7 @@ class MainWindow(QMainWindow):
                             fx = getattr(self, "audio_effects", None)
                             if fx is not None and hasattr(fx, "_seek_requested"):
                                 fx._seek_requested(target_ms)
-                            if hasattr(self, "sub_layer") and self.sub_layer is not None and not self.video_container.isHidden():
+                            if hasattr(self, "sub_layer") and self.sub_layer is not None and self._is_subtitle_stage_visible():
                                 self.sub_layer.update_position(target_ms)
                             event.accept()
                             return
@@ -2260,7 +2378,7 @@ class MainWindow(QMainWindow):
         # đồng bộ mini player mọi khi trạng thái phát thay đổi
         self.sync_mini_player_state()
         if not is_playing:
-            cstore = getattr(self, "collections_store", None)
+            cstore = getattr(self, "user_collections", None)
             if cstore is not None and hasattr(cstore, "flush_if_dirty"):
                 cstore.flush_if_dirty(sync=False)
         if (
@@ -2404,9 +2522,26 @@ class MainWindow(QMainWindow):
         # Update icon loa ở thanh bar chính (Mute/Unmute icon)
         self.playback_bar.update_volume_icon(float_vol)
 
+    def _is_arrow_hotkey_blocked(self) -> bool:
+        if self._is_text_input_focused() or QApplication.activePopupWidget() is not None:
+            return True
+        fw = QApplication.focusWidget()
+        if fw is None:
+            return False
+        from PySide6.QtWidgets import QAbstractSlider
+        pb = getattr(self, "playback_bar", None)
+        time_slider = getattr(pb, "time_slider", None) if pb is not None else None
+        yt = getattr(self, "youtube_online_page", None)
+        yt_seek_slider = getattr(yt, "seek_slider", None) if yt is not None else None
+        if isinstance(fw, QComboBox):
+            return True
+        if isinstance(fw, QAbstractSlider) and fw not in (time_slider, yt_seek_slider):
+            return True
+        return False
+
     def adjust_volume(self, delta):
         """Xử lý khi bấm phím tắt Tăng/Giảm âm lượng"""
-        if self._is_text_input_focused():
+        if self._is_arrow_hotkey_blocked():
             return
         if self._is_on_youtube_online_tab():
             yt = getattr(self, "youtube_online_page", None)
@@ -2425,7 +2560,7 @@ class MainWindow(QMainWindow):
         self.playback_bar.update_volume_icon(new_vol)
 
     def seek_relative(self, ms):
-        if self._is_text_input_focused():
+        if self._is_arrow_hotkey_blocked():
             return
         if self._is_on_youtube_online_tab():
             yt = getattr(self, "youtube_online_page", None)
@@ -2440,11 +2575,24 @@ class MainWindow(QMainWindow):
                 new_pos = min(dur, new_pos)
             self._last_listen_pos_ms = new_pos
             player.setPosition(new_pos)
+            if hasattr(self, "playback_bar") and self.playback_bar is not None:
+                self.playback_bar.update_position(new_pos, self.format_time(new_pos))
             fx = getattr(self, "audio_effects", None)
             if fx is not None and hasattr(fx, "_seek_requested"):
                 fx._seek_requested(new_pos)
-            if hasattr(self, "sub_layer") and self.sub_layer is not None and not self.video_container.isHidden():
+            if hasattr(self, "sub_layer") and self.sub_layer is not None and self._is_subtitle_stage_visible():
                 self.sub_layer.update_position(new_pos)
+
+    def _is_subtitle_stage_visible(self) -> bool:
+        if getattr(self, "is_mini_mode", False) or getattr(self, "video_mode", None) == "mini":
+            return False
+        video = getattr(self, "video_display", None)
+        if video is not None and video.isVisible():
+            return True
+        audio_stage = getattr(self, "audio_hifi_stage", None)
+        if getattr(self, "_audio_only_subtitles_enabled", False) and audio_stage is not None and audio_stage.isVisible():
+            return True
+        return False
 
     def handle_sidebar_change(self, index):
         if index in [0, 1]: 
@@ -2566,7 +2714,7 @@ class MainWindow(QMainWindow):
 
         # Đệ quy: Nếu còn hàng thì nghỉ 10ms rồi load tiếp; khi xong áp bộ lọc/sắp xếp Home nếu đang bật
         if self.pending_items:
-            QTimer.singleShot(10, self.load_next_batch)
+            QTimer.singleShot(10, self, self.load_next_batch)
         else:
             self._home_cards_order = list(self.grid_widgets)
             has_filter = (
@@ -3076,6 +3224,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "sub_layer"):
             self.sub_layer.subtitles = []       # Xóa dữ liệu sub cũ
             self.sub_layer._start_times = []    # Xóa mốc thời gian
+            self.sub_layer._prefix_max_end = []
             self.sub_layer._cue_word_timings = {}
             self.sub_layer.phonetic_top_group = None
             self.sub_layer.setText("")          # Xóa text trên màn hình
@@ -3304,17 +3453,41 @@ class MainWindow(QMainWindow):
         if hasattr(self.sub_layer, 'update_after_resize'):
             self.sub_layer.update_after_resize()
         
-    # tua
-    def on_seek_move(self, position):
-        self.media_player.player.setPosition(position)
+    # tua (coalesce rapid mouse-drag seeks to ~35ms while keeping instant subtitle preview)
+    def _flush_scrub_seek(self):
+        pending = getattr(self, "_pending_scrub_ms", None)
+        self._pending_scrub_ms = None
+        if pending is not None:
+            self.media_player.player.setPosition(int(pending))
 
-        if not self.video_container.isHidden():
-            if position != self.sub_layer._current_ms_cache:
-                self.sub_layer.update_position(position)
+    def on_seek_move(self, position):
+        pos = int(position)
+        pb = getattr(self, "playback_bar", None)
+        slider = getattr(pb, "time_slider", None) if pb is not None else None
+        if slider is not None and slider.isSliderDown():
+            self._pending_scrub_ms = pos
+            timer = getattr(self, "_seek_scrub_timer", None)
+            if timer is None:
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                timer.setInterval(35)
+                timer.timeout.connect(self._flush_scrub_seek)
+                self._seek_scrub_timer = timer
+            if not timer.isActive():
+                timer.start()
+        else:
+            self.media_player.player.setPosition(pos)
+
+        if self._is_subtitle_stage_visible():
+            if pos != self.sub_layer._current_ms_cache:
+                self.sub_layer.update_position(pos)
 
     def on_seek_release(self):
         """Hàm này gọi khi người dùng THẢ chuột ra khỏi thanh trượt"""
-        # Lấy giá trị cuối cùng của slider và set cho player (để chốt vị trí)
+        timer = getattr(self, "_seek_scrub_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+        self._pending_scrub_ms = None
         position = self.playback_bar.time_slider.value()
         self._last_listen_pos_ms = int(position)
         self.media_player.player.setPosition(position)
@@ -3415,8 +3588,17 @@ class MainWindow(QMainWindow):
                 fy_stage.set_audio_stage(stage)
 
             sub = getattr(self, "sub_layer", None)
-            if sub is not None and sub.isVisible():
-                sub.raise_()
+            if sub is not None:
+                if getattr(self, "_audio_only_subtitles_enabled", False):
+                    sub.enable_render = True
+                    if in_large:
+                        self.sync_subtitle_margin()
+                    self._rearm_subtitle_clock()
+                    sub.update_position(self.authoritative_subtitle_position_ms())
+                    if sub.isVisible():
+                        sub.raise_()
+                elif sub.isVisible():
+                    sub._smart_hide(instant=True)
         else:
             if fy_stage is not None and getattr(fy_stage, "audio_stage", None) is stage:
                 fy_stage.set_audio_stage(None)
@@ -3483,7 +3665,8 @@ class MainWindow(QMainWindow):
 
     def _position_subsettings_panel(self):
         """Neo bảng Subtitle Studio bám dính sát mép phải cửa sổ chính, không tràn khỏi màn hình."""
-        screen = self.screen().availableGeometry()
+        scr = self.screen() or QApplication.primaryScreen()
+        screen = scr.availableGeometry() if scr is not None else QRect(0, 0, 1280, 800)
         win_tl = self.mapToGlobal(QPoint(0, 0))
         win_w = self.width()
         win_h = self.height()
@@ -3560,6 +3743,9 @@ class MainWindow(QMainWindow):
         self.sub_layer.set_mode(mode)
         self.config["mode"] = mode.value
         self.save_config()
+        self._rearm_subtitle_clock()
+        if mode != SubtitleMode.OFF and self.sub_layer.enable_render and self.sub_layer.subtitles:
+            self.sub_layer.update_position(self.authoritative_subtitle_position_ms())
 
     def _schedule_config_save(self, delay_ms: int = 160):
         timer = getattr(self, "_config_save_timer", None)
@@ -3841,6 +4027,7 @@ class MainWindow(QMainWindow):
         self.sub_layer.set_fade_enabled(defaults["fade_enabled"])
         self.sub_layer.set_phonetic_enabled(False)
         self.sub_layer.set_word_karaoke_enabled(False)
+        self._rearm_subtitle_clock()
         # Đồng bộ lại panel
         self.subsettings_panel.sync_ui(self.config)
 
@@ -3870,11 +4057,8 @@ class MainWindow(QMainWindow):
 
         # Sắp xếp
         media_items.sort(key=lambda x: x.mtime or 0, reverse=True)
-        
-        # 1. Ép Qt cập nhật UI để Stack chuyển trang xong xuôi
-        QApplication.processEvents() 
 
-        # 2. Lấy trang đang hiện
+        # 2. Lấy trang đang hiện (không gọi QApplication.processEvents để tránh lỗi tái nhập)
         current_page = self.content_stack.currentWidget()
         
         if hasattr(current_page, 'grid_layout'):
@@ -4020,14 +4204,14 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'input_le'):
             self.input_le.setText(folder_path)
 
-        # 1. SETUP WATCHER (Giữ nguyên)
+        # 1. SETUP WATCHER (xóa sạch toàn bộ đường dẫn cũ tránh rò rỉ multi-folder)
         if not hasattr(self, 'watcher'):
             self.watcher = QFileSystemWatcher()
             self.watcher.directoryChanged.connect(self.on_folder_changed)
-        
-        if hasattr(self, 'current_watched_folder') and self.current_watched_folder:
-             self.watcher.removePath(self.current_watched_folder)
-        
+
+        old_dirs = self.watcher.directories()
+        if old_dirs:
+            self.watcher.removePaths(old_dirs)
         self.watcher.addPath(folder_path)
         self.current_watched_folder = folder_path
 
@@ -4046,6 +4230,7 @@ class MainWindow(QMainWindow):
     def _folder_scan_completed(self, scanned_items):
         if self.refresh_paused:
             return
+        had_prior_items = bool(getattr(self, 'all_media_items', None))
         self.all_media_items = scanned_items
         self.media_items = scanned_items
         if not scanned_items and hasattr(self, 'foryou_page'):
@@ -4073,12 +4258,23 @@ class MainWindow(QMainWindow):
                 if hasattr(self, 'content_ctrl'):
                     self.content_ctrl.all_items = self.all_media_items
             elif cur_stack_idx in (5, 6):
+                if hasattr(self, 'content_ctrl'):
+                    self.content_ctrl.all_items = self.all_media_items
                 if cur_stack_idx == 5 and hasattr(self, 'collections_page'):
                     self.collections_page.refresh_all()
                     self.collections_page.refresh_folders_ui()
                 elif cur_stack_idx == 6 and hasattr(self, 'history_page'):
                     self.history_page.refresh_view()
+            elif cur_stack_idx in (1, 2, 3) or (
+                cur_stack_idx == 4 and not getattr(self, "_pending_offline_home_reveal", False)
+            ):
+                # Keep user on For You / Library / Download / Settings instead of hijacking back to Home on background scans.
+                if hasattr(self, 'content_ctrl'):
+                    self.content_ctrl.all_items = self.all_media_items
+                if cur_stack_idx == 2 and hasattr(self, 'library_page'):
+                    library_grid(self, self.library_page).load(self.all_media_items)
             else:
+                self._pending_offline_home_reveal = False
                 self.content_ctrl.set_new_data(self.all_media_items)
                 self.sidebar.setCurrentRow(0)
                 if hasattr(self, "sidebar_container"):
@@ -4189,6 +4385,8 @@ class MainWindow(QMainWindow):
                     if hasattr(sub, 'recalc_position'):
                         sub.recalc_position()
                     self.sync_subtitle_margin()
+                    self._rearm_subtitle_clock()
+                    sub.update_position(self.authoritative_subtitle_position_ms())
 
             # =====================================================
             # 1.5. CHẾ ĐỘ NORMAL (FOR YOU WINDOWED)
@@ -4329,12 +4527,15 @@ class MainWindow(QMainWindow):
                 sub._rel_x_offset = 0
                 sub._rel_y_from_bottom = 0
                 sub.enable_render = True
-                QTimer.singleShot(
-                    310,
-                    lambda g=state_gen: sub.show()
-                    if (getattr(self, "_video_state_gen", 0) == g and getattr(self, "video_mode", "") == "normal")
-                    else None,
-                )
+                self._rearm_subtitle_clock()
+
+                def _reveal_foryou_sub(g=state_gen):
+                    if getattr(self, "_video_state_gen", 0) == g and getattr(self, "video_mode", "") == "normal":
+                        sub.show()
+                        self._rearm_subtitle_clock()
+                        sub.update_position(self.authoritative_subtitle_position_ms())
+
+                QTimer.singleShot(310, _reveal_foryou_sub)
 
             QTimer.singleShot(250, final_show)
             return
@@ -4432,7 +4633,11 @@ class MainWindow(QMainWindow):
         if prev_index == 7:
             self._yt_benchmark_armed = False
             yt_prev = getattr(self, "youtube_online_page", None)
-            if yt_prev is not None and hasattr(yt_prev, "hide_floating_overlays"):
+            if (
+                yt_prev is not None
+                and not getattr(yt_prev, "_is_pip_mode", False)
+                and hasattr(yt_prev, "hide_floating_overlays")
+            ):
                 yt_prev.hide_floating_overlays()
             self._restore_clean_window_cursor()
 
@@ -4542,7 +4747,7 @@ class MainWindow(QMainWindow):
                 elif index == 6: self.content_ctrl.switch_to_history()
                 elif index == 7: self.content_ctrl.switch_to_youtube_online()
 
-            # 4. Cập nhật vị trí video & sub (chỉ gọi nếu content_ctrl chưa đặt mode tương ứng)
+            # 4. Cập nhật vị trí video & sub ngay lập tức (switch_to_foryou bỏ qua gọi đúp nếu đã ở normal)
             desired_mode = "normal" if index == 1 else "mini"
             if getattr(self, "video_mode", None) != desired_mode:
                 self.manage_video_state(desired_mode)
@@ -4550,7 +4755,7 @@ class MainWindow(QMainWindow):
             if atomic_yt_switch:
                 self.setUpdatesEnabled(True)
             if hasattr(self, "ai_progress_bar") and self.ai_progress_bar.isVisible():
-                QTimer.singleShot(0, self.ai_progress_bar.sync_overlay_geometry)
+                QTimer.singleShot(0, self, self.ai_progress_bar.sync_overlay_geometry)
             
     
     def _sync_playing_card_highlights(self, media_id):
@@ -4725,9 +4930,10 @@ class MainWindow(QMainWindow):
             f"<span style='font-size: 11px; color: #77E0BE;'>{resume_prompt} • {safe_artist}</span>"
             f"</div>"
         )
-        self.playback_bar.lbl_song_info.setToolTip(
-            translate_text(f"Phiên nghe gần nhất: {media.title}\nNghệ sĩ: {artist}\nDừng tại: {pos_str}")
-        )
+        resume_tip = translate_text(f"Phiên nghe gần nhất: {media.title}\nNghệ sĩ: {artist}\nDừng tại: {pos_str}")
+        self.playback_bar.lbl_song_info.setToolTip(resume_tip)
+        if hasattr(self.playback_bar, "info_area"):
+            self.playback_bar.info_area.setToolTip(resume_tip)
         est_dur_ms = int(round(float(getattr(media, "duration", 0.0) or 0.0) * 1000))
         if est_dur_ms > 0 and 0 < pos_ms < est_dur_ms:
             self.playback_bar.update_duration(est_dur_ms, self.format_time(est_dur_ms))
@@ -4919,7 +5125,8 @@ class MainWindow(QMainWindow):
             if pinned
             else tr_pair("Ghim mở cố định thanh bên", "Pin sidebar open", lang)
         )
-        btn.setToolTip(tip)
+        btn.setAccessibleName(tip)
+        btn.setToolTip("")
 
     def _ensure_nav_anim_group(self):
         if not hasattr(self, "anim_group"):
@@ -5036,8 +5243,8 @@ class MainWindow(QMainWindow):
             animation.setEndValue(end_width)
         self.anim_group.start()
 
-    def sync_mini_player_state(self):
-        """Đẩy thông tin từ App chính sang Mini Player"""
+    def sync_mini_player_state(self, *, force_cover: bool = False):
+        """Đẩy thông tin từ App chính sang Mini Player (tránh decode ảnh bìa từ đĩa khi đang ẩn)."""
         if not hasattr(self, 'mini_player'): return
 
         # 1. Lấy trạng thái Play/Pause từ Player gốc
@@ -5046,21 +5253,22 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'audio_effects') and self.audio_effects.pending_playback() is not None:
             is_playing = self.audio_effects.pending_playback()
 
-        # 2. Lấy tên bài hát hiện tại và thumbnail
+        # 2. Lấy tên bài hát hiện tại và thumbnail (chỉ nạp cover từ đĩa khi Viên thuốc đang hiện)
+        want_cover = bool(force_cover or self.mini_player.isVisible() or getattr(self, 'is_mini_mode', False))
         cover_path = None
         if hasattr(self, 'current_media_item') and self.current_media_item:
             title = getattr(self.current_media_item, 'title', '')
             artist = getattr(self.current_media_item, 'artist', '')
-            cover_path = getattr(self.current_media_item, 'thumbnail', None)
+            if want_cover:
+                cover_path = getattr(self.current_media_item, 'thumbnail', None)
         else:
-            # fallback: nếu đang ở ForYou page lấy từ label (có thể trống)
             title = ''
             artist = ''
             if hasattr(self, 'foryou_page'):
                 title = self.foryou_page.title_label.text() if hasattr(self.foryou_page, 'title_label') else ''
                 artist = self.foryou_page.artist_label.text() if hasattr(self.foryou_page, 'artist_label') else ''
 
-        # 3. Cập nhật giao diện Mini (với thumbnail)
+        # 3. Cập nhật giao diện Mini
         self.mini_player.update_info(title, artist, is_playing, cover_path)
     
     def handle_media_status_wrapper(self, status):
@@ -5101,14 +5309,15 @@ class MainWindow(QMainWindow):
 
         # 3. TÍNH TOÁN VỊ TRÍ
         from PySide6.QtGui import QGuiApplication
-        screen_geo = QGuiApplication.primaryScreen().availableGeometry()
+        scr = self.screen() or QGuiApplication.primaryScreen()
+        screen_geo = scr.availableGeometry() if scr is not None else QRect(0, 0, 1280, 800)
         w, h = 428, 76
         new_x = screen_geo.x() + (screen_geo.width() - w) // 2
         new_y = screen_geo.y() + 6 
 
         # 4. SETUP VIÊN THUỐC (Vì nó đã là Window độc lập từ __init__)
         self.mini_player.setGeometry(new_x, new_y, w, h)
-        self.sync_mini_player_state()
+        self.sync_mini_player_state(force_cover=True)
         
         # 5. HIỆN VIÊN THUỐC
         self.mini_player.show()
@@ -5138,11 +5347,11 @@ class MainWindow(QMainWindow):
             if hasattr(sub, 'reset_anchor_state'): sub.reset_anchor_state()
             if hasattr(sub, 'set_anchor_rect'): sub.set_anchor_rect(None)
 
-        # 2. KHÔI PHỤC TRẠNG THÁI CỬA SỔ (MainWindow vẫn đang ẩn)
-        self.setWindowFlags(Qt.Window | Qt.CustomizeWindowHint | Qt.WindowTitleHint | 
-                           Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
-        if hasattr(self, 'saved_geometry'): self.restoreGeometry(self.saved_geometry)
-        if hasattr(self, 'saved_window_state'): self.restoreState(self.saved_window_state)
+        # 2. KHÔI PHỤC TRẠNG THÁI CỬA SỔ (tránh gọi setWindowFlags thừa làm hủy/tạo lại Win32 HWND & gãy SMTC)
+        if hasattr(self, 'saved_geometry') and self.saved_geometry is not None:
+            self.restoreGeometry(self.saved_geometry)
+        if hasattr(self, 'saved_window_state') and self.saved_window_state is not None:
+            self.restoreState(self.saved_window_state)
 
         # 3. HIỆN UI NỀN
         self.central_widget.show()
@@ -5206,12 +5415,14 @@ class MainWindow(QMainWindow):
             
         # Tính toán trước khi hiện
         sub.enable_render = True
+        self._rearm_subtitle_clock()
         if hasattr(sub, 'recalc_position'): 
             sub.recalc_position()
             
         # Hiển thị
         sub.show()
         sub.raise_() 
+        sub.update_position(self.authoritative_subtitle_position_ms())
         
         # Thêm update cuối cùng để tránh vết lưu (artifact) trên màn hình
         sub.update()

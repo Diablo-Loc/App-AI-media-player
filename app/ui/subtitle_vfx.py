@@ -6,6 +6,7 @@ element stays pixel-locked to rendered glyphs at 60 FPS with <= 24 draw primitiv
 from __future__ import annotations
 
 import math
+import threading
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -18,17 +19,34 @@ from PySide6.QtGui import (
     QRadialGradient,
 )
 
-try:
-    import numpy as _np
-except Exception:
-    _np = None
+_np = None
+_np_loaded = False
+_np_lock = threading.Lock()
+
+
+def _get_np():
+    global _np, _np_loaded
+    if not _np_loaded:
+        with _np_lock:
+            if not _np_loaded:
+                try:
+                    import numpy as np_mod
+                    _np = np_mod
+                except Exception:
+                    _np = None
+                finally:
+                    _np_loaded = True
+    return _np
+
 
 _RGB_TINT_CACHE: dict[int, tuple[QImage, QImage]] = {}
+_RGB_TINT_CACHE_LOCK = threading.Lock()
 
 
 def clear_vfx_caches() -> None:
     """Release cached chromatic-split sprites when subtitles stop or reset."""
-    _RGB_TINT_CACHE.clear()
+    with _RGB_TINT_CACHE_LOCK:
+        _RGB_TINT_CACHE.clear()
 
 
 def _tinted_rgb_sprites(sprite: QImage) -> tuple[QImage, QImage] | None:
@@ -36,26 +54,28 @@ def _tinted_rgb_sprites(sprite: QImage) -> tuple[QImage, QImage] | None:
     if sprite is None or sprite.isNull():
         return None
     key = int(sprite.cacheKey())
-    cached = _RGB_TINT_CACHE.get(key)
+    with _RGB_TINT_CACHE_LOCK:
+        cached = _RGB_TINT_CACHE.get(key)
     if cached is not None:
         return cached
     dpr = max(1.0, float(sprite.devicePixelRatio()))
-    if _np is not None:
+    np_mod = _get_np()
+    if np_mod is not None:
         src = sprite.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
         w, h = src.width(), src.height()
         bpl = src.bytesPerLine()
-        buf = _np.frombuffer(src.constBits(), dtype=_np.uint8).reshape((h, bpl))
+        buf = np_mod.frombuffer(src.constBits(), dtype=np_mod.uint8).reshape((h, bpl))
         alpha = buf[:, 3:w * 4:4]
         out_imgs = []
         for r_c, g_c, b_c in ((34, 211, 238), (244, 63, 94)):
             img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
             img.setDevicePixelRatio(dpr)
-            dst = _np.frombuffer(img.bits(), dtype=_np.uint8).reshape((h, img.bytesPerLine()))
+            dst = np_mod.frombuffer(img.bits(), dtype=np_mod.uint8).reshape((h, img.bytesPerLine()))
             dst.fill(0)
-            a_f = alpha.astype(_np.uint16)
-            dst[:, 0:w * 4:4] = ((a_f * b_c) // 255).astype(_np.uint8)
-            dst[:, 1:w * 4:4] = ((a_f * g_c) // 255).astype(_np.uint8)
-            dst[:, 2:w * 4:4] = ((a_f * r_c) // 255).astype(_np.uint8)
+            a_f = alpha.astype(np_mod.uint16)
+            dst[:, 0:w * 4:4] = ((a_f * b_c) // 255).astype(np_mod.uint8)
+            dst[:, 1:w * 4:4] = ((a_f * g_c) // 255).astype(np_mod.uint8)
+            dst[:, 2:w * 4:4] = ((a_f * r_c) // 255).astype(np_mod.uint8)
             dst[:, 3:w * 4:4] = alpha
             out_imgs.append(img)
         pair = (out_imgs[0], out_imgs[1])
@@ -66,15 +86,18 @@ def _tinted_rgb_sprites(sprite: QImage) -> tuple[QImage, QImage] | None:
             img.setDevicePixelRatio(dpr)
             img.fill(Qt.GlobalColor.transparent)
             p = QPainter(img)
-            p.drawImage(0, 0, sprite)
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-            p.fillRect(img.rect(), col)
-            p.end()
+            try:
+                p.drawImage(0, 0, sprite)
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+                p.fillRect(img.rect(), col)
+            finally:
+                p.end()
             out_imgs.append(img)
         pair = (out_imgs[0], out_imgs[1])
-    if len(_RGB_TINT_CACHE) >= 2:
-        _RGB_TINT_CACHE.clear()
-    _RGB_TINT_CACHE[key] = pair
+    with _RGB_TINT_CACHE_LOCK:
+        if len(_RGB_TINT_CACHE) >= 4:
+            _RGB_TINT_CACHE.clear()
+        _RGB_TINT_CACHE[key] = pair
     return pair
 
 VFX_MODES = frozenset({

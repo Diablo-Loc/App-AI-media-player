@@ -166,6 +166,7 @@ def run_ai_pipeline(
     fallback_model_path = os.path.join(app_root, "app_resources", "whisper_models", "medium")
 
     temp_wav_path = None
+    translator_entered = False
     lrclib_reference_lyric = None
     lrclib_reference_candidates = []
     lrc_vad_probe = None
@@ -326,7 +327,15 @@ def run_ai_pipeline(
                                     budget_s=12.0,
                                     progress_cb=progress_cb,
                                 )
-                                if fa_rep.get("errors", 0) == 0 and fa_rep.get("sync_verified") is False:
+                                _fa_reason = str(fa_rep.get("reject_reason") or "")
+                                _fa_timing_rejected = (
+                                    fa_rep.get("sync_verified") is False
+                                    and (
+                                        _fa_reason.startswith("lrc_drift")
+                                        or (fa_rep.get("errors", 0) == 0 and not fa_rep.get("capped"))
+                                    )
+                                )
+                                if _fa_timing_rejected:
                                     # Forced alignment proved LRCLIB does not match this recording's real timing!
                                     print(
                                         f"⚠️ Lời LRCLIB lệch nhịp thực tế ({fa_rep.get('reject_reason')}), "
@@ -335,7 +344,7 @@ def run_ai_pipeline(
                                     used_fast_lyrics = False
                                     final_segments = []
                                     fa_applied = True
-                                elif fa_rep.get("errors", 0) == 0 and aligned_lrc:
+                                elif fa_rep.get("sync_verified") is True and aligned_lrc and fa_rep.get("aligned_cues", 0) > 0:
                                     final_segments = aligned_lrc
                                     fa_applied = True
                                     from pipeline.word_karaoke import collect_fa_word_pool
@@ -619,7 +628,8 @@ def run_ai_pipeline(
                             cancel_cb=cancel_cb, progress_cb=progress_cb, refine_fn=refine_lyrics,
                             boundary_gap=0.0, boundary_tolerance=0.08,
                             primary_segments=segments_list,
-                            prefetched_speech=intro_report.get("confirmed_speech"))
+                            prefetched_speech=intro_report.get("confirmed_speech"),
+                            enable_music_vad=True)
                         print(f"🛠 Kiểm tra coverage: thêm {coverage.get('added_cues', 0)} dòng, "
                               f"{len(coverage.get('attempts', []))} lượt nhận diện lại.")
                         if coverage.get("unresolved_speech"):
@@ -665,7 +675,7 @@ def run_ai_pipeline(
             if not dialogue:
                 final_segments = close_flicker_micro_gaps(
                     finalize_display_times(
-                        final_segments, cjk=is_cjk, duration=coverage.get("duration")),
+                        final_segments, cjk=is_cjk, duration=coverage.get("duration") or wav_duration),
                     min_clean_gap=0.52,
                 )
                 if final_segments and lrclib_reference_candidates:
@@ -710,6 +720,7 @@ def run_ai_pipeline(
         # ============================================================
         # 6️⃣ TRANSLATE (ĐIỀU HƯỚNG CHUẨN: USER LÀ NHẤT)
         # ============================================================
+        translator_entered = True
         from translate.pipeline import translate_pipeline, clear_translator
         from translate.online_logic import translate_online_pipeline
         
@@ -742,15 +753,18 @@ def run_ai_pipeline(
                         subs = result
                         print(f"✅ Dịch Online ({online_provider}) hoàn tất.")
                     else:
-                        # Nếu Online lỗi (mạng/API), tự động về Local để cứu vãn
+                        # Nếu Online lỗi (mạng/API), tự động về Local để cứu vãn (chỉ khi chưa hủy)
+                        _check_cancel(cancel_cb)
                         _report(progress_cb, 80, "⚠️ Online lỗi. Tự động Fallback về Local...")
                         subs = translate_pipeline(subs, provider="Local Default", src_lang=detected_lang, mode=translate_mode)
                 else:
+                    _check_cancel(cancel_cb)
                     _report(progress_cb, 80, "⚠️ Mất kết nối mạng. Đang dùng Local...")
                     subs = translate_pipeline(subs, provider="Local Default", src_lang=detected_lang, mode=translate_mode)
 
             # TRƯỜNG HỢP 2: USER CHỌN LOCAL (HOẶC CHƯA NHẬP KEY)
             else:
+                _check_cancel(cancel_cb)
                 _report(progress_cb, 85, "💻 Đang dịch bằng Local NLLB (Cố định)...")
                 # Truyền provider="Local Default" để hàm bên trong biết mà chặn đứng Cloud API
                 subs = translate_pipeline(
@@ -770,6 +784,7 @@ def run_ai_pipeline(
         # ============================================================
         # 7️⃣ KẾT THÚC
         # ============================================================
+        _check_cancel(cancel_cb)
         _report(progress_cb, 100, "✅ Hoàn tất AI")
         mark_final_timing(subs)
         if media_id:
@@ -791,6 +806,22 @@ def run_ai_pipeline(
 
     finally:
         # 🔥 VÙNG AN TOÀN TUYỆT ĐỐI 🔥
-        # Dù thành công hay thất bại, file wav tạm luôn bị xóa
+        # Dù thành công, hủy hay gặp ngoại lệ: luôn giải phóng NLLB RAM/VRAM khi đã vào bước dịch,
+        # khôi phục HF_HUB_OFFLINE và xóa WAV tạm.
+        if translator_entered:
+            try:
+                from translate.pipeline import clear_translator
+                clear_translator()
+            except Exception:
+                pass
+            gc.collect()
+            torch_mod = sys.modules.get("torch")
+            if torch_mod is not None and hasattr(torch_mod, "cuda") and torch_mod.cuda.is_available():
+                try:
+                    torch_mod.cuda.empty_cache()
+                except Exception:
+                    pass
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        os.environ["TRANSFORMERS_OFFLINE"] = "1"
         if temp_wav_path:
             TempFileManager.safe_delete(temp_wav_path)

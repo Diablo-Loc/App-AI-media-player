@@ -122,68 +122,100 @@ class AIWorker(QThread):
         self._cancel_event = None
                     
     def run(self):
+        if self._cancelled or self.isInterruptionRequested():
+            return
         self.started.emit(self.media_id)
-        
-        ctx = multiprocessing.get_context('spawn') # Bắt buộc cho PyTorch/Windows
-        queue = multiprocessing.Queue()
-        self._queue = queue
-        cancel_event = ctx.Event() if hasattr(ctx, "Event") else None
-        self._cancel_event = cancel_event
+        try:
+            ctx = multiprocessing.get_context('spawn') # Bắt buộc cho PyTorch/Windows
+            queue = multiprocessing.Queue()
+            self._queue = queue
+            cancel_event = ctx.Event() if hasattr(ctx, "Event") else None
+            self._cancel_event = cancel_event
+            if self._cancelled or self.isInterruptionRequested():
+                return
 
-        proc_kwargs = {
-            "input_path": self.input_path,
-            "output_dir": self.output_dir,
-            "media_id": self.media_id,
-            "queue": queue,
-        }
-        if cancel_event is not None:
-            proc_kwargs["cancel_event"] = cancel_event
+            proc_kwargs = {
+                "input_path": self.input_path,
+                "output_dir": self.output_dir,
+                "media_id": self.media_id,
+                "queue": queue,
+            }
+            if cancel_event is not None:
+                proc_kwargs["cancel_event"] = cancel_event
 
-        # Khởi tạo Process con
-        self._process = ctx.Process(
-            target=_ai_process_wrapper,
-            kwargs=proc_kwargs,
-        )
-        self._process.start()
+            # Khởi tạo Process con
+            self._process = ctx.Process(
+                target=_ai_process_wrapper,
+                kwargs=proc_kwargs,
+            )
+            self._process.start()
+            if self._cancelled or self.isInterruptionRequested():
+                if cancel_event is not None:
+                    try:
+                        cancel_event.set()
+                    except Exception:
+                        pass
+                return
 
-        # Vòng lặp chính: Chạy cho đến khi xong việc hoặc bị dừng
-        # Thêm isInterruptionRequested() để hỗ trợ hàm stop()
-        while not self.isInterruptionRequested():
-            
-            # 1. Kiểm tra Cancel thủ công
-            if self._cancelled:
-                break 
-
-            # 2. Kiểm tra nếu Process con chết đột ngột
-            if not self._process.is_alive() and queue.empty():
-                self.failed.emit(self.media_id, "Lỗi: AI Process bị dừng đột ngột.")
-                break
-
-            # 3. Đọc tin nhắn từ Queue
-            try:
-                # Timeout 0.1s để vòng lặp quay lại check điều kiện dừng
-                msg = queue.get(timeout=0.1) 
-                msg_type = msg[0]
-
-                if msg_type == "progress":
-                    self.progress.emit(msg[1], msg[2])
-
-                elif msg_type == "finished":
-                    result = msg[1]
-                    segments = result.get("segments", []) if result else []
-                    self.data_ready.emit(self.media_id, segments)
+            # Vòng lặp chính: Chạy cho đến khi xong việc hoặc bị dừng
+            # Thêm isInterruptionRequested() để hỗ trợ hàm stop()
+            while not self.isInterruptionRequested():
+                
+                # 1. Kiểm tra Cancel thủ công
+                if self._cancelled:
                     break 
 
-                elif msg_type == "failed":
-                    error_trace = msg[1]
-                    self.failed.emit(self.media_id, error_trace)
-                    break 
+                # 2. Đọc tin nhắn từ Queue TRƯỚC khi kết luận process chết (tránh race khi child gửi finished rồi thoát ngay)
+                try:
+                    msg = queue.get(timeout=0.1)
+                    msg_type = msg[0]
 
-            except multiprocessing.queues.Empty:
-                pass # Không có tin, tiếp tục vòng lặp
+                    if msg_type == "progress":
+                        if not self._cancelled and not self.isInterruptionRequested():
+                            self.progress.emit(msg[1], msg[2])
 
-        # Cleanup khi thoát vòng lặp
-        self._cleanup_process()
+                    elif msg_type == "finished":
+                        if not self._cancelled and not self.isInterruptionRequested():
+                            result = msg[1]
+                            segments = result.get("segments", []) if result else []
+                            self.data_ready.emit(self.media_id, segments)
+                        break
+
+                    elif msg_type == "failed":
+                        if not self._cancelled and not self.isInterruptionRequested():
+                            error_trace = msg[1]
+                            self.failed.emit(self.media_id, error_trace)
+                        break
+
+                except multiprocessing.queues.Empty:
+                    if self._cancelled or self.isInterruptionRequested():
+                        break
+                    if not self._process.is_alive():
+                        # Grace drain once more in case the pipe flushed right as child exited
+                        try:
+                            msg = queue.get(timeout=0.05)
+                            msg_type = msg[0]
+                            if msg_type == "finished":
+                                if not self._cancelled and not self.isInterruptionRequested():
+                                    result = msg[1]
+                                    self.data_ready.emit(self.media_id, result.get("segments", []) if result else [])
+                                break
+                            if msg_type == "failed":
+                                if not self._cancelled and not self.isInterruptionRequested():
+                                    self.failed.emit(self.media_id, msg[1])
+                                break
+                            if msg_type == "progress":
+                                if not self._cancelled and not self.isInterruptionRequested():
+                                    self.progress.emit(msg[1], msg[2])
+                                continue
+                        except multiprocessing.queues.Empty:
+                            pass
+                        if not self._cancelled and not self.isInterruptionRequested():
+                            self.failed.emit(self.media_id, "Lỗi: AI Process bị dừng đột ngột.")
+                        break
+        finally:
+            # Cleanup an toàn dù bị hủy, lỗi hay thoát sớm
+            self._cleanup_process()
 
     # =========================
     # CONTROL
@@ -228,6 +260,18 @@ class AIWorker(QThread):
                     except Exception:
                         pass
                 if getattr(process, "is_alive", lambda: False)():
+                    # Terminate grandchild subprocesses (e.g. orphaned FFmpeg) before terminating AI process
+                    pid = getattr(process, "pid", None)
+                    if pid:
+                        try:
+                            import psutil
+                            for child in reversed(psutil.Process(pid).children(recursive=True)):
+                                try:
+                                    child.terminate()
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
                     try:
                         process.terminate()
                     except Exception:
@@ -253,4 +297,3 @@ class AIWorker(QThread):
             self._process = None
             self._queue = None
             self._cancel_event = None
-            self._cancelled = False

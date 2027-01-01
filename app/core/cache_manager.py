@@ -64,9 +64,15 @@ def format_bytes_human(num_bytes: int) -> str:
     return f"{n / (1024.0 * 1024.0 * 1024.0):.2f} GB"
 
 
-def _collect_referenced_thumbnail_names(storage_root: Path) -> set[str]:
-    """Read library_cache.json & user_collections.json defensively to find live thumbnail filenames."""
+def _collect_referenced_thumbnail_names(storage_root: Path) -> tuple[set[str], bool]:
+    """Read library_cache.json & user_collections.json defensively to find live thumbnail filenames.
+
+    Returns ``(names, library_index_valid)`` where ``library_index_valid`` is True ONLY when
+    ``library_cache.json`` exists AND parsed as a valid JSON object — preventing a transient
+    read/parse error from wiping 100% of ``storage/thumbnails/``.
+    """
     names: set[str] = set()
+    library_index_valid = False
 
     def _add_val(val) -> None:
         if isinstance(val, str) and val.strip():
@@ -86,16 +92,26 @@ def _collect_referenced_thumbnail_names(storage_root: Path) -> set[str]:
             for it in obj:
                 _walk(it)
 
+    collections_file = storage_root / "user_collections.json"
+    collections_ok = not collections_file.is_file()
     for fname in ("library_cache.json", "user_collections.json"):
         p = storage_root / fname
         if not p.is_file():
             continue
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-            _walk(data)
+            if isinstance(data, dict):
+                _walk(data)
+                if fname == "library_cache.json":
+                    library_index_valid = True
+                elif fname == "user_collections.json":
+                    collections_ok = True
         except Exception:
-            pass
-    return names
+            if fname == "library_cache.json":
+                library_index_valid = False
+            elif fname == "user_collections.json":
+                collections_ok = False
+    return names, (library_index_valid and collections_ok)
 
 
 def _iter_regular_files(directory: Path):
@@ -125,19 +141,21 @@ def inspect_storage_cache(storage_root: Path) -> StorageCacheReport:
     if not root.is_dir():
         return StorageCacheReport()
 
-    referenced = _collect_referenced_thumbnail_names(root)
-    has_library_index = (root / "library_cache.json").is_file()
+    referenced, library_index_valid = _collect_referenced_thumbnail_names(root)
 
     thumb_total_b = 0
     thumb_total_n = 0
     thumb_orphan_b = 0
     thumb_orphan_n = 0
     for f in _iter_regular_files(root / "thumbnails"):
+        low_name = f.name.lower()
+        if low_name.startswith(".") or ".tmp." in low_name or low_name.endswith(".tmp"):
+            continue
         sz = _safe_size(f)
         thumb_total_b += sz
         thumb_total_n += 1
-        # Only mark thumbnails as orphan when library_cache.json exists (avoids false positives on fresh/unindexed storage)
-        if has_library_index and f.name.lower() not in referenced:
+        # Only mark thumbnails as orphan when library_cache.json & user_collections.json parsed cleanly
+        if library_index_valid and low_name not in referenced:
             thumb_orphan_b += sz
             thumb_orphan_n += 1
 
@@ -212,11 +230,13 @@ def cleanup_safe_cache(
         _unlink_file(legacy_db)
 
     # 3. Orphan thumbnails (or all thumbnails if explicitly requested)
-    referenced = _collect_referenced_thumbnail_names(root)
-    has_library_index = (root / "library_cache.json").is_file()
-    if include_all_thumbnails or has_library_index:
+    referenced, library_index_valid = _collect_referenced_thumbnail_names(root)
+    if include_all_thumbnails or library_index_valid:
         for f in list(_iter_regular_files(root / "thumbnails")):
-            if include_all_thumbnails or (f.name.lower() not in referenced):
+            low_name = f.name.lower()
+            if not include_all_thumbnails and (low_name.startswith(".") or ".tmp." in low_name or low_name.endswith(".tmp")):
+                continue
+            if include_all_thumbnails or (low_name not in referenced):
                 _unlink_file(f)
 
     return CacheCleanupResult(

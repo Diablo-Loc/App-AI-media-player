@@ -357,6 +357,8 @@ class DownloadPage(QWidget):
         for text_edit in [self.txt_links, self.txt_names]:
             # Đảm bảo TextEdit đang hiển thị dưới dạng văn bản có thể định dạng
             doc = text_edit.document()
+            if index < 0 or index >= doc.blockCount():
+                continue
             cursor = QTextCursor(doc)
             
             # Di chuyển đến dòng thứ 'index'
@@ -529,9 +531,15 @@ class DownloadPage(QWidget):
         self.btn_refresh_all.setEnabled(True)
         
     def stop_download(self):
-        if self.download_thread and self.download_thread.isRunning():
+        thr = getattr(self, "download_thread", None)
+        try:
+            running = bool(thr is not None and thr.isRunning())
+        except RuntimeError:
+            self.download_thread = None
+            running = False
+        if running:
             from ui.i18n import tr_pair
-            self.download_thread.stop() # Gọi lệnh dừng bên worker
+            thr.stop() # Gọi lệnh dừng bên worker
             self.lbl_status.setText(tr_pair("Đang hủy quá trình tải...", "Cancelling download..."))
             self.lbl_status.setStyleSheet("color: #E22134; font-size: 14px; font-weight: bold;")
             self.btn_stop.setEnabled(False) # Ấn 1 lần là khóa tránh spam

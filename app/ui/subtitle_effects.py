@@ -1,11 +1,26 @@
 """Optional painter-only lyric effects; cue data and window geometry stay owned."""
 import math
+import threading
 import time
 
-try:
-    import numpy as _np
-except Exception:
-    _np = None
+_np = None
+_np_loaded = False
+_np_lock = threading.Lock()
+
+
+def _get_np():
+    global _np, _np_loaded
+    if not _np_loaded:
+        with _np_lock:
+            if not _np_loaded:
+                try:
+                    import numpy as np_mod
+                    _np = np_mod
+                except Exception:
+                    _np = None
+                finally:
+                    _np_loaded = True
+    return _np
 
 from PySide6.QtCore import (
     QObject,
@@ -415,12 +430,13 @@ class SubtitleEffects(QObject):
         if not self.wants_audio_beat() or not self.label.isVisible() or audio_data is None:
             return
         try:
-            if _np is not None:
-                arr = _np.asarray(audio_data)
+            np_mod = _get_np()
+            if np_mod is not None:
+                arr = np_mod.asarray(audio_data)
                 if arr.size == 0:
                     return
                 sample = arr[::8] if arr.shape[0] > 16 else arr
-                energy = float(_np.mean(_np.abs(sample)))
+                energy = float(np_mod.mean(np_mod.abs(sample)))
             else:
                 energy = 0.0
         except Exception:
@@ -703,7 +719,10 @@ class SubtitleEffects(QObject):
                 self._native_raw = native_ms
                 self._scan_clock.restart()
             rate = max(0.1, float(self.player.playbackRate()))
-            est_ms = native_ms + min(90, self._scan_clock.elapsed()) * rate
+            # When bound to an authoritative high-resolution provider (AudioStreamEngine + perceptual lead),
+            # cap extra clock extrapolation to 25ms so effects don't double-lead vocals by 85-175ms.
+            max_extrap = 25 if callable(self._position_provider) else 90
+            est_ms = native_ms + min(max_extrap, self._scan_clock.elapsed()) * rate
             # Never snap backward on coarse Windows WMF/FFmpeg position ticks, and never end before native_ms reaches cue[2]
             if self._smooth_pts_ms is not None and abs(est_ms - self._smooth_pts_ms) < 250.0:
                 pts_ms = max(self._smooth_pts_ms, est_ms)

@@ -37,6 +37,13 @@ _AVRT_MOD = None
 _PORTAUDIO_REINIT_LOCK = threading.RLock()
 _LIVE_ENGINES_LOCK = threading.Lock()
 _LIVE_ENGINES: "weakref.WeakSet[AudioStreamEngine]" = weakref.WeakSet()
+_LIVE_PORTAUDIO_USERS: "weakref.WeakSet[object]" = weakref.WeakSet()
+
+
+def register_portaudio_user(user: object) -> None:
+    """Register an auxiliary PortAudio stream user (e.g. A/B audition) so Pa_Terminate never races it."""
+    with _LIVE_ENGINES_LOCK:
+        _LIVE_PORTAUDIO_USERS.add(user)
 
 
 def _enter_mmcss_pro_audio():
@@ -414,6 +421,7 @@ class AudioStreamEngine:
         self._track = 0
         self._preferred_device = ''
         self._last_exclusive_format: dict[tuple[str, str, int], tuple[int, str]] = {}
+        self._exclusive_failed_until: dict[tuple[str, str, int], float] = {}
         self._stream_error = ''
         with _LIVE_ENGINES_LOCK:
             _LIVE_ENGINES.add(self)
@@ -494,9 +502,13 @@ class AudioStreamEngine:
         with _PORTAUDIO_REINIT_LOCK:
             with _LIVE_ENGINES_LOCK:
                 engines = list(_LIVE_ENGINES)
+                aux_users = list(_LIVE_PORTAUDIO_USERS)
             others = [eng for eng in engines if eng is not self]
-            if not stop_others and any(eng._has_active_worker() for eng in others):
-                # Another engine (e.g. YouTube Online Hi-Fi) is actively pumping WASAPI PCM;
+            if not stop_others and (
+                any(eng._has_active_worker() for eng in others)
+                or any(getattr(u, 'has_active_thread', lambda: False)() for u in aux_users)
+            ):
+                # Another engine (e.g. YouTube Online Hi-Fi or A/B audition) is actively pumping WASAPI PCM;
                 # skip global PortAudio teardown so Pa_Terminate never races Pa_WriteStream.
                 return False
             self._stop_active_worker(release_exclusive=True)
@@ -509,9 +521,22 @@ class AudioStreamEngine:
                         with eng._lock:
                             if eng._playing and not eng._paused and not eng._stream_error:
                                 eng._stream_error = 'PortAudio device table refreshed'
+            for user in aux_users:
+                if getattr(user, 'has_active_thread', lambda: False)():
+                    try:
+                        user.stop()
+                    except Exception:
+                        pass
             for eng in engines:
                 with eng._lock:
                     eng._last_exclusive_format.clear()
+                    eng._exclusive_failed_until.clear()
+            # Never call Pa_Terminate() while any engine or auxiliary user still has a live writer thread
+            # potentially executing Pa_WriteStream / Pa_CloseStream (prevents C++ crash).
+            if any(eng._has_active_worker() for eng in engines) or any(
+                getattr(u, 'has_active_thread', lambda: False)() for u in aux_users
+            ):
+                return False
             try:
                 term = getattr(sd, '_terminate', None)
                 init = getattr(sd, '_initialize', None)
@@ -532,6 +557,7 @@ class AudioStreamEngine:
         self._stop_active_worker(release_exclusive=True)
         with self._lock:
             self._last_exclusive_format.clear()
+            self._exclusive_failed_until.clear()
         try:
             import sounddevice as sd
             self._reinit_portaudio_global(sd, stop_others=False)
@@ -581,29 +607,36 @@ class AudioStreamEngine:
         source_sr = int((source_info or {}).get('sample_rate') or dev_sr)
 
         if profile.output_mode == 'exclusive':
-            with self._lock:
-                should_notify = self._on_before_exclusive is not None and not self._exclusive_held
-                if should_notify:
-                    self._exclusive_held = True
-            if should_notify:
-                try:
-                    self._on_before_exclusive()
-                except Exception:
-                    pass
-
             rates = preferred_exclusive_rates(source_sr, dev_sr, profile.upsample)
             sr_family = 44100 if (source_sr > 0 and source_sr % 44100 == 0) else 48000
             fmt_cache_key = (dev_name.lower(), str(profile.upsample), sr_family)
+            now_mono = time.monotonic()
             with self._lock:
                 cached_fmt = self._last_exclusive_format.get(fmt_cache_key)
-            attempts: list[tuple[int, str]] = []
-            if cached_fmt is not None and cached_fmt[0] in rates:
-                attempts.append(cached_fmt)
-            for sr in rates:
-                for dtype in ('int32', 'int24', 'float32', 'int16'):
-                    pair = (sr, dtype)
-                    if pair != cached_fmt:
-                        attempts.append(pair)
+                failed_until = float(self._exclusive_failed_until.get(fmt_cache_key, 0.0))
+            if cached_fmt is None and now_mono < failed_until:
+                attempts = []
+            else:
+                attempts: list[tuple[int, str]] = []
+                if cached_fmt is not None and cached_fmt[0] in rates:
+                    attempts.append(cached_fmt)
+                for sr in rates:
+                    for dtype in ('int32', 'int24', 'float32', 'int16'):
+                        pair = (sr, dtype)
+                        if pair != cached_fmt:
+                            attempts.append(pair)
+
+            if attempts:
+                with self._lock:
+                    should_notify = self._on_before_exclusive is not None and not self._exclusive_held
+                    if should_notify:
+                        self._exclusive_held = True
+                if should_notify:
+                    try:
+                        self._on_before_exclusive()
+                    except Exception:
+                        pass
+
             for sr, dtype in attempts:
                 stream = None
                 try:
@@ -619,6 +652,7 @@ class AudioStreamEngine:
                     )
                     with self._lock:
                         self._last_exclusive_format[fmt_cache_key] = (sr, dtype)
+                        self._exclusive_failed_until.pop(fmt_cache_key, None)
                     return stream, dev_name, sr, dtype, 'exclusive', pin_missing_note
                 except Exception:
                     if stream is not None:
@@ -628,6 +662,9 @@ class AudioStreamEngine:
                             pass
 
             with self._lock:
+                if attempts:
+                    self._last_exclusive_format.pop(fmt_cache_key, None)
+                    self._exclusive_failed_until[fmt_cache_key] = time.monotonic() + 30.0
                 release_excl = self._exclusive_held
                 self._exclusive_held = False
             if release_excl and self._on_after_exclusive is not None:
@@ -708,8 +745,18 @@ class AudioStreamEngine:
     ) -> subprocess.Popen:
         ffmpeg = find_tool('ffmpeg')
         cmd = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '2']
+        # Unindexed VBR formats (MP3/OGG/Opus/AAC) drift 0.2-1.5s under +fastseek; use accurate demuxer seek there.
+        src_str = str(source_path)
+        if '://' in src_str:
+            from urllib.parse import urlsplit
+            path_part = urlsplit(src_str).path
+        else:
+            path_part = src_str
+        ext = os.path.splitext(path_part)[1].lower()
+        fastseek_unsafe = ext in ('.mp3', '.ogg', '.opus', '.aac', '.adts')
         if start_ms > 20:
-            cmd.extend(['-fflags', '+fastseek+discardcorrupt', '-ss', f'{start_ms / 1000.0:.3f}'])
+            fflags = '+discardcorrupt' if fastseek_unsafe else '+fastseek+discardcorrupt'
+            cmd.extend(['-fflags', fflags, '-ss', f'{start_ms / 1000.0:.3f}'])
         else:
             cmd.extend(['-fflags', '+discardcorrupt'])
         cmd.extend([
@@ -802,6 +849,7 @@ class AudioStreamEngine:
         i16_scratch = np.empty((chunk_frames, 2), dtype='<i2') if out_dtype == 'int16' else None
 
         started = False
+        eof_at_seek = False
         writer_failed = False
         writer_err = ''
         mmcss_handle = _enter_mmcss_pro_audio()
@@ -831,6 +879,11 @@ class AudioStreamEngine:
                         rc = proc.wait(timeout=0.35)
                     except Exception:
                         rc = None
+                # Seeking past/near the very tail of a local file exits FFmpeg cleanly with rc=0 & 0 bytes.
+                # Treat this as a clean natural EOF instead of falsely falling back from WASAPI to Qt native!
+                if rc == 0 and is_local_seek:
+                    eof_at_seek = True
+                    return
                 writer_failed = True
                 writer_err = f'FFmpeg produced 0 audio bytes (rc={rc})'
                 logger.warning('AudioStreamEngine prebuffer empty (%s) — marking for auto-recovery', writer_err)
@@ -939,13 +992,22 @@ class AudioStreamEngine:
                         self._stream_error = writer_err
             # Smooth zero-crossing cosine release ONLY on natural EOF (skip blocking writes on seek/stop cancel).
             natural_eof = bool(
-                started and not writer_failed and not cancel_event.is_set() and op_id == self._op_id
+                (started or eof_at_seek) and not writer_failed and not cancel_event.is_set() and op_id == self._op_id
             )
-            if natural_eof and float(np.max(np.abs(last_frame))) > 1e-5:
+            if started and natural_eof and float(np.max(np.abs(last_frame))) > 1e-5:
                 try:
                     tail = build_release_tail(last_frame, max(8, int(0.006 * out_sr)))
                     raw_tail = quantize_pcm(tail, out_dtype, rng=None, dither_offset=dither_offset)
                     stream.write(raw_tail)
+                except Exception:
+                    pass
+            with self._lock:
+                is_shared_mode = (self._actual_mode != 'exclusive')
+            # Snapshot Windows Mixer OUTSIDE stream_lock and ONLY on natural EOF / non-exclusive close
+            if natural_eof and is_shared_mode:
+                try:
+                    from core.win_mixer_memory import notify_win_mixer_stream_closing
+                    notify_win_mixer_stream_closing()
                 except Exception:
                     pass
             def _close_stream_once():
@@ -954,12 +1016,7 @@ class AudioStreamEngine:
                         return
                     stream_closed[0] = True
                 try:
-                    from core.win_mixer_memory import notify_win_mixer_stream_closing
-                    notify_win_mixer_stream_closing()
-                except Exception:
-                    pass
-                try:
-                    if natural_eof:
+                    if natural_eof and started:
                         stream.stop()
                     else:
                         stream.abort()
@@ -1012,6 +1069,7 @@ class AudioStreamEngine:
             stream_lock = self._active_stream_lock
             stream_closed = self._active_stream_closed
             thread = self._writer_thread
+            is_shared_mode = (self._actual_mode != 'exclusive')
             release_excl = bool(release_exclusive and self._exclusive_held)
             if release_excl:
                 self._exclusive_held = False
@@ -1019,7 +1077,15 @@ class AudioStreamEngine:
             self._active_stream = None
             self._active_stream_lock = None
             self._active_stream_closed = None
-            self._writer_thread = None
+            # Keep self._writer_thread visible to _has_active_worker() until join() confirms exit
+            # so _reinit_portaudio_global() never calls Pa_Terminate() while Pa_WriteStream runs.
+
+        if release_exclusive and is_shared_mode and stream is not None:
+            try:
+                from core.win_mixer_memory import notify_win_mixer_stream_closing
+                notify_win_mixer_stream_closing()
+            except Exception:
+                pass
 
         if cancel_ev is not None:
             cancel_ev.set()
@@ -1049,17 +1115,16 @@ class AudioStreamEngine:
                     except Exception:
                         pass
                 thread.join(timeout=0.28)
+            if not thread.is_alive():
+                with self._lock:
+                    if self._writer_thread is thread:
+                        self._writer_thread = None
         elif stream is not None:
             def _close_now():
                 if stream_closed is not None:
                     if stream_closed[0]:
                         return
                     stream_closed[0] = True
-                try:
-                    from core.win_mixer_memory import notify_win_mixer_stream_closing
-                    notify_win_mixer_stream_closing()
-                except Exception:
-                    pass
                 try:
                     stream.abort()
                 except Exception:
@@ -1074,6 +1139,13 @@ class AudioStreamEngine:
                     _close_now()
             else:
                 _close_now()
+            with self._lock:
+                if self._writer_thread is thread:
+                    self._writer_thread = None
+        else:
+            with self._lock:
+                if self._writer_thread is thread:
+                    self._writer_thread = None
 
         if release_excl and self._on_after_exclusive is not None:
             try:

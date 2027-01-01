@@ -2,7 +2,7 @@
 import json
 import os
 from pathlib import Path
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -17,20 +17,34 @@ from download_core.studio_download_engine import (
     StudioDownloadWorker,
     StudioTitleWorker,
     audio_advice_text,
+    clean_download_url,
+    format_download_error,
     normalize_cookies_browser,
     normalize_quality_choice,
 )
+from download_core.utils import sanitize_folder_name
 from paths import project_root
 from ui.i18n import get_language, normalize_language, tr_pair, translate_widget_tree
 from ui.icons import ACCENT, button_icon
 
 _COOKIE_CHOICES = (
     ("Tắt (Mặc định)", "Off (Default)", ""),
+    ("Két Cookie BoTube (Khuyên dùng)", "BoTube Cookie Vault (Recommended)", "vault"),
     ("Microsoft Edge", "Microsoft Edge", "edge"),
     ("Google Chrome", "Google Chrome", "chrome"),
     ("Brave", "Brave", "brave"),
     ("Firefox", "Firefox", "firefox"),
 )
+
+
+def _is_worker_running(worker) -> bool:
+    """Safely check QThread.isRunning() even if WorkerOwner already deleted the C++ object."""
+    if worker is None:
+        return False
+    try:
+        return bool(worker.isRunning())
+    except RuntimeError:
+        return False
 
 
 class DownloadStudioView(QObject):
@@ -40,6 +54,10 @@ class DownloadStudioView(QObject):
         super().__init__(page)
         self.page = page
         self._row_results: dict[int, bool] = {}
+        self._row_errors: dict[int, str] = {}
+        self._pending_external_queue: list[tuple[str, str]] = []
+        self._last_status_kind: str | None = None
+        self._stop_requested: bool = False
         self._build_polish()
         self._enhance_setting_menu()
         self._wire_signals()
@@ -223,6 +241,9 @@ class DownloadStudioView(QObject):
         return super().eventFilter(obj, event)
 
     def _set_status_style(self, kind: str = "ok"):
+        if self._last_status_kind == kind:
+            return
+        self._last_status_kind = kind
         color = {"ok": "#77E0BE", "err": "#F28B94", "info": "#7BCBFF", "warn": "#F2C96B"}.get(kind, "#77E0BE")
         self.page.lbl_status.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
 
@@ -259,10 +280,19 @@ class DownloadStudioView(QObject):
             "No root folder set! Please open a media folder or enable a custom save folder.",
         )
 
+    def _is_busy(self) -> bool:
+        return _is_worker_running(getattr(self.page, "download_thread", None)) or _is_worker_running(
+            getattr(self.page, "title_thread", None)
+        )
+
+    def _clear_worker_ref(self, attr_name: str, worker) -> None:
+        if getattr(self.page, attr_name, None) is worker:
+            setattr(self.page, attr_name, None)
+        if self._pending_external_queue and not self._is_busy():
+            self._flush_pending_external_queue()
+
     def _update_target_hint_status(self):
-        if (getattr(self.page, "download_thread", None) and self.page.download_thread.isRunning()) or (
-            getattr(self.page, "title_thread", None) and self.page.title_thread.isRunning()
-        ):
+        if self._is_busy():
             return
         if self.page.btn_toggle_path.isChecked():
             txt = self.page.combo_path.currentText().strip()
@@ -381,9 +411,71 @@ class DownloadStudioView(QObject):
 
     def _on_cleared(self):
         self._row_results.clear()
+        self._row_errors.clear()
+        self._pending_external_queue.clear()
         for editor in (self.page.txt_links, self.page.txt_names):
             editor.setCurrentCharFormat(QTextCharFormat())
+        self.page.lbl_status.setToolTip("")
+        self._last_status_kind = None
         self._set_status_style("ok")
+
+    def enqueue_external_item(self, url: str, title: str) -> tuple[bool, str, bool]:
+        """Safely hand off a URL + sanitized title from YouTube Online without clobbering active runs.
+
+        Returns ``(added_or_queued, safe_title, deferred_while_busy)``.
+        """
+        clean_url = clean_download_url(url)
+        if not clean_url:
+            return False, "", False
+        raw_title = " ".join(str(title or "").splitlines()).strip()
+        safe_title = sanitize_folder_name(raw_title) if raw_title else ""
+
+        if self._is_busy():
+            if not any(u == clean_url for u, _ in self._pending_external_queue):
+                self._pending_external_queue.append((clean_url, safe_title))
+            return True, safe_title or clean_url, True
+
+        page = self.page
+        cur_links = [clean_download_url(l) for l in page.txt_links.toPlainText().splitlines() if l.strip()]
+        # Prevent accidental double-click duplicate on the same last queued link
+        if cur_links and cur_links[-1] == clean_url:
+            return False, safe_title or clean_url, False
+
+        raw_name_lines = [n.strip() for n in page.txt_names.toPlainText().splitlines()]
+        while raw_name_lines and not raw_name_lines[-1]:
+            raw_name_lines.pop()
+
+        # Align existing name rows 1-to-1 with cur_links (blank lines use per-row auto-title)
+        if cur_links and len(raw_name_lines) < len(cur_links):
+            raw_name_lines.extend([""] * (len(cur_links) - len(raw_name_lines)))
+
+        cur_links.append(clean_url)
+        if safe_title or raw_name_lines:
+            raw_name_lines.append(safe_title)
+
+        page.txt_links.setPlainText("\n".join(cur_links))
+        page.txt_names.setPlainText("\n".join(raw_name_lines))
+        return True, safe_title or clean_url, False
+
+    def _flush_pending_external_queue(self) -> None:
+        if not self._pending_external_queue or self._is_busy():
+            return
+        queued = list(self._pending_external_queue)
+        self._pending_external_queue.clear()
+        page = self.page
+        links = [u for u, _ in queued]
+        names = [t for _, t in queued]
+        self._row_results.clear()
+        self._row_errors.clear()
+        page.txt_links.setPlainText("\n".join(links))
+        page.txt_names.setPlainText("\n".join(names) if any(names) else "")
+        self._set_status_style("ok")
+        page.lbl_status.setText(
+            tr_pair(
+                f"📥 Đã nạp {len(queued)} mục đang chờ từ YouTube — bấm Bắt đầu để tải.",
+                f"📥 Loaded {len(queued)} queued item(s) from YouTube — click Start to download.",
+            )
+        )
 
     def _set_running_ui(self, running: bool, *, label: str | None = None):
         page = self.page
@@ -401,7 +493,9 @@ class DownloadStudioView(QObject):
 
     def get_video_names(self):
         page = self.page
-        links = [l.strip() for l in page.txt_links.toPlainText().splitlines() if l.strip()]
+        if self._is_busy():
+            return
+        links = [clean_download_url(l) for l in page.txt_links.toPlainText().splitlines() if clean_download_url(l)]
         if not links:
             self._set_status_style("err")
             page.lbl_status.setText(
@@ -412,6 +506,9 @@ class DownloadStudioView(QObject):
             )
             return
         self._row_results.clear()
+        self._row_errors.clear()
+        self._stop_requested = False
+        page.lbl_status.setToolTip("")
         for editor in (page.txt_links, page.txt_names):
             editor.setCurrentCharFormat(QTextCharFormat())
         self._clear_editor_highlights()
@@ -422,6 +519,7 @@ class DownloadStudioView(QObject):
         worker = StudioTitleWorker(links, cookies_browser=cookies)
         page.title_thread = worker
         page._worker_owner.own(worker)
+        worker.finished.connect(lambda w=worker: self._clear_worker_ref("title_thread", w))
         worker.row_title_signal.connect(self._on_row_title_fetched)
         worker.status_signal.connect(page.update_status)
         worker.log_signal.connect(self._on_live_log)
@@ -429,9 +527,16 @@ class DownloadStudioView(QObject):
         worker.start()
 
     def _on_live_log(self, text: str):
-        self.page.parse_live_log(text)
         if "[download]" in text and "%" in text:
+            clean_text = text.replace("[download]", tr_pair("⏬ Tốc độ:", "⏬ Speed:")).strip()
             self._set_status_style("info")
+            self.page.lbl_status.setText(clean_text)
+            return
+        if "Đang cập nhật" in text or "Cập nhật" in text:
+            self._set_status_style("warn")
+            self.page.lbl_status.setText(text)
+            return
+        self.page.parse_live_log(text)
 
     def _on_titles_finished(self, ok_count: int, total: int):
         self._set_running_ui(False)
@@ -445,10 +550,14 @@ class DownloadStudioView(QObject):
 
     def _clear_editor_highlights(self):
         for editor in (self.page.txt_links, self.page.txt_names):
-            doc = editor.document()
-            cursor = QTextCursor(doc)
-            cursor.select(QTextCursor.SelectionType.Document)
-            cursor.setCharFormat(QTextCharFormat())
+            blocker = QSignalBlocker(editor)
+            try:
+                doc = editor.document()
+                cursor = QTextCursor(doc)
+                cursor.select(QTextCursor.SelectionType.Document)
+                cursor.setCharFormat(QTextCharFormat())
+            finally:
+                del blocker
 
     def _reapply_all_highlights(self):
         for idx, ok in list(self._row_results.items()):
@@ -458,33 +567,50 @@ class DownloadStudioView(QObject):
         self._row_results[index] = bool(success)
         self._highlight_row(index, success)
 
+    def _record_row_error(self, index: int, raw_err: str):
+        if raw_err:
+            self._row_errors[index] = str(raw_err).strip()
+
     def _set_row_title_at(self, row_index: int, title: str):
         lines = self.page.txt_names.toPlainText().splitlines()
         while len(lines) <= row_index:
             lines.append("")
         lines[row_index] = title
-        self.page.txt_names.setPlainText("\n".join(lines))
+        blocker = QSignalBlocker(self.page.txt_names)
+        try:
+            self.page.txt_names.setPlainText("\n".join(lines))
+        finally:
+            del blocker
         self._reapply_all_highlights()
 
     def _highlight_row(self, index: int, success: bool):
         color = "#77E0BE" if success else "#F28B94"
         for editor in (self.page.txt_links, self.page.txt_names):
             doc = editor.document()
-            if index >= doc.blockCount():
+            if index < 0 or index >= doc.blockCount():
                 continue
-            cursor = QTextCursor(doc)
-            cursor.movePosition(QTextCursor.MoveOperation.Start)
-            for _ in range(index):
-                cursor.movePosition(QTextCursor.MoveOperation.NextBlock)
-            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
-            fmt = cursor.charFormat()
-            fmt.setForeground(QColor(color))
-            cursor.setCharFormat(fmt)
+            block = doc.findBlockByNumber(index)
+            if not block.isValid():
+                continue
+            blocker = QSignalBlocker(editor)
+            try:
+                cursor = QTextCursor(block)
+                cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+                fmt = cursor.charFormat()
+                fmt.setForeground(QColor(color))
+                cursor.setCharFormat(fmt)
+            finally:
+                del blocker
 
     def start_download(self):
         page = self.page
-        links = [l.strip() for l in page.txt_links.toPlainText().splitlines() if l.strip()]
+        if self._is_busy():
+            return
+        links = [clean_download_url(l) for l in page.txt_links.toPlainText().splitlines() if clean_download_url(l)]
         raw_names = [n.strip() for n in page.txt_names.toPlainText().splitlines()]
+        # Trim accidental trailing empty lines so extra Enter presses never cause false count mismatch!
+        while raw_names and not raw_names[-1]:
+            raw_names.pop()
         has_any_name = any(raw_names)
 
         if not links:
@@ -496,15 +622,18 @@ class DownloadStudioView(QObject):
                 )
             )
             return
-        if has_any_name and len(raw_names) != len(links):
+        if has_any_name and len(raw_names) > len(links):
             self._set_status_style("err")
             page.lbl_status.setText(
                 tr_pair(
-                    f"Lỗi: Số link ({len(links)}) và số dòng Tên ({len(raw_names)}) không khớp! (Để trống Tên nếu muốn tự lấy tiêu đề)",
-                    f"Error: Link count ({len(links)}) and Title line count ({len(raw_names)}) do not match! (Leave Titles empty to auto-fetch)",
+                    f"Lỗi: Số dòng Tên ({len(raw_names)}) nhiều hơn số link ({len(links)})! (Để trống Tên nếu muốn tự lấy tiêu đề)",
+                    f"Error: Title line count ({len(raw_names)}) exceeds link count ({len(links)})! (Leave Titles empty to auto-fetch)",
                 )
             )
             return
+        if has_any_name and len(raw_names) < len(links):
+            # Missing trailing title lines fall back gracefully to per-row auto-title
+            raw_names.extend([""] * (len(links) - len(raw_names)))
 
         save_path, display = self._resolve_save_path()
         if not save_path:
@@ -522,6 +651,9 @@ class DownloadStudioView(QObject):
                 return
 
         self._row_results.clear()
+        self._row_errors.clear()
+        self._stop_requested = False
+        page.lbl_status.setToolTip("")
         self._clear_editor_highlights()
         page.current_save_path = save_path
         page.progress_bar.setMaximum(len(links))
@@ -548,9 +680,11 @@ class DownloadStudioView(QObject):
         )
         page.download_thread = worker
         page._worker_owner.own(worker)
+        worker.finished.connect(lambda w=worker: self._clear_worker_ref("download_thread", w))
         worker.progress_signal.connect(lambda ok_c, total: page.progress_bar.setValue(ok_c))
         worker.fail_signal.connect(lambda err_c, total: page.fail_bar.setValue(err_c))
         worker.row_result_signal.connect(self._record_and_highlight_row)
+        worker.row_error_signal.connect(self._record_row_error)
         worker.resolved_title_signal.connect(self._set_row_title_at)
         worker.status_signal.connect(page.update_status)
         worker.log_signal.connect(self._on_live_log)
@@ -560,16 +694,44 @@ class DownloadStudioView(QObject):
 
     def _on_download_finished(self, success_count: int):
         page = self.page
+        was_stopped = self._stop_requested
+        self._stop_requested = False
         self._set_running_ui(False)
+        fail_count = sum(1 for ok in self._row_results.values() if not ok)
+        first_err = next(iter(self._row_errors.values()), "")
+        if self._row_errors:
+            tip_lines = [f"#{i + 1}: {err}" for i, err in sorted(self._row_errors.items())]
+            page.lbl_status.setToolTip("\n".join(tip_lines))
+        else:
+            page.lbl_status.setToolTip("")
+
         if success_count > 0:
             page.btn_refresh_all.setEnabled(True)
-            self._set_status_style("ok")
-            page.lbl_status.setText(
-                tr_pair(
-                    f"🎉 Hoàn tất! Tải thành công {success_count} tệp.",
-                    f"🎉 Done! Successfully downloaded {success_count} file(s).",
+            if was_stopped:
+                self._set_status_style("warn")
+                page.lbl_status.setText(
+                    tr_pair(
+                        f"⏹️ Đã dừng tải (đã hoàn thành {success_count} tệp).",
+                        f"⏹️ Download stopped ({success_count} file(s) completed).",
+                    )
                 )
-            )
+            elif fail_count > 0:
+                self._set_status_style("warn")
+                err_hint = format_download_error(first_err) if first_err else tr_pair("Xem nhật ký chi tiết", "See log details")
+                page.lbl_status.setText(
+                    tr_pair(
+                        f"⚠️ Tải xong {success_count} tệp, lỗi {fail_count} mục ({err_hint})",
+                        f"⚠️ Downloaded {success_count} file(s), {fail_count} failed ({err_hint})",
+                    )
+                )
+            else:
+                self._set_status_style("ok")
+                page.lbl_status.setText(
+                    tr_pair(
+                        f"🎉 Hoàn tất! Tải thành công {success_count} tệp.",
+                        f"🎉 Done! Successfully downloaded {success_count} file(s).",
+                    )
+                )
             if self.auto_refresh_cb.isChecked():
                 page.manual_refresh_signal.emit()
                 page.btn_refresh_all.setEnabled(False)
@@ -578,22 +740,33 @@ class DownloadStudioView(QObject):
         else:
             self._set_main_refresh_paused(False)
             self._set_status_style("warn")
-            page.lbl_status.setText(
-                tr_pair(
-                    "⚠️ Chưa tải được tệp nào. Kiểm tra link hoặc bật Cookie trong ⚙️.",
-                    "⚠️ No files downloaded. Check the links or enable Cookies in ⚙️.",
+            if was_stopped:
+                page.lbl_status.setText(tr_pair("⏹️ Đã dừng tải xuống.", "⏹️ Download stopped."))
+            elif first_err:
+                page.lbl_status.setText(f"⚠️ {format_download_error(first_err)}")
+            else:
+                page.lbl_status.setText(
+                    tr_pair(
+                        "⚠️ Chưa tải được tệp nào. Kiểm tra link hoặc bật Két Cookie trong ⚙️.",
+                        "⚠️ No files downloaded. Check the links or enable Cookie Vault in ⚙️.",
+                    )
                 )
-            )
+        if self._pending_external_queue:
+            QTimer.singleShot(0, self._flush_pending_external_queue)
 
     def stop_download(self):
         page = self.page
         stopped = False
         for attr in ("download_thread", "title_thread"):
             thr = getattr(page, attr, None)
-            if thr is not None and thr.isRunning():
-                thr.stop()
-                stopped = True
+            if _is_worker_running(thr):
+                try:
+                    thr.stop()
+                    stopped = True
+                except RuntimeError:
+                    setattr(page, attr, None)
         if stopped:
+            self._stop_requested = True
             self._set_status_style("err")
             page.lbl_status.setText(tr_pair("⏹️ Đang dừng tác vụ...", "⏹️ Stopping task..."))
             page.btn_stop.setEnabled(False)

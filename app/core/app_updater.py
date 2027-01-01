@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 from typing import Callable
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 import urllib.error
 import urllib.request
 
@@ -45,8 +45,10 @@ _USER_AGENT = f'{APP_NAME}-Updater/{APP_VERSION}'
 _UPDATE_TEMP_DIR_NAME = 'BoTube_Update'
 _STALE_INSTALLER_TTL_SEC = 7 * 86400
 _MIN_INSTALLER_BYTES = 64 * 1024  # Guards against truncated/HTML error pages
+_MAX_INSTALLER_BYTES = 1024 * 1024 * 1024  # 1 GB hard safety cap against runaway streams
 _RE_VERSION_CORE = re.compile(r'^[vV]?(\d+(?:\.\d+)*)(?:[-._+]?([0-9A-Za-z.-]+))?$')
 _RE_SHA256_HEX = re.compile(r'^[0-9a-fA-F]{64}$')
+_STDLIB_URLOPEN = urllib.request.urlopen
 
 
 @dataclass(frozen=True)
@@ -209,22 +211,47 @@ def parse_github_release(payload: dict, *, include_prerelease: bool = False) -> 
 def parse_sha256_from_checksum_text(text: str, asset_name: str) -> str:
     """Parse standard `<64-hex>  <filename>` or single-hash checksum file text."""
     target = Path(asset_name).name.lower() if asset_name else ''
-    fallback_hash = ''
+    bare_hash = ''
+    first_named_hash = ''
     for line in str(text or '').splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith('#'):
             continue
         parts = stripped.split()
         if len(parts) == 1 and _RE_SHA256_HEX.match(parts[0]):
-            fallback_hash = parts[0].lower()
+            if not bare_hash:
+                bare_hash = parts[0].lower()
             continue
         if len(parts) >= 2 and _RE_SHA256_HEX.match(parts[0]):
             fname = parts[-1].lstrip('*').strip()
             if target and Path(fname).name.lower() == target:
                 return parts[0].lower()
-            if not fallback_hash:
-                fallback_hash = parts[0].lower()
-    return fallback_hash
+            if not first_named_hash:
+                first_named_hash = parts[0].lower()
+    if bare_hash:
+        return bare_hash
+    return '' if target else first_named_hash
+
+
+class _AllowlistedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every HTTP redirect hop against the GitHub HTTPS allowlist before following."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urljoin(req.full_url, str(newurl or ''))
+        if not is_allowed_https_url(target):
+            raise RuntimeError('Redirected to an untrusted host outside GitHub.')
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _open_allowlisted_request(req: urllib.request.Request, *, timeout: float, context):
+    # Preserve mockability for tests patching core.app_updater.urllib.request.urlopen
+    if urllib.request.urlopen is not _STDLIB_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout, context=context)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=context),
+        _AllowlistedRedirectHandler(),
+    )
+    return opener.open(req, timeout=timeout)
 
 
 def _make_request(url: str, *, accept: str = '*/*') -> urllib.request.Request:
@@ -250,7 +277,7 @@ def fetch_latest_release(
     ctx = ssl.create_default_context()
     req = _make_request(api_url, accept='application/vnd.github+json')
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with _open_allowlisted_request(req, timeout=timeout, context=ctx) as resp:
             raw = resp.read(2 * 1024 * 1024)
             payload = json.loads(raw.decode('utf-8', errors='replace'))
     except urllib.error.HTTPError as err:
@@ -264,7 +291,7 @@ def fetch_latest_release(
     if info and not info.sha256 and info.checksum_url and info.asset_name:
         try:
             c_req = _make_request(info.checksum_url, accept='text/plain')
-            with urllib.request.urlopen(c_req, timeout=min(6.0, timeout), context=ctx) as c_resp:
+            with _open_allowlisted_request(c_req, timeout=min(6.0, timeout), context=ctx) as c_resp:
                 c_txt = c_resp.read(256 * 1024).decode('utf-8', errors='replace')
             parsed_hash = parse_sha256_from_checksum_text(c_txt, info.asset_name)
             if parsed_hash:
@@ -389,7 +416,7 @@ def download_installer_atomic(
     first_two = b''
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with _open_allowlisted_request(req, timeout=timeout, context=ctx) as resp:
             final_url = resp.geturl()
             if final_url and not is_allowed_https_url(final_url):
                 raise RuntimeError('Redirected to an untrusted host outside GitHub.')
@@ -397,6 +424,8 @@ def download_installer_atomic(
                 hdr_len = int(resp.headers.get('Content-Length') or 0)
             except (TypeError, ValueError):
                 hdr_len = 0
+            if hdr_len > _MAX_INSTALLER_BYTES:
+                raise RuntimeError('Installer download exceeded maximum allowed size.')
             total = hdr_len or int(release.asset_size or 0)
 
             with open(part_path, 'wb') as out:
@@ -408,9 +437,11 @@ def download_installer_atomic(
                         break
                     if len(first_two) < 2:
                         first_two += chunk[: 2 - len(first_two)]
+                    downloaded += len(chunk)
+                    if downloaded > _MAX_INSTALLER_BYTES:
+                        raise RuntimeError('Installer download exceeded maximum allowed size.')
                     out.write(chunk)
                     hasher.update(chunk)
-                    downloaded += len(chunk)
 
                     now = time.monotonic()
                     if progress_cb and (now - last_emit >= 0.08 or (total > 0 and downloaded >= total)):

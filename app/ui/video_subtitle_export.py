@@ -480,49 +480,52 @@ class ExportPreviewWidget(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.fillRect(self.rect(), QColor('#090D13'))
-        canvas = self._canvas_rect()
-        if canvas.isEmpty():
-            return
-        painter.setPen(QPen(QColor(BORDER), 1))
-        painter.setBrush(QColor('#070A0F'))
-        painter.drawRoundedRect(canvas.adjusted(-1, -1, 1, 1), 10, 10)
-        painter.save()
-        painter.setClipRect(canvas)
-        self._draw_source(painter, canvas)
-        dpr = max(1.0, float(self.devicePixelRatioF()))
-        render_key = (canvas.width(), canvas.height(), round(dpr, 3))
-        if self._last_render_key != render_key:
-            self._last_render_key = render_key
-            self._rebuild_overlay(canvas, dpr)
-        if not self._overlay_image.isNull():
-            painter.drawImage(
-                QPointF(float(canvas.x()), float(canvas.y())+self._overlay_y),
-                self._overlay_image,
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.fillRect(self.rect(), QColor('#090D13'))
+            canvas = self._canvas_rect()
+            if canvas.isEmpty():
+                return
+            painter.setPen(QPen(QColor(BORDER), 1))
+            painter.setBrush(QColor('#070A0F'))
+            painter.drawRoundedRect(canvas.adjusted(-1, -1, 1, 1), 10, 10)
+            painter.save()
+            painter.setClipRect(canvas)
+            self._draw_source(painter, canvas)
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            render_key = (canvas.width(), canvas.height(), round(dpr, 3))
+            if self._last_render_key != render_key:
+                self._last_render_key = render_key
+                self._rebuild_overlay(canvas, dpr)
+            if not self._overlay_image.isNull():
+                painter.drawImage(
+                    QPointF(float(canvas.x()), float(canvas.y())+self._overlay_y),
+                    self._overlay_image,
+                )
+            painter.restore()
+
+            if self.settings_value.safe_subtitles:
+                hx = round(canvas.width()*self.settings_value.safe_horizontal_percent/100)
+                hy = round(canvas.height()*self.settings_value.safe_vertical_percent/100)
+                safe = canvas.adjusted(hx, hy, -hx, -hy)
+                pen = QPen(QColor(ACCENT))
+                pen.setStyle(Qt.PenStyle.DashLine)
+                pen.setWidth(1)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(safe)
+
+            from ui.i18n import translate_text
+            painter.setPen(QColor(TEXT))
+            painter.drawText(
+                QRect(canvas.x(), canvas.bottom()+7, canvas.width(), 18),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                translate_text('PREVIEW KHUNG XUẤT'),
             )
-        painter.restore()
-
-        if self.settings_value.safe_subtitles:
-            hx = round(canvas.width()*self.settings_value.safe_horizontal_percent/100)
-            hy = round(canvas.height()*self.settings_value.safe_vertical_percent/100)
-            safe = canvas.adjusted(hx, hy, -hx, -hy)
-            pen = QPen(QColor(ACCENT))
-            pen.setStyle(Qt.PenStyle.DashLine)
-            pen.setWidth(1)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(safe)
-
-        from ui.i18n import translate_text
-        painter.setPen(QColor(TEXT))
-        painter.drawText(
-            QRect(canvas.x(), canvas.bottom()+7, canvas.width(), 18),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            translate_text('PREVIEW KHUNG XUẤT'),
-        )
+        finally:
+            painter.end()
 
 
 class VideoExportSettingsDialog(QDialog):
@@ -944,7 +947,7 @@ class VideoExportSettingsDialog(QDialog):
         self._start_high_quality_preview()
 
     def _start_high_quality_preview(self):
-        if self.snapshot is None or not self.snapshot.source:
+        if self.snapshot is None or not self.snapshot.source or not self.snapshot.cues:
             return
         source = Path(self.snapshot.source)
         if not source.is_file():
@@ -1081,7 +1084,10 @@ class VideoExportSettingsDialog(QDialog):
         self._refresh_preview()
 
     def _estimated_canvas(self, settings: ExportSettings) -> tuple[int, int]:
-        source_img = getattr(getattr(self, 'preview', None), '_source_image', None)
+        preview = getattr(self, 'preview', None)
+        source_img = getattr(preview, 'source_image', None)
+        if source_img is None:
+            source_img = getattr(preview, '_source_image', None)
         if source_img is not None and not source_img.isNull():
             probe = {'width': source_img.width(), 'height': source_img.height()}
         else:
@@ -1526,11 +1532,19 @@ class _RenderLabel(QObject):
         self.sweep_row_groups = ()
         self.phonetic_top_group = None
         self._cached_plan = None
+        self._cached_text = ""
+        self._cached_size = QSize()
+        self._cached_row_groups = ()
+        self._cached_phonetic_top = None
 
     def configure(self, text, size, contents, sweep_row_groups=(), phonetic_top_group=None):
         self._text, self._size, self._contents = text, QSize(size), QRect(contents)
         self.sweep_row_groups = tuple(sweep_row_groups or ())
         self.phonetic_top_group = phonetic_top_group
+        self._cached_text = text
+        self._cached_size = self._size
+        self._cached_row_groups = self.sweep_row_groups
+        self._cached_phonetic_top = self.phonetic_top_group
 
     def text(self): return self._text
     def font(self): return self._font
@@ -1670,6 +1684,13 @@ class SubtitleBandRenderer:
         self._path_key = None
         self._path = None
         self._cue_starts = [cue.start for cue in snapshot.cues]
+        prefix_max = []
+        run_max = -1
+        for cue in snapshot.cues:
+            if cue.end > run_max:
+                run_max = cue.end
+            prefix_max.append(run_max)
+        self._cue_prefix_max_end = prefix_max
         overlay_y = round(self.bottom_y)-self.band_height
         if self.settings.safe_subtitles:
             maximum_y = max(self.safe_top, self.safe_bottom-self.band_height)
@@ -1837,20 +1858,42 @@ class SubtitleBandRenderer:
         idx = bisect_right(self._cue_starts, pts_ms)-1
         if idx < 0:
             return None, 0.0, False
-        cue = self.snapshot.cues[idx]
-        if cue.start <= pts_ms <= cue.end:
-            opacity = 1.0
-            if self.snapshot.fade_enabled:
-                prev_end = cue.previous_source_end
-                if prev_end is None or cue.start-prev_end > 400:
-                    t = min(1.0, max(0.0, (pts_ms-cue.start)/FADE_MS))
-                    opacity = 1-(1-t)**3
-            return cue, opacity, True
-        if self.snapshot.fade_enabled and pts_ms <= cue.end+FADE_MS:
-            next_start = self.snapshot.cues[idx+1].start if idx+1 < len(self.snapshot.cues) else math.inf
-            if pts_ms < next_start:
-                t = min(1.0, max(0.0, (pts_ms-cue.end)/FADE_MS))
-                return cue, (1-t)**3, False
+        prefix_max = getattr(self, '_cue_prefix_max_end', None)
+        has_valid_prefix = prefix_max is not None and len(prefix_max) == len(self.snapshot.cues)
+        k = idx
+        while k >= 0:
+            cand = self.snapshot.cues[k]
+            if cand.start <= pts_ms <= cand.end:
+                opacity = 1.0
+                if self.snapshot.fade_enabled:
+                    prev_end = cand.previous_source_end
+                    if prev_end is None or cand.start-prev_end > 400:
+                        t = min(1.0, max(0.0, (pts_ms-cand.start)/FADE_MS))
+                        opacity = 1-(1-t)**3
+                return cand, opacity, True
+            if has_valid_prefix and prefix_max[k] < pts_ms:
+                break
+            if not has_valid_prefix and (idx - k) >= 4:
+                break
+            k -= 1
+        if self.snapshot.fade_enabled:
+            # Among cues with start <= pts_ms, find the one with the latest end still in its fade-out window
+            fade_cue = None
+            k = idx
+            while k >= 0:
+                cand = self.snapshot.cues[k]
+                if pts_ms <= cand.end + FADE_MS and (fade_cue is None or cand.end > fade_cue.end):
+                    fade_cue = cand
+                if has_valid_prefix and prefix_max[k] + FADE_MS < pts_ms:
+                    break
+                if not has_valid_prefix and (idx - k) >= 4:
+                    break
+                k -= 1
+            if fade_cue is not None:
+                next_start = self.snapshot.cues[idx+1].start if idx+1 < len(self.snapshot.cues) else math.inf
+                if pts_ms < next_start:
+                    t = min(1.0, max(0.0, (pts_ms-fade_cue.end)/FADE_MS))
+                    return fade_cue, (1-t)**3, False
         return None, 0.0, False
 
     def _effect_phase(self, cue, pts_ms):
@@ -1886,16 +1929,20 @@ class SubtitleBandRenderer:
         # their timestamp-driven path.  Raw bytes are still piped for every
         # video frame, so FFmpeg timing stays unchanged.
         options = self.effects.options
-        static_effect = (
+        settled_entrance = (
             not options['enabled'] or (
-                options['entrance'] == 'none'
-                and not options['soft_fade']
-                and not options['shimmer']
+                not options['shimmer']
                 and options['color'] != 'shift'
                 and options['trail'] == 'none'
+                and options.get('entrance') != 'burst'
+                and self._effect_phase(cue, pts_ms) >= 1.0
+                and (
+                    options.get('entrance') not in VFX_MODES
+                    or (cue.end - pts_ms) > 420
+                )
             )
         )
-        static_key = (cue.index, display_text) if active and opacity == 1.0 and static_effect else None
+        static_key = (cue.index, display_text) if active and opacity == 1.0 and settled_entrance else None
         if static_key is not None and static_key == self._static_frame_key:
             return self._static_frame
 

@@ -150,7 +150,7 @@ def _is_non_lyric_line(text: str) -> bool:
         return True
     if _INSTRUMENTAL_LINE_RE.fullmatch(text):
         return True
-    if credit_text(text, timed_words=False):
+    if credit_text(text, timed_words=True):
         return True
     return False
 
@@ -197,6 +197,41 @@ def _read_full_pcm16(audio_path: str | Path) -> Optional[Any]:
     return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+def _full_song_dual_vocal_spans(
+    wav_path: str | Path,
+) -> tuple[Optional[list[tuple[float, float]]], Optional[list[tuple[float, float]]]]:
+    """Compute both sensitive (0.22) and strict (0.48) full-song Silero VAD maps in ONE single ONNX pass."""
+    waveform = _read_full_pcm16(wav_path)
+    if waveform is None or len(waveform) == 0:
+        return None, None
+    try:
+        from faster_whisper.vad import VadOptions
+        from pipeline.vad_utils import multi_threshold_speech_spans
+
+        sens_opts = VadOptions(
+            threshold=0.22,
+            min_speech_duration_ms=100,
+            max_speech_duration_s=float("inf"),
+            min_silence_duration_ms=350,
+            window_size_samples=1024,
+            speech_pad_ms=150,
+        )
+        strict_opts = VadOptions(
+            threshold=0.48,
+            min_speech_duration_ms=250,
+            max_speech_duration_s=float("inf"),
+            min_silence_duration_ms=200,
+            window_size_samples=1024,
+            speech_pad_ms=60,
+        )
+        dual = multi_threshold_speech_spans(waveform, {"sens": sens_opts, "strict": strict_opts})
+        if dual is not None:
+            return dual["sens"], dual["strict"]
+    except Exception:
+        pass
+    return _full_song_vocal_spans(wav_path), _full_song_strict_vocal_spans(wav_path)
+
+
 def _full_song_vocal_spans(wav_path: str | Path) -> Optional[list[tuple[float, float]]]:
     """Sensitive full-song Silero VAD map (threshold=0.22) so soft/sustained vocals are never cut early."""
     waveform = _read_full_pcm16(wav_path)
@@ -211,6 +246,29 @@ def _full_song_vocal_spans(wav_path: str | Path) -> Optional[list[tuple[float, f
             min_silence_duration_ms=350,
             window_size_samples=1024,
             speech_pad_ms=150,
+        )
+        return [
+            (item["start"] / _SAMPLE_RATE, item["end"] / _SAMPLE_RATE)
+            for item in get_speech_timestamps(waveform, vad_options=options)
+        ]
+    except Exception:
+        return None
+
+
+def _full_song_strict_vocal_spans(wav_path: str | Path) -> Optional[list[tuple[float, float]]]:
+    """Higher-confidence full-song Silero VAD (threshold=0.48) for LRC coverage validation so guitar/synth solos don't false-reject."""
+    waveform = _read_full_pcm16(wav_path)
+    if waveform is None or len(waveform) == 0:
+        return None
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        options = VadOptions(
+            threshold=0.48,
+            min_speech_duration_ms=250,
+            max_speech_duration_s=float("inf"),
+            min_silence_duration_ms=200,
+            window_size_samples=1024,
+            speech_pad_ms=60,
         )
         return [
             (item["start"] / _SAMPLE_RATE, item["end"] / _SAMPLE_RATE)
@@ -316,7 +374,7 @@ def _parse_lrc_with_spacer_flags(text: str, media_duration: Optional[float] = No
         body = _LRC_TIME_RE.sub("", line).strip()
         cleaned = _clean_subtitle_line(body)
         is_spacer = not cleaned or bool(_MUSIC_SYMBOL_RE.fullmatch(cleaned)) or bool(_INSTRUMENTAL_LINE_RE.fullmatch(cleaned))
-        if not is_spacer and credit_text(cleaned, timed_words=False):
+        if not is_spacer and credit_text(cleaned, timed_words=True):
             is_spacer = True
 
         for match in timestamps:
@@ -1044,6 +1102,89 @@ def verify_synced_cues_against_audio(
     return True, info, probe
 
 
+def _verify_full_song_lrc_coverage(
+    cues: list[dict],
+    vad_spans: Optional[list[tuple[float, float]]],
+    *,
+    check_second_half: bool = False,
+) -> tuple[bool, dict[str, Any]]:
+    """Reject truncated, partial, or second-half-drifted LRC files using full-song Silero VAD spans."""
+    if not cues or not vad_spans:
+        return True, {}
+    sustained = [(float(s), float(e)) for s, e in vad_spans if (float(e) - float(s)) >= 1.2]
+    if not sustained:
+        return True, {}
+
+    def _span_overlap(a: float, b: float, intervals: list[tuple[float, float]]) -> float:
+        if b <= a:
+            return 0.0
+        return sum(max(0.0, min(b, ie) - max(a, is_)) for is_, ie in intervals)
+
+    cue_intervals = [(float(c["start"]), float(c["end"])) for c in cues if float(c["end"]) > float(c["start"])]
+    if not cue_intervals:
+        return False, {"reason": "lrc_empty_intervals"}
+
+    # 1. Truncated tail check (e.g. LRC stops 45s early while final chorus is still singing)
+    last_cue_end = max(e for _, e in cue_intervals)
+    last_vocal_end = max(e for _, e in sustained)
+    if (last_vocal_end - last_cue_end) > 20.0:
+        tail_vocal = _span_overlap(last_cue_end + 1.0, last_vocal_end, sustained)
+        if tail_vocal >= 6.0:
+            return False, {
+                "reason": "lrc_truncated_tail",
+                "last_cue_end": round(last_cue_end, 2),
+                "last_vocal_end": round(last_vocal_end, 2),
+                "uncovered_tail_vocal": round(tail_vocal, 2),
+            }
+
+    # 2. Overall sustained-vocal coverage across full song
+    total_vocal = sum(e - s for s, e in sustained)
+    if total_vocal >= 20.0:
+        covered_vocal = sum(
+            min(e - s, _span_overlap(s, e, cue_intervals))
+            for s, e in sustained
+        )
+        cov_ratio = covered_vocal / total_vocal
+        if cov_ratio < 0.45:
+            return False, {
+                "reason": "lrc_low_full_song_coverage",
+                "full_vocal_coverage": round(cov_ratio, 3),
+            }
+
+    # 3. Large interior missing-verse gap check
+    ordered = sorted(cue_intervals, key=lambda pair: pair[0])
+    for idx_g in range(1, len(ordered)):
+        gap_s = ordered[idx_g - 1][1]
+        gap_e = ordered[idx_g][0]
+        if (gap_e - gap_s) >= 20.0:
+            gap_vocal = _span_overlap(gap_s + 0.5, gap_e - 0.5, sustained)
+            if gap_vocal >= 16.0:
+                return False, {
+                    "reason": "lrc_missing_verse_gap",
+                    "gap_start": round(gap_s, 1),
+                    "gap_end": round(gap_e, 1),
+                    "gap_vocal": round(gap_vocal, 1),
+                }
+
+    # 4. On CPU (no CUDA FA), also confirm second-half cues (>=60s) still align with audio vocals
+    if check_second_half:
+        tail_cues = [pair for pair in ordered if pair[0] >= 60.0]
+        if len(tail_cues) >= 5:
+            hits = 0
+            for cs, ce in tail_cues:
+                dur = max(0.05, ce - cs)
+                if _span_overlap(cs, ce, vad_spans) >= min(0.25, dur * 0.25):
+                    hits += 1
+            tail_ratio = hits / float(len(tail_cues))
+            if tail_ratio < 0.40:
+                return False, {
+                    "reason": "lrc_second_half_drift",
+                    "second_half_voiced_ratio": round(tail_ratio, 3),
+                }
+
+    return True, {}
+
+
 def estimate_coarse_lrc_shift(
     cues: list[dict],
     vad_spans: Optional[list[tuple[float, float]]],
@@ -1051,13 +1192,16 @@ def estimate_coarse_lrc_shift(
     media_duration: Optional[float] = None,
     max_shift: float = 16.0,
 ) -> tuple[float, float]:
-    """Estimate constant MV intro/outro offset in [-max_shift, +max_shift] from vocal VAD spans (CPU <1ms).
+    """Estimate constant MV intro/outro offset in [-max_shift, +max_shift] using precision+recall F1 (CPU <2ms).
 
     Returns `(best_shift_seconds, voiced_overlap_ratio)`.
     """
     if not cues or not vad_spans:
         return 0.0, 0.0
     sample = cues[: min(24, len(cues))]
+    sample_end = max(float(c["end"]) for c in sample) + max_shift
+    ref_vad = [(float(s), float(e)) for s, e in vad_spans if float(s) <= sample_end]
+    total_ref_vad = sum(max(0.0, min(sample_end, e) - s) for s, e in ref_vad)
     best_shift = 0.0
     best_score = -1e9
     best_ratio = 0.0
@@ -1066,6 +1210,7 @@ def estimate_coarse_lrc_shift(
         voiced = 0.0
         total_d = 0.0
         oob = 0
+        shifted_boxes: list[tuple[float, float]] = []
         for cue in sample:
             cs = float(cue["start"]) + shift
             ce = min(cs + 4.5, float(cue["end"]) + shift)
@@ -1076,14 +1221,23 @@ def estimate_coarse_lrc_shift(
             ov = sum(max(0.0, min(ce, ve) - max(cs, vs)) for vs, ve in vad_spans)
             voiced += min(dur, ov)
             total_d += dur
-        if total_d <= 0 or oob > max(1, len(sample) // 6):
+            shifted_boxes.append((max(0.0, cs), ce))
+        if total_d <= 0 or oob > max(1, len(sample) // 8):
             continue
-        ratio = voiced / total_d
-        score = ratio - 0.003 * abs(shift)
+        precision = voiced / total_d
+        if total_ref_vad > 0.5 and shifted_boxes:
+            lo_t = shifted_boxes[0][0]
+            hi_t = shifted_boxes[-1][1]
+            win_vad = sum(max(0.0, min(hi_t, ve) - max(lo_t, vs)) for vs, ve in ref_vad)
+            recall = min(1.0, voiced / max(0.5, win_vad)) if win_vad > 0.5 else precision
+            f1 = (2.0 * precision * recall) / max(1e-6, precision + recall)
+        else:
+            f1 = precision
+        score = f1 - 0.003 * abs(shift)
         if score > best_score:
             best_score = score
             best_shift = shift
-            best_ratio = ratio
+            best_ratio = precision
     return round(best_shift, 2), round(best_ratio, 3)
 
 
@@ -1174,8 +1328,23 @@ def evaluate_lrclib_items(
 
     cached_probe = None
     cached_full_spans = None
+    cached_strict_spans = None
     max_dur_diff = 16.0 if (allow_mv_offset and wav_path is not None) else 2.0
-    for score, dur_diff, item in scored[:3]:
+    # Prefer qualifying (score >= 0.45) exact-duration synced candidates ahead of MV-offset candidates,
+    # so unrelated same-duration low-score hits never crowd out a genuine MV match.
+    all_synced_scored = [row for row in scored if str(row[2].get("syncedLyrics") or "").strip()]
+    synced_scored = [row for row in all_synced_scored if row[0] >= 0.45]
+    if not synced_scored and all_synced_scored:
+        result["verification"] = {"reason": "low_metadata_score", "score": round(all_synced_scored[0][0], 3)}
+    synced_scored.sort(
+        key=lambda row: (
+            1 if (row[1] is not None and row[1] <= 2.0) else 0,
+            row[0],
+            -(row[1] if row[1] is not None else 999.0),
+        ),
+        reverse=True,
+    )
+    for score, dur_diff, item in synced_scored[:6]:
         synced_raw = str(item.get("syncedLyrics") or "").strip()
         if not synced_raw:
             continue
@@ -1213,7 +1382,7 @@ def evaluate_lrclib_items(
                 result["vad_probe"] = cached_probe
             if not ok and allow_mv_offset and vad_probe_fn is None:
                 if cached_full_spans is None:
-                    cached_full_spans = _full_song_vocal_spans(wav_path)
+                    cached_full_spans, cached_strict_spans = _full_song_dual_vocal_spans(wav_path)
                 coarse_shift, ov_ratio = estimate_coarse_lrc_shift(
                     cues,
                     cached_full_spans,
@@ -1231,7 +1400,7 @@ def evaluate_lrclib_items(
                         ne = min(round(float(media_duration), 3), max(ns + 0.15, ne))
                         shifted_cues.append(dict(c_item, start=ns, end=ne))
                         shifted_spacers.append(bool(spacer_flags[c_idx]) if c_idx < len(spacer_flags) else False)
-                    if len(shifted_cues) >= max(3, int(len(cues) * 0.75)):
+                    if len(shifted_cues) >= max(3, int(len(cues) * 0.90)):
                         cues = shifted_cues
                         spacer_flags = shifted_spacers
                         ok = True
@@ -1242,6 +1411,23 @@ def evaluate_lrclib_items(
                             "coarse_shift": coarse_shift,
                             "voiced_ratio": ov_ratio,
                         }
+            # Full-song vocal-coverage & second-half drift gate using strict VAD (0.48)
+            # (computed in the same single ONNX pass when MV coarse shift ran, or lazily once here).
+            if ok and vad_probe_fn is None:
+                if cached_strict_spans is None:
+                    if refine_ends_with_vad and not used_mv_coarse:
+                        cached_full_spans, cached_strict_spans = _full_song_dual_vocal_spans(wav_path)
+                    else:
+                        cached_strict_spans = _full_song_strict_vocal_spans(wav_path)
+                cov_ok, cov_diag = _verify_full_song_lrc_coverage(
+                    cues,
+                    cached_strict_spans,
+                    check_second_half=not allow_mv_offset,
+                )
+                if not cov_ok:
+                    ok = False
+                    vad_info.update(cov_diag)
+                    vad_info["verified"] = False
             vad_info["score"] = round(score, 3)
             vad_info["duration_diff"] = round(dur_diff, 2)
             result["verification"] = vad_info

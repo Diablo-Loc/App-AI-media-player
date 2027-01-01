@@ -246,6 +246,7 @@ class UpdateDialog(QDialog):
         self._download_fn = download_fn
         self._launch_fn = launch_fn
         self._download_worker: UpdateDownloadWorker | None = None
+        self._live_download_workers: set[UpdateDownloadWorker] = set()
         self._last_progress: tuple[int, int, float] | None = None
         self._error_pair: tuple[str, str] | None = None
         self._listener_active = False
@@ -521,10 +522,12 @@ class UpdateDialog(QDialog):
         self.btn_later.setEnabled(True)
 
         worker = UpdateDownloadWorker(self.release, download_fn=self._download_fn, parent=self)
+        self._live_download_workers.add(worker)
         worker.progress.connect(self._render_progress)
         worker.finished_ok.connect(self._on_download_finished)
         worker.failed.connect(self._on_download_failed)
         worker.cancelled.connect(self._on_download_cancelled)
+        worker.finished.connect(lambda w=worker: self._live_download_workers.discard(w))
         self._download_worker = worker
         self.retranslate_ui(get_language())
         worker.start()
@@ -577,39 +580,47 @@ class UpdateDialog(QDialog):
             )
 
     def shutdown_worker(self) -> None:
-        worker = self._download_worker
+        workers: list[UpdateDownloadWorker] = list(self._live_download_workers)
+        if self._download_worker is not None and self._download_worker not in workers:
+            workers.append(self._download_worker)
         self._download_worker = None
-        if worker is None:
+        self._live_download_workers.clear()
+        if not workers:
             return
-        for sig_name in ("progress_changed", "download_succeeded", "download_failed"):
-            sig = getattr(worker, sig_name, None)
-            if sig is not None:
-                try:
-                    sig.disconnect()
-                except Exception:
-                    pass
-        if worker.isRunning():
-            worker.requestInterruption()
-            worker.wait(1500)
-        if worker.isRunning():
-            # Retain timed-out worker at app scope until it exits so dialog deletion never aborts Qt
-            from PySide6.QtWidgets import QApplication
-            app = QApplication.instance()
-            worker.setParent(app)
-            if app is not None:
-                bag = getattr(app, "_orphan_update_workers", None)
-                if bag is None:
-                    bag = set()
-                    app._orphan_update_workers = bag
-                bag.add(worker)
-                worker.finished.connect(lambda w=worker, b=bag: (b.discard(w), w.deleteLater()))
-                if not worker.isRunning():
-                    bag.discard(worker)
-                    worker.deleteLater()
-            else:
-                worker.finished.connect(worker.deleteLater)
-                if not worker.isRunning():
-                    worker.deleteLater()
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        for worker in workers:
+            try:
+                for sig_name in ("progress", "finished_ok", "failed", "cancelled"):
+                    sig = getattr(worker, sig_name, None)
+                    if sig is not None:
+                        try:
+                            sig.disconnect()
+                        except (RuntimeError, TypeError):
+                            pass
+                if worker.isRunning():
+                    worker.requestInterruption()
+                    worker.wait(1500)
+                if worker.isRunning():
+                    # Detach from parent (None, not app!) so neither dialog deletion nor ~QApplication
+                    # synchronously destroys a running QThread (0xC0000409), while keeping Python ref alive.
+                    worker.setParent(None)
+                    if app is not None:
+                        bag = getattr(app, "_orphan_update_workers", None)
+                        if bag is None:
+                            bag = set()
+                            app._orphan_update_workers = bag
+                        bag.add(worker)
+                        worker.finished.connect(lambda w=worker, b=bag: (b.discard(w), w.deleteLater()))
+                        if not worker.isRunning():
+                            bag.discard(worker)
+                            worker.deleteLater()
+                    else:
+                        worker.finished.connect(worker.deleteLater)
+                        if not worker.isRunning():
+                            worker.deleteLater()
+            except RuntimeError:
+                pass
 
     def _cleanup_on_close(self) -> None:
         self.shutdown_worker()
@@ -807,10 +818,36 @@ class AppUpdateController(QObject):
     def shutdown(self) -> None:
         if self._startup_timer.isActive():
             self._startup_timer.stop()
-        if self._check_worker is not None and self._check_worker.isRunning():
-            self._check_worker.requestInterruption()
-            self._check_worker.wait(1500)
+        check_w = self._check_worker
         self._check_worker = None
+        if check_w is not None:
+            try:
+                for sig_name in ("update_found", "up_to_date", "failed", "finished"):
+                    sig = getattr(check_w, sig_name, None)
+                    if sig is not None:
+                        try:
+                            sig.disconnect()
+                        except (RuntimeError, TypeError):
+                            pass
+                if check_w.isRunning():
+                    check_w.requestInterruption()
+                    check_w.wait(1500)
+                if check_w.isRunning():
+                    from PySide6.QtWidgets import QApplication
+                    app = QApplication.instance()
+                    check_w.setParent(None)
+                    if app is not None:
+                        bag = getattr(app, "_orphan_update_workers", None)
+                        if bag is None:
+                            bag = set()
+                            app._orphan_update_workers = bag
+                        bag.add(check_w)
+                        check_w.finished.connect(lambda w=check_w, b=bag: (b.discard(w), w.deleteLater()))
+                        if not check_w.isRunning():
+                            bag.discard(check_w)
+                            check_w.deleteLater()
+            except RuntimeError:
+                pass
         if self._active_dialog is not None:
             try:
                 self._active_dialog.shutdown_worker()

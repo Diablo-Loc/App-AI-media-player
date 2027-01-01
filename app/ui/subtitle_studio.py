@@ -5,8 +5,17 @@ import math
 import sys
 from collections import OrderedDict
 
-import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+
+_NP = None
+
+
+def _get_np():
+    global _NP
+    if _NP is None:
+        import numpy as np_mod
+        _NP = np_mod
+    return _NP
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -1320,6 +1329,7 @@ def draw_cinema_pill(painter: QPainter, rect: QRect | QRectF, bg_color: str | QC
 
 def _rgba_view(img: QImage) -> tuple[np.ndarray, object]:
     """Return mutable (H, W, 4) uint8 numpy view matching bytesPerLine stride."""
+    np = _get_np()
     w, h = img.width(), img.height()
     ptr = img.bits()
     stride = img.bytesPerLine()
@@ -1330,6 +1340,7 @@ def _rgba_view(img: QImage) -> tuple[np.ndarray, object]:
 
 def _dilate_alpha_disk(alpha: np.ndarray, radius_px: float) -> np.ndarray:
     """Anti-aliased circular dilation using outer-ring + cardinal taps in SIMD."""
+    np = _get_np()
     r = float(radius_px)
     if r <= 0.05:
         return alpha
@@ -1370,6 +1381,7 @@ def _dilate_alpha_disk(alpha: np.ndarray, radius_px: float) -> np.ndarray:
 
 def _binomial_blur_u16(buf: np.ndarray, passes: int = 2) -> np.ndarray:
     """Separable 5-tap [1, 4, 6, 4, 1] / 16 integer blur on uint16 (H, W[, C])."""
+    np = _get_np()
     work = buf.astype(np.uint16, copy=False)
     pad_tail = ((0, 0),) if work.ndim == 3 else ()
     for _ in range(max(1, passes)):
@@ -1382,6 +1394,7 @@ def _binomial_blur_u16(buf: np.ndarray, passes: int = 2) -> np.ndarray:
 
 def _upsample_2x_bilinear_u8(small: np.ndarray, target_h: int, target_w: int) -> np.ndarray:
     """Fast Numpy 2x bilinear upsample with zero Qt temporary allocations."""
+    np = _get_np()
     sh, sw = small.shape
     s16 = small.astype(np.uint16)
     s_r = np.empty_like(s16)
@@ -1409,6 +1422,7 @@ def _upsample_2x_bilinear_u8(small: np.ndarray, target_h: int, target_w: int) ->
 
 def _blur_alpha_half_res(alpha: np.ndarray, passes: int = 2) -> np.ndarray:
     """Blur an alpha mask via 2x2 integer box downsample + separable Gaussian + Numpy 2x upsample."""
+    np = _get_np()
     h, w = alpha.shape
     if h < 4 or w < 4:
         return _binomial_blur_u16(alpha, passes=1)
@@ -1449,6 +1463,7 @@ def _compose_premul_accum16(
     color: QColor,
 ) -> None:
     """Fast shift-only integer premultiplied alpha-over accumulation (zero uint16 division)."""
+    np = _get_np()
     ca = color.alpha()
     if ca <= 1:
         return
@@ -1557,6 +1572,7 @@ def rasterize_unlit_karaoke_sprite(
     outline_color: str | QColor = '#060913',
 ) -> tuple[QImage | None, QPointF]:
     """Rasterize dimmed unlit layer for AMLL feathered karaoke via DirectWrite + Numpy SIMD."""
+    np = _get_np()
     if not plan.lines or plan.full_bounds.isNull():
         return None, QPointF()
     dpr = max(1.0, float(dpr))
@@ -1635,6 +1651,7 @@ def rasterize_studio_sprite(
     vfx_style: str = 'standard',
 ) -> tuple[QImage | None, QPointF]:
     """Rasterize high-craft crisp text sprite (~6ms) with optional 3D/Neon/Fire/Holo shader passes."""
+    np = _get_np()
     if not plan.lines or plan.full_bounds.isNull():
         return None, QPointF()
     dpr = max(1.0, float(dpr))

@@ -227,6 +227,17 @@ class TopTrackView:
     share_ratio: float
 
 
+def _safe_fromtimestamp(ts: Any) -> datetime:
+    """Windows-safe timestamp conversion (never raises OSError on 0/negative/NaN values)."""
+    try:
+        val = float(ts)
+        if not (86400.0 <= val <= 32503680000.0):
+            return datetime.now()
+        return datetime.fromtimestamp(val)
+    except (OSError, OverflowError, ValueError, TypeError):
+        return datetime.now()
+
+
 class UserCollectionsStore(QObject):
     """Owned store for History, Favorites, Personal Playlists, Top Most Played, Multi-Folders, and Last-Played state."""
 
@@ -267,22 +278,49 @@ class UserCollectionsStore(QObject):
     def load(self) -> None:
         if not self.store_path.exists():
             return
-        try:
-            raw_text = self.store_path.read_text(encoding="utf-8")
-            if not raw_text.strip():
+        raw_text = ""
+        for attempt in range(4):
+            try:
+                raw_text = self.store_path.read_text(encoding="utf-8")
+                break
+            except PermissionError:
+                if attempt < 3:
+                    time.sleep(0.05)
+                else:
+                    logger.warning("⚠️ Không đọc được user_collections.json do bị khóa quyền truy cập.")
+                    return
+            except Exception as exc:
+                logger.warning("⚠️ Không đọc được user_collections.json, khởi tạo mặc định: %s", exc)
                 return
+        if not raw_text.strip():
+            return
+        try:
             data = json.loads(raw_text)
             if not isinstance(data, dict):
-                return
+                raise ValueError("root JSON is not an object")
         except Exception as exc:
-            logger.warning("⚠️ Không đọc được user_collections.json, khởi tạo mặc định: %s", exc)
+            logger.warning("⚠️ user_collections.json bị hỏng, sao lưu .corrupt.bak và khởi tạo mặc định: %s", exc)
+            try:
+                backup = self.store_path.with_suffix(".json.corrupt.bak")
+                if not backup.exists():
+                    backup.write_text(raw_text, encoding="utf-8")
+            except OSError:
+                pass
             return
+
+        def _safe_float(val: Any, default: float = 0.0) -> float:
+            try:
+                num = float(val)
+                return num if (num == num) else default
+            except (TypeError, ValueError):
+                return default
 
         with self._lock:
             # 1. Favorites
             fav_list: List[Dict[str, Any]] = []
             fav_ids: set[str] = set()
-            for raw in data.get("favorites", []):
+            raw_favs = data.get("favorites")
+            for raw in (raw_favs if isinstance(raw_favs, list) else []):
                 snap = snapshot_media_item(raw)
                 if snap and snap["id"] not in fav_ids:
                     fav_ids.add(snap["id"])
@@ -293,7 +331,8 @@ class UserCollectionsStore(QObject):
             # 2. Playlists
             pl_list: List[Dict[str, Any]] = []
             seen_pids: set[str] = set()
-            for raw_pl in data.get("playlists", []):
+            raw_playlists = data.get("playlists")
+            for raw_pl in (raw_playlists if isinstance(raw_playlists, list) else []):
                 if not isinstance(raw_pl, dict):
                     continue
                 pid = str(raw_pl.get("id") or f"pl_{uuid.uuid4().hex[:8]}")
@@ -305,17 +344,26 @@ class UserCollectionsStore(QObject):
                 seen_pids.add(pid)
                 items: List[Dict[str, Any]] = []
                 seen_mids: set[str] = set()
-                for raw_item in raw_pl.get("items", []):
+                raw_pl_items = raw_pl.get("items")
+                for raw_item in (raw_pl_items if isinstance(raw_pl_items, list) else []):
                     snap = snapshot_media_item(raw_item)
                     if snap and snap["id"] not in seen_mids:
                         seen_mids.add(snap["id"])
                         items.append(snap)
                 now = time.time()
+                try:
+                    c_at = float(raw_pl.get("created_at") or now)
+                except (TypeError, ValueError):
+                    c_at = now
+                try:
+                    u_at = float(raw_pl.get("updated_at") or now)
+                except (TypeError, ValueError):
+                    u_at = now
                 pl_list.append({
                     "id": pid,
                     "name": name,
-                    "created_at": float(raw_pl.get("created_at") or now),
-                    "updated_at": float(raw_pl.get("updated_at") or now),
+                    "created_at": c_at,
+                    "updated_at": u_at,
                     "items": items,
                 })
             self._playlists = pl_list
@@ -340,7 +388,7 @@ class UserCollectionsStore(QObject):
             if isinstance(raw_hist, list):
                 sorted_raw = sorted(
                     (entry for entry in raw_hist if isinstance(entry, dict)),
-                    key=lambda x: float(x.get("watched_at") or 0.0),
+                    key=lambda x: _safe_float(x.get("watched_at"), 0.0),
                     reverse=True,
                 )
                 for entry in sorted_raw:
@@ -354,7 +402,7 @@ class UserCollectionsStore(QObject):
                         watched_at = time.time()
                     date_key = str(entry.get("date_key") or "").strip()
                     if not date_key:
-                        date_key = datetime.fromtimestamp(watched_at).strftime("%Y-%m-%d")
+                        date_key = _safe_fromtimestamp(watched_at).strftime("%Y-%m-%d")
                     try:
                         watch_count = max(1, int(entry.get("watch_count") or 1))
                     except (TypeError, ValueError):
@@ -417,7 +465,7 @@ class UserCollectionsStore(QObject):
                     mid = entry["id"]
                     wc = max(1, int(entry.get("watch_count") or 1))
                     ts = float(entry.get("watched_at") or time.time())
-                    dk = str(entry.get("date_key") or datetime.fromtimestamp(ts).strftime("%Y-%m-%d"))
+                    dk = str(entry.get("date_key") or _safe_fromtimestamp(ts).strftime("%Y-%m-%d"))
                     rec = {
                         "id": mid,
                         "path": entry.get("path", ""),
@@ -440,8 +488,11 @@ class UserCollectionsStore(QObject):
             # 4. Folders
             folders_out: List[str] = []
             seen_fkeys: set[str] = set()
-            for fp in data.get("folders", []):
-                cleaned = _clean_folder_display(str(fp))
+            raw_folders = data.get("folders")
+            for fp in (raw_folders if isinstance(raw_folders, list) else []):
+                if not isinstance(fp, str):
+                    continue
+                cleaned = _clean_folder_display(fp)
                 if not cleaned:
                     continue
                 fkey = _norm_folder_key(cleaned)
@@ -503,12 +554,13 @@ class UserCollectionsStore(QObject):
         }
         return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
-    def save(self, *, sync: bool = True) -> bool:
-        with self._lock:
-            self._dirty_position = False
-            raw_bytes = self._serialize_locked()
-
+    def save(self, *, sync: bool = False) -> bool:
         with self._save_lock:
+            with self._lock:
+                had_dirty = self._dirty_position
+                self._dirty_position = False
+                raw_bytes = self._serialize_locked()
+
             for attempt in range(5):
                 try:
                     atomic_bytes(self.store_path, raw_bytes, sync=sync)
@@ -521,6 +573,8 @@ class UserCollectionsStore(QObject):
                 except Exception as exc:
                     logger.error("❌ Lỗi lưu user_collections.json: %s", exc)
                     break
+            with self._lock:
+                self._dirty_position = True
         return False
 
     def flush_if_dirty(self, *, sync: bool = False) -> None:
@@ -544,7 +598,7 @@ class UserCollectionsStore(QObject):
         with self._lock:
             needs_save = self._dirty_position
         if needs_save:
-            self.save()
+            self.save(sync=True)
 
     # =========================================================================
     # ❤️ FAVORITES
@@ -796,11 +850,19 @@ class UserCollectionsStore(QObject):
     def _prune_history_locked(self, now: Optional[float] = None) -> bool:
         before_len = len(self._history)
         ref_now = float(now if now is not None else time.time())
+
+        def _ts(entry: Any) -> float:
+            try:
+                v = float((entry.get("watched_at") if isinstance(entry, dict) else 0.0) or 0.0)
+                return v if (v == v) else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
         filtered = self._history
         if self._history_max_days > 0:
             cutoff = ref_now - (self._history_max_days * 86400.0)
-            filtered = [entry for entry in filtered if float(entry.get("watched_at") or 0.0) >= cutoff]
-        filtered.sort(key=lambda entry: float(entry.get("watched_at") or 0.0), reverse=True)
+            filtered = [entry for entry in filtered if _ts(entry) >= cutoff]
+        filtered.sort(key=_ts, reverse=True)
         if self._history_max_items > 0 and len(filtered) > self._history_max_items:
             filtered = filtered[: self._history_max_items]
         changed = len(filtered) != before_len or filtered != self._history
@@ -812,7 +874,7 @@ class UserCollectionsStore(QObject):
         if not snap:
             return False
         ts = float(watched_at if watched_at is not None else time.time())
-        date_key = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+        date_key = _safe_fromtimestamp(ts).strftime("%Y-%m-%d")
 
         with self._lock:
             prev_count = 0
@@ -906,7 +968,7 @@ class UserCollectionsStore(QObject):
         if not snap:
             return False
         ts = float(played_at if played_at is not None else time.time())
-        dt = datetime.fromtimestamp(ts)
+        dt = _safe_fromtimestamp(ts)
         date_key = dt.strftime("%Y-%m-%d")
         mid = snap["id"]
         init_sec = round(max(0.0, float(initial_listen_sec or 0.0)), 1)
@@ -1099,7 +1161,7 @@ class UserCollectionsStore(QObject):
         for entry in snapshots:
             media = resolve_media_item(entry, media_library)
             watched_at = float(entry.get("watched_at") or 0.0)
-            dt = datetime.fromtimestamp(watched_at)
+            dt = _safe_fromtimestamp(watched_at)
             date_key = str(entry.get("date_key") or dt.strftime("%Y-%m-%d"))
             time_text = dt.strftime("%H:%M")
             section_label = label_cache.get(date_key)
